@@ -225,40 +225,29 @@ function isNameChar(value: string | undefined): boolean {
 interface SqlParameterInfo {
     named: Set<string>;
     maxIndex: number;
-    hasPositional: boolean;
-    positional: number[];
+    firstPositional?: number;
 }
 
 /** Scan enough SQLite syntax to make Bun's strict/named binding deterministic. */
 function scanParameters(sql: string): SqlParameterInfo {
     const named = new Set<string>();
-    const indexes = new Map<string, number>();
-    let nextIndex = 0;
     let maxIndex = 0;
-    let hasPositional = false;
-    const positional: number[] = [];
+    let firstPositional: number | undefined;
 
     const addParameter = (name: string | undefined, explicitIndex?: number) => {
         if (explicitIndex !== undefined) {
             maxIndex = Math.max(maxIndex, explicitIndex);
-            nextIndex = Math.max(nextIndex, explicitIndex);
-            hasPositional = true;
-            positional.push(explicitIndex);
+            firstPositional ??= explicitIndex;
             return;
         }
         if (name !== undefined) {
+            if (named.has(name)) return;
             named.add(name);
-            const existing = indexes.get(name);
-            if (existing !== undefined) return;
-            nextIndex++;
-            indexes.set(name, nextIndex);
-            maxIndex = Math.max(maxIndex, nextIndex);
+            maxIndex++;
             return;
         }
-        nextIndex++;
-        maxIndex = Math.max(maxIndex, nextIndex);
-        hasPositional = true;
-        positional.push(nextIndex);
+        maxIndex++;
+        firstPositional ??= maxIndex;
     };
 
     for (let index = 0; index < sql.length; index++) {
@@ -311,7 +300,7 @@ function scanParameters(sql: string): SqlParameterInfo {
         }
     }
 
-    return { named, maxIndex, hasPositional, positional };
+    return { named, maxIndex, firstPositional };
 }
 
 function stripSqlCommentsAndWhitespace(sql: string): string {
@@ -429,14 +418,13 @@ function firstStatement(sql: string): string {
     return splitStatements(sql)[0] ?? sql;
 }
 
-function invocationParams(args: unknown[]): { provided: boolean; params?: unknown[] | BindingRecord } {
-    if (args.length === 0) return { provided: false };
+function invocationParams(args: unknown[]): unknown[] | BindingRecord | undefined {
+    if (args.length === 0) return undefined;
     if (args.length === 1) {
         const value = args[0];
-        if (Array.isArray(value)) return { provided: true, params: value };
-        if (isBindingRecord(value)) return { provided: true, params: value };
+        if (Array.isArray(value) || isBindingRecord(value)) return value;
     }
-    return { provided: true, params: args };
+    return args;
 }
 
 function normalizeNamedBindings(
@@ -448,9 +436,8 @@ function normalizeNamedBindings(
     const info = scanParameters(firstStatement(sql));
     const result: BindingRecord = {};
 
-    if (strict && info.hasPositional) {
-        const position = info.positional[0] ?? 1;
-        throw new TypeError(`Missing parameter "?${position}"`);
+    if (strict && info.firstPositional !== undefined) {
+        throw new TypeError(`Missing parameter "?${info.firstPositional}"`);
     }
 
     for (const name of info.named) {
@@ -515,10 +502,6 @@ function plainRow(row: SqliteRow, safeIntegers: boolean, rowPrototype?: object):
     return result;
 }
 
-function integerResult(value: number | bigint, safeIntegers: boolean): number | bigint {
-    return safeIntegers ? value : typeof value === 'bigint' ? Number(value) : value;
-}
-
 export interface StatementOptions {
     safeIntegers?: boolean;
 }
@@ -564,7 +547,7 @@ export class Statement<ReturnType = unknown> {
 
     get columnNames(): string[] {
         this.#assertUsable();
-        return nativeCall(() => this.#statement.columnNames?.() ?? []);
+        return nativeCall(() => this.#statement.columnNames());
     }
 
     get paramsCount(): number {
@@ -584,9 +567,7 @@ export class Statement<ReturnType = unknown> {
 
     get declaredTypes(): Array<string | null> {
         this.#assertUsable();
-        const metadata = this.#statement.columnMetadata?.();
-        if (metadata) return metadata.map(column => column.type ?? null);
-        return this.columnNames.map(() => null);
+        return this.#statement.columnMetadata().map(column => column.type);
     }
 
     get columnTypes(): Array<'INTEGER' | 'FLOAT' | 'TEXT' | 'BLOB' | 'NULL' | null> {
@@ -611,10 +592,9 @@ export class Statement<ReturnType = unknown> {
     }
 
     #all(...args: unknown[]): ReturnType[] {
-        const rows = this.#execute(args, params => (
-            params === undefined
-                ? nativeCall(() => this.#statement.all())
-                : nativeCall(() => this.#statement.all(params as NativeParams))
+        const params = this.#normalizeArgs(args);
+        const rows = nativeCall(() => (
+            params === undefined ? this.#statement.all() : this.#statement.all(params)
         ));
         return rows.map(row => plainRow(row, this.#safeIntegerMode, this.#rowPrototype) as ReturnType);
     }
@@ -624,12 +604,10 @@ export class Statement<ReturnType = unknown> {
     }
 
     #run(...args: unknown[]): Changes {
-        this.#execute(args, params => {
-            nativeCall(() => {
-                if (params === undefined) this.#statement.run();
-                else this.#statement.run(params as NativeParams);
-            });
-            return [];
+        const params = this.#normalizeArgs(args);
+        nativeCall(() => {
+            if (params === undefined) this.#statement.run();
+            else this.#statement.run(params);
         });
         return this.#database._statementResult(this.#safeIntegerMode);
     }
@@ -698,11 +676,6 @@ export class Statement<ReturnType = unknown> {
     }
 
     /** @internal */
-    _runWithArgs(args: unknown[]): Changes {
-        return this.run(...args);
-    }
-
-    /** @internal */
     _finalizeFromDatabase(): void {
         this.#finalizeInternal(true);
     }
@@ -716,27 +689,22 @@ export class Statement<ReturnType = unknown> {
         if (this.#finalized) throw finalizedError(this.#finalizedByDatabase);
     }
 
-    #execute<T>(args: unknown[], operation: (params: unknown[] | BindingRecord | undefined) => T): T {
+    #normalizeArgs(args: unknown[]): NativeParams | undefined {
         this.#assertUsable();
-        const invocation = invocationParams(args);
-        if (!invocation.provided) {
-            return operation(undefined);
-        }
-
-        const params = normalizeParams(
+        const params = invocationParams(args);
+        if (params === undefined) return undefined;
+        return normalizeParams(
             this.#sourceSQL,
-            invocation.params!,
+            params,
             this.#database.strict,
             this.#safeIntegerMode,
-        );
-        return operation(params);
+        ) as NativeParams;
     }
 
     /** @internal */
     _bindInitial(params: unknown): void {
-        this.#execute([params], normalized => {
-            nativeCall(() => this.#statement.bind(normalized as NativeParams));
-        });
+        const normalized = this.#normalizeArgs([params]);
+        nativeCall(() => this.#statement.bind(normalized));
     }
 }
 
@@ -789,11 +757,27 @@ export class Database {
     }
 
     run(sql: string, ...bindings: unknown[]): Changes {
-        return this.executeSql(sql, bindings);
-    }
+        if (typeof sql !== 'string') throw new TypeError('SQL must be a string');
+        this.requireOpen();
+        const statements = splitStatements(sql);
+        if (statements.length === 0) {
+            if (sql.length === 0) throw new Error("SQL string mustn't be blank");
+            throw new Error('Query contained no valid SQL statement; likely empty query.');
+        }
 
-    exec(sql: string, ...bindings: unknown[]): Changes {
-        return this.run(sql, ...bindings);
+        let changes = 0;
+        let lastInsertRowid: number | bigint = this.safeIntegers ? 0n : 0;
+        for (let index = 0; index < statements.length; index++) {
+            const statement = this.prepareInternal(statements[index], false);
+            try {
+                const result = statement.run(...(index === 0 ? bindings : []));
+                changes += result.changes;
+                lastInsertRowid = result.lastInsertRowid;
+            } finally {
+                statement.finalize();
+            }
+        }
+        return { changes, lastInsertRowid };
     }
 
     query<ReturnType = unknown>(sql: string): Statement<ReturnType> {
@@ -932,13 +916,11 @@ export class Database {
 
     loadExtension(extension: string, entryPoint?: string): void {
         if (typeof extension !== 'string') throw new TypeError('extension must be a string');
-        const handle = this.requireOpen() as Sqlite3Handle & {
-            loadExtension?: (file: string, proc?: string) => void;
-        };
+        const handle = this.requireOpen();
         if (typeof handle.loadExtension !== 'function') {
             throw new Error('SQLite extension loading is not available in this runtime build');
         }
-        nativeCall(() => handle.loadExtension!(extension, entryPoint));
+        nativeCall(() => handle.loadExtension(extension, entryPoint));
     }
 
     function(
@@ -1003,7 +985,7 @@ export class Database {
         if (!handle) throw closedError();
         return {
             changes: nativeCall(() => handle.changes()),
-            lastInsertRowid: integerResult(nativeCall(() => handle.lastInsertRowid(safeIntegers)), safeIntegers),
+            lastInsertRowid: nativeCall(() => handle.lastInsertRowid(safeIntegers)),
         };
     }
 
@@ -1024,7 +1006,6 @@ export class Database {
     private prepareInternal<ReturnType>(sql: string, closeWithDatabase: boolean): Statement<ReturnType> {
         if (typeof sql !== 'string') throw new TypeError('SQL must be a string');
         const statement = nativeCall(() => this.requireOpen().prepare(sql));
-        let wrapped: Statement<ReturnType> | undefined;
         try {
             // sqlite3_prepare_v2 succeeds with a null sqlite3_stmt for blank or
             // comment-only input. Reject it before wrapping so it never enters
@@ -1033,42 +1014,15 @@ export class Database {
                 throw new RangeError('Invalid SQL statement');
             }
             nativeCall(() => statement.setReadBigInts(this.safeIntegers));
-            wrapped = new Statement<ReturnType>(this, statement, sql, closeWithDatabase);
-            return wrapped;
+            return new Statement<ReturnType>(this, statement, sql, closeWithDatabase);
         } catch (error) {
-            if (!wrapped) {
-                try {
-                    nativeCall(() => statement.finalize());
-                } catch {
-                    // Preserve the prepare/validation error.
-                }
+            try {
+                nativeCall(() => statement.finalize());
+            } catch {
+                // Preserve the prepare/validation error.
             }
             throw error;
         }
-    }
-
-    private executeSql(sql: string, bindings: unknown[]): Changes {
-        if (typeof sql !== 'string') throw new TypeError('SQL must be a string');
-        this.requireOpen();
-        const statements = splitStatements(sql);
-        if (statements.length === 0) {
-            if (sql.length === 0) throw new Error("SQL string mustn't be blank");
-            throw new Error('Query contained no valid SQL statement; likely empty query.');
-        }
-
-        let changes = 0;
-        let lastInsertRowid: number | bigint = this.safeIntegers ? 0n : 0;
-        for (let index = 0; index < statements.length; index++) {
-            const statement = this.prepareInternal(statements[index], false);
-            try {
-                const result = statement._runWithArgs(index === 0 ? bindings : []);
-                changes += result.changes;
-                lastInsertRowid = result.lastInsertRowid;
-            } finally {
-                statement.finalize();
-            }
-        }
-        return { changes, lastInsertRowid };
     }
 
     private evictQueryCache(): void {
@@ -1091,6 +1045,10 @@ export class Database {
         nativeCall(() => handle.close());
         this.nativeHandle = null;
     }
+}
+
+export interface Database {
+    exec(sql: string, ...bindings: unknown[]): Changes;
 }
 
 Object.defineProperty(Database.prototype.transaction, 'length', { value: 2 });
