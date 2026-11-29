@@ -1,4 +1,6 @@
 import { base64ToBytes, describeEncoding, hexToBytes, utf8DecodeReplace } from '../_internal/buffer';
+import { withCode } from '../_internal/errors';
+import { sanitizeSurrogates } from '../../utils/bytes';
 
 const nativeCrypto = import.meta.use('crypto');
 const engine = import.meta.use('engine');
@@ -37,9 +39,7 @@ function normalizeEncoding(encoding?: unknown): string | undefined {
 }
 
 function unknownEncoding(encoding: unknown): never {
-    const err = new TypeError(`Unknown encoding: ${describeEncoding(encoding)}`);
-    (err as { code?: string }).code = 'ERR_UNKNOWN_ENCODING';
-    throw err;
+    throw withCode(new TypeError(`Unknown encoding: ${describeEncoding(encoding)}`), 'ERR_UNKNOWN_ENCODING');
 }
 
 // Strict check: coerces to string (a boxed name is accepted, `{}` is not) and
@@ -58,14 +58,6 @@ function assertEncoding(encoding?: unknown): string {
 
 // ── Low-level string ↔ bytes helpers ────────────────────────────────────────
 
-function latin1ToString(bytes: Uint8Array): string {
-    return algorithm.latin1DecodeLoose(bytes);
-}
-
-function asciiToString(bytes: Uint8Array): string {
-    return algorithm.asciiDecodeLoose(bytes);
-}
-
 function utf16leToString(bytes: Uint8Array): string {
     const len = bytes.length & ~1;
     if (len === 0) return '';
@@ -77,15 +69,7 @@ function utf16leToString(bytes: Uint8Array): string {
     return engine.decodeU16String(copy.buffer);
 }
 
-function hexToString(bytes: Uint8Array): string {
-    return nativeCrypto.hexEncode(bytes);
-}
-
 // base64 (+ base64url) ---------------------------------------------------------
-
-function bytesToBase64(bytes: Uint8Array, url: boolean): string {
-    return url ? algorithm.base64UrlEncode(bytes) : nativeCrypto.base64Encode(bytes);
-}
 
 function base64ByteLength(str: string): number {
     let len = str.length;
@@ -96,54 +80,26 @@ function base64ByteLength(str: string): number {
 
 // ── Encode a string to bytes for a given encoding ───────────────────────────
 
-// engine.encodeString emits WTF-8 for lone surrogates; Node emits U+FFFD.
-// Must stay in the regex engine: a per-character JS scan is far slower.
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const SURROGATE_SEQ = /[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g;
-
-function sanitizeSurrogates(str: string): string {
-    if (!LONE_SURROGATE.test(str)) return str;
-    return str.replace(SURROGATE_SEQ, (m) => (m.length === 2 ? m : '�'));
-}
-
 // engine.encodeString returns a bare `0` on failure, which would make the write
 // a silent no-op; callers expect bytes or an ERR_STRING_TOO_LONG throw.
 function engineEncode(str: string): Uint8Array {
     const bytes = engine.encodeString(str);
     if (!(bytes instanceof Uint8Array)) {
-        const err = new RangeError('Invalid string length');
-        (err as { code?: string }).code = 'ERR_STRING_TOO_LONG';
-        throw err;
+        throw withCode(new RangeError('Invalid string length'), 'ERR_STRING_TOO_LONG');
     }
     return bytes;
 }
 
-/**
- * Only paths that can emit a lone surrogate need the U+FFFD substitution:
- * `utf8Encode` must always sanitize; latin1/ascii mask to the low byte;
- * `byteLength` counts code units; `utf16le` writes code units verbatim.
- * The gates are single-shot regexes, far cheaper than always sanitizing.
- */
-const LONE_HIGH = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
-const LONE_LOW = /[\uDC00-\uDFFF]/;
-
+// QuickJS emits WTF-8 for lone surrogates; Buffer must encode U+FFFD.
 function utf8Encode(str: string): Uint8Array {
     return engineEncode(sanitizeSurrogates(str));
 }
 
-// engine.decodeString is WTF-8-tolerant (passes lone surrogates through);
-// utf8DecodeReplace implements WHATWG U+FFFD substitution.
-function utf8Decode(bytes: Uint8Array): string {
-    return utf8DecodeReplace(bytes);
-}
-
 function stringToBytes(str: string, encoding: string): Uint8Array {
     switch (encoding) {
-        case 'utf8': return utf8Encode(str);
         // Encoding-side 'ascii' is latin1: it keeps the low byte, no 7-bit
         // mask. Only the decode direction masks (`asciiDecodeLoose`).
-        case 'ascii': return algorithm.latin1EncodeLoose(str);
-        case 'latin1': return algorithm.latin1EncodeLoose(str);
+        case 'ascii': case 'latin1': return algorithm.latin1EncodeLoose(str);
         case 'utf16le': {
             const u16 = engine.encodeU16String(str);
             return new Uint8Array(u16.buffer, u16.byteOffset, u16.byteLength);
@@ -156,15 +112,14 @@ function stringToBytes(str: string, encoding: string): Uint8Array {
 
 function bytesToString(bytes: Uint8Array, encoding: string): string {
     switch (encoding) {
-        case 'utf8': return utf8Decode(bytes);
-        case 'ascii': return asciiToString(bytes);
-        case 'latin1': return latin1ToString(bytes);
+        case 'ascii': return algorithm.asciiDecodeLoose(bytes);
+        case 'latin1': return algorithm.latin1DecodeLoose(bytes);
         case 'utf16le': return utf16leToString(bytes);
-        case 'base64': return bytesToBase64(bytes, false);
-        case 'base64url': return bytesToBase64(bytes, true);
-        case 'hex': return hexToString(bytes);
+        case 'base64': return nativeCrypto.base64Encode(bytes);
+        case 'base64url': return algorithm.base64UrlEncode(bytes);
+        case 'hex': return nativeCrypto.hexEncode(bytes);
     }
-    return utf8Decode(bytes);
+    return utf8DecodeReplace(bytes);
 }
 
 function byteLengthOf(str: string, encoding: string): number {
@@ -251,17 +206,14 @@ function formatReceived(received: unknown): string {
 }
 
 function outOfRange(name: string, range: string, received: unknown): never {
-    const err = new RangeError(
-        `The value of "${name}" is out of range. It must be ${range}. Received ${formatReceived(received)}`
+    throw withCode(
+        new RangeError(`The value of "${name}" is out of range. It must be ${range}. Received ${formatReceived(received)}`),
+        'ERR_OUT_OF_RANGE',
     );
-    (err as { code?: string }).code = 'ERR_OUT_OF_RANGE';
-    throw err;
 }
 
 function bufferOutOfBounds(): never {
-    const err = new RangeError('Attempt to access memory outside buffer bounds');
-    (err as { code?: string }).code = 'ERR_BUFFER_OUT_OF_BOUNDS';
-    throw err;
+    throw withCode(new RangeError('Attempt to access memory outside buffer bounds'), 'ERR_BUFFER_OUT_OF_BOUNDS');
 }
 
 function receivedOf(actual: unknown): string {
@@ -280,15 +232,11 @@ function receivedOf(actual: unknown): string {
 }
 
 function invalidArgType(name: string, expected: string, actual: unknown): never {
-    const err = new TypeError(`The "${name}" argument must be of type ${expected}. Received ${receivedOf(actual)}`);
-    (err as { code?: string }).code = 'ERR_INVALID_ARG_TYPE';
-    throw err;
+    throw withCode(new TypeError(`The "${name}" argument must be of type ${expected}. Received ${receivedOf(actual)}`), 'ERR_INVALID_ARG_TYPE');
 }
 
 function invalidArgInstance(name: string, expected: string, actual: unknown): never {
-    const err = new TypeError(`The "${name}" argument must be an instance of ${expected}. Received ${receivedOf(actual)}`);
-    (err as { code?: string }).code = 'ERR_INVALID_ARG_TYPE';
-    throw err;
+    throw withCode(new TypeError(`The "${name}" argument must be an instance of ${expected}. Received ${receivedOf(actual)}`), 'ERR_INVALID_ARG_TYPE');
 }
 
 // fill/alloc differ from toString: a non-string is ERR_INVALID_ARG_TYPE, and
@@ -379,9 +327,7 @@ function invalidFillValue(value: unknown): never {
         ? `'${value}'`
         : Buffer.isBuffer(value) ? `<Buffer ${Array.from(value as Uint8Array).map((b) => HEX[b >> 4] + HEX[b & 15]).join(' ')}>`
         : String(value);
-    const err = new TypeError(`The argument 'value' is invalid. Received ${shown}`);
-    (err as { code?: string }).code = 'ERR_INVALID_ARG_VALUE';
-    throw err;
+    throw withCode(new TypeError(`The argument 'value' is invalid. Received ${shown}`), 'ERR_INVALID_ARG_VALUE');
 }
 
 let dvCache: WeakMap<Uint8Array, DataView> | null = null;
@@ -530,10 +476,10 @@ export class Buffer extends Uint8Array {
         if (!ArrayBuffer.isView(view) || !isTypedArrayView(view)) {
             throw new TypeError('The "view" argument must be an instance of TypedArray.');
         }
-        const start = validateIndex(offset, 'offset');
+        const start = validateOffset(offset, 'offset');
         const count = length === undefined
             ? Math.max(0, view.length - start)
-            : validateIndex(length, 'length');
+            : validateOffset(length, 'length');
         const end = Math.min(view.length, start + count);
         const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
         return Buffer.from(bytes.subarray(start * view.BYTES_PER_ELEMENT, end * view.BYTES_PER_ELEMENT));
@@ -560,7 +506,7 @@ export class Buffer extends Uint8Array {
             }
             return new Buffer(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
         }
-        validateIndex(totalLength, 'length');
+        validateOffset(totalLength, 'length');
 
         const result = new Buffer(totalLength);
         let pos = 0;
@@ -770,9 +716,7 @@ export class Buffer extends Uint8Array {
     write(string: string, offset?: unknown, length?: unknown, encoding?: Encoding): number {
         // Node sets a `.code` that the native error lacks.
         if (typeof string !== 'string') {
-            const err = new TypeError('argument must be a string');
-            (err as { code?: string }).code = 'ERR_INVALID_ARG_TYPE';
-            throw err;
+            throw withCode(new TypeError('argument must be a string'), 'ERR_INVALID_ARG_TYPE');
         }
         let writeEncoding: string | undefined = encoding;
         // write(string, [offset], [length], [encoding])
@@ -1054,24 +998,18 @@ P.writeBigUint64BE = P.writeBigUInt64BE;
 
 /** Node's `ERR_INVALID_BUFFER_SIZE`, thrown by swap16/32/64. */
 function invalidBufferSize(bits: string): never {
-    const err = new RangeError(`Buffer size must be a multiple of ${bits}`);
-    (err as { code?: string }).code = 'ERR_INVALID_BUFFER_SIZE';
-    throw err;
+    throw withCode(new RangeError(`Buffer size must be a multiple of ${bits}`), 'ERR_INVALID_BUFFER_SIZE');
 }
 
 function invalidFromValue(value: unknown): never {
-    const err = new TypeError(
+    throw withCode(new TypeError(
         'The first argument must be of type string or an instance of Buffer, ArrayBuffer, '
         + `or Array or an Array-like Object. Received ${receivedOf(value)}`
-    );
-    (err as { code?: string }).code = 'ERR_INVALID_ARG_TYPE';
-    throw err;
+    ), 'ERR_INVALID_ARG_TYPE');
 }
 
 function bufferBoundsFor(what: 'offset' | 'length'): never {
-    const err = new RangeError(`"${what}" is outside of buffer bounds`);
-    (err as { code?: string }).code = 'ERR_BUFFER_OUT_OF_BOUNDS';
-    throw err;
+    throw withCode(new RangeError(`"${what}" is outside of buffer bounds`), 'ERR_BUFFER_OUT_OF_BOUNDS');
 }
 
 // The native concat check cannot name the offending entry; only on the error path.
@@ -1093,13 +1031,6 @@ function assertSize(size: number): void {
     if (Number.isNaN(size) || size < 0 || size > kMaxLength) {
         outOfRange('size', `>= 0 && <= ${kMaxLength}`, size);
     }
-}
-
-function validateIndex(value: number, name: string, max = Number.MAX_SAFE_INTEGER): number {
-    if (typeof value !== 'number') invalidArgType(name, 'number', value);
-    if (!Number.isInteger(value)) outOfRange(name, 'an integer', value);
-    if (value < 0 || value > max) outOfRange(name, `>= 0 && <= ${max}`, value);
-    return value;
 }
 
 // Loose like Buffer.from: only a real, non-empty string encoding is validated;
@@ -1237,12 +1168,10 @@ function toBytes(input: ArrayBuffer | ArrayBufferView): Uint8Array {
     if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
     // Node tags this ERR_INVALID_ARG_TYPE; without the code a caller
     // branching on `err.code` sees undefined.
-    const err = new TypeError(
+    throw withCode(new TypeError(
         'The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. '
         + `Received ${receivedOf(input)}`
-    );
-    (err as { code?: string }).code = 'ERR_INVALID_ARG_TYPE';
-    throw err;
+    ), 'ERR_INVALID_ARG_TYPE');
 }
 
 /** Not supported in this runtime; Node returns undefined. */
@@ -1261,13 +1190,13 @@ export const btoa: (data: string) => string =
                 if (c > 0xff) throw new DOMException('Invalid character', 'InvalidCharacterError');
                 bytes[i] = c;
             }
-            return bytesToBase64(bytes, false);
+            return nativeCrypto.base64Encode(bytes);
         };
 
 export const atob: (data: string) => string =
     (typeof globalThis.atob === 'function')
         ? globalThis.atob
-        : (data: string) => latin1ToString(base64ToBytes(data));
+        : (data: string) => algorithm.latin1DecodeLoose(base64ToBytes(data));
 
 export const Blob: typeof globalThis.Blob | undefined =
     typeof globalThis.Blob !== 'undefined' ? globalThis.Blob : undefined;
