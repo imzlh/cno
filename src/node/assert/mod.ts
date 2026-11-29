@@ -1,5 +1,4 @@
 
-const console = import.meta.use('console');
 import { deepEqual as _deepEqual } from '../_internal/deep-equal';
 // The Myers-diff composer and assert's exact inspect option set. These live in
 // util because util.inspect produces the indented one-property-per-line
@@ -7,6 +6,8 @@ import { deepEqual as _deepEqual } from '../_internal/deep-equal';
 // substitute: it ignores maxArrayLength/sorted and renders a 3-element array as
 // "[... 3 more items\n]".
 import { inspectDiff, inspectForAssert } from '../util/diff';
+
+const console = import.meta.use('console');
 
 type PropertyRecord = Record<PropertyKey, unknown>;
 
@@ -245,7 +246,7 @@ export class AssertionError extends Error {
     }
 }
 
-function innerOk(fn: AssertCallable, argLen: number, value: unknown, message?: string | Error): void {
+function innerOk(argLen: number, value: unknown, message?: string | Error): void {
     if (argLen === 0) {
         throw new AssertionError({
             message: 'No value argument passed to `assert.ok()`',
@@ -270,7 +271,7 @@ function innerOk(fn: AssertCallable, argLen: number, value: unknown, message?: s
 }
 
 export function ok(value: unknown, message?: string | Error): asserts value {
-    innerOk(ok as AssertCallable, arguments.length, value, message);
+    innerOk(arguments.length, value, message);
 }
 
 export function fail(message?: string | Error): never;
@@ -449,28 +450,15 @@ function _checkError(err: unknown, error: AssertPredicate, message?: string | Er
             : undefined;
         const expectedRecord = error as PropertyRecord;
         for (const key of keys) {
-            if (actualRecord === undefined || !(key in actualRecord)) {
-                throw new AssertionError({
-                    actual: err,
-                    expected: error,
-                    message: matcherMessage(message),
-                    operator: 'throws',
-                    generatedMessage: !message
-                });
+            let matches = actualRecord !== undefined && key in actualRecord;
+            if (matches) {
+                const actualValue = actualRecord![key];
+                const expectedValue = expectedRecord[key];
+                matches = expectedValue instanceof RegExp
+                    ? typeof actualValue === 'string' && expectedValue.test(actualValue)
+                    : _deepEqual(actualValue, expectedValue, true);
             }
-            const actualValue = actualRecord?.[key];
-            const expectedValue = expectedRecord[key];
-            if (expectedValue instanceof RegExp) {
-                if (typeof actualValue !== 'string' || !expectedValue.test(actualValue)) {
-                    throw new AssertionError({
-                        actual: err,
-                        expected: error,
-                        message: matcherMessage(message),
-                        operator: 'throws',
-                        generatedMessage: !message
-                    });
-                }
-            } else if (!_deepEqual(actualValue, expectedValue, true)) {
+            if (!matches) {
                 throw new AssertionError({
                     actual: err,
                     expected: error,
@@ -763,7 +751,7 @@ export function partialDeepStrictEqual(actual: unknown, expected: unknown, messa
 }
 
 export function assert(cond: unknown, message?: string | Error): asserts cond {
-    innerOk(assert as AssertCallable, arguments.length, cond, message);
+    innerOk(arguments.length, cond, message);
 }
 
 interface TrackedCall {
@@ -915,7 +903,7 @@ assert.partialDeepStrictEqual = partialDeepStrictEqual;
 // use their strict counterparts. Created as a separate object so assert.equal
 // (loose equality) is unaffected.
 function strictAssert(condition: unknown, message?: string | Error): asserts condition {
-    innerOk(strictAssert as AssertCallable, arguments.length, condition, message);
+    innerOk(arguments.length, condition, message);
 }
 export const strict = Object.assign(strictAssert, {
     ok, fail,
