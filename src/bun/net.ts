@@ -1,19 +1,20 @@
 import { Buffer } from 'node:buffer';
-import { arrayBufferBackedBytes, bytesToArrayBuffer, sanitizeSurrogates } from '../utils/bytes';
+import { arrayBufferBackedBytes, arrayBufferViewBytes, bytesToArrayBuffer, sanitizeSurrogates } from '../utils/bytes';
 import { normalizeTlsOptions, type BunTlsConfig } from './tls';
 
 const engine = import.meta.use('engine');
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
 const arrayBufferIsView = ArrayBuffer.isView;
-const emptyBytes = new Uint8Array(0);
 
 type BinaryType = 'arraybuffer' | 'buffer' | 'uint8array';
+
+function parseSocketHandlers(value: object, label: string): BunSocketHandler {
+    const handlers = value as BunSocketHandler;
+    const binaryType = handlers.binaryType;
+    if (binaryType !== undefined && binaryType !== 'arraybuffer' && binaryType !== 'buffer' && binaryType !== 'uint8array') {
+        throw new TypeError(`${label} must be "arraybuffer", "buffer", or "uint8array"`);
+    }
+    return handlers;
+}
 
 export type BunSocketData = string | ArrayBufferView | ArrayBufferLike;
 
@@ -216,17 +217,18 @@ function parseSocketOptions(options: unknown, label: string): {
         throw new TypeError(detail ? `${label}: unsupported option "${name}". ${detail}` : `${label}: unsupported option "${name}"`);
     }
 
-    const handlers = record.socket;
-    if (handlers === null || typeof handlers !== 'object' || Array.isArray(handlers)) {
+    const socket = record.socket;
+    if (socket === null || typeof socket !== 'object' || Array.isArray(socket)) {
         throw new TypeError(`${label}: socket must be an object with handlers`);
     }
-    const binaryType = (handlers as BunSocketHandler).binaryType;
-    if (binaryType !== undefined && binaryType !== 'arraybuffer' && binaryType !== 'buffer' && binaryType !== 'uint8array') {
-        throw new TypeError(`${label}: socket.binaryType must be "arraybuffer", "buffer", or "uint8array"`);
-    }
+    const handlers = parseSocketHandlers(socket, `${label}: socket.binaryType`);
     const allowHalfOpen = record.allowHalfOpen ?? false;
     if (typeof allowHalfOpen !== 'boolean') throw new TypeError(`${label}: allowHalfOpen must be a boolean`);
-    return { handlers: handlers as BunSocketHandler, data: record.data, allowHalfOpen };
+    return {
+        handlers,
+        data: record.data,
+        allowHalfOpen,
+    };
 }
 
 function parseReloadHandlers(options: unknown, label: string): BunSocketHandler {
@@ -234,15 +236,11 @@ function parseReloadHandlers(options: unknown, label: string): BunSocketHandler 
         throw new TypeError(`${label}: reload requires a socket handlers object`);
     }
     // Bun reads only `socket`: extra keys do not trigger ownKeys/descriptor traps.
-    const handlers = (options as { socket?: unknown }).socket;
-    if (handlers === null || typeof handlers !== 'object' || Array.isArray(handlers)) {
+    const socket = (options as { socket?: unknown }).socket;
+    if (socket === null || typeof socket !== 'object' || Array.isArray(socket)) {
         throw new TypeError(`${label}: reload requires a socket handlers object`);
     }
-    const binaryType = (handlers as BunSocketHandler).binaryType;
-    if (binaryType !== undefined && binaryType !== 'arraybuffer' && binaryType !== 'buffer' && binaryType !== 'uint8array') {
-        throw new TypeError(`${label}: reload socket.binaryType must be "arraybuffer", "buffer", or "uint8array"`);
-    }
-    return handlers as BunSocketHandler;
+    return parseSocketHandlers(socket, `${label}: reload socket.binaryType`);
 }
 
 function parsePort(value: unknown, label: string): number {
@@ -276,25 +274,6 @@ function parseEndpoint(options: BunConnectOptions | BunListenOptions, label: str
     };
 }
 
-function viewBytes(data: ArrayBufferView): Uint8Array<ArrayBufferLike> {
-    try {
-        const buffer = Reflect.apply(typedArrayBuffer, data, []);
-        const byteOffset = Reflect.apply(typedArrayByteOffset, data, []);
-        const byteLength = Reflect.apply(typedArrayByteLength, data, []);
-        return byteLength === 0 ? emptyBytes : new Uint8Array(buffer, byteOffset, byteLength);
-    } catch {
-        try {
-            const buffer = Reflect.apply(dataViewBuffer, data, []);
-            const byteOffset = Reflect.apply(dataViewByteOffset, data, []);
-            const byteLength = Reflect.apply(dataViewByteLength, data, []);
-            return byteLength === 0 ? emptyBytes : new Uint8Array(buffer, byteOffset, byteLength);
-        } catch {
-            // Bun accepts detached views as empty writes.
-            return emptyBytes;
-        }
-    }
-}
-
 /** Applies write() byteOffset/byteLength and converts strings to UTF-8 bytes. */
 function writeBytes(data: BunSocketData, byteOffset?: number, byteLength?: number): Uint8Array<ArrayBuffer> {
     if (typeof data === 'string') {
@@ -303,7 +282,7 @@ function writeBytes(data: BunSocketData, byteOffset?: number, byteLength?: numbe
     }
     let bytes: Uint8Array;
     if (arrayBufferIsView(data)) {
-        bytes = viewBytes(data);
+        bytes = arrayBufferViewBytes(data);
     } else if (engine.isArrayBuffer(data)) {
         bytes = new Uint8Array(data);
     } else {
