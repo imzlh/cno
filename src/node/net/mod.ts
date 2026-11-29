@@ -32,20 +32,7 @@ export function connect(portOrPath: number | string | NetConnectOpts, hostOrCb?:
     return socket;
 }
 
-export function createConnection(options: NetConnectOpts, connectListener?: () => void): Socket;
-export function createConnection(port: number, host?: string, connectListener?: () => void): Socket;
-export function createConnection(path: string, connectListener?: () => void): Socket;
-export function createConnection(portOrPath: number | string | NetConnectOpts, hostOrCb?: string | (() => void), cb?: () => void): Socket {
-    if (typeof portOrPath === 'object') {
-        return connect(portOrPath, typeof hostOrCb === 'function' ? hostOrCb : undefined);
-    }
-    if (typeof portOrPath === 'number') {
-        return typeof hostOrCb === 'string'
-            ? connect(portOrPath, hostOrCb, cb)
-            : connect(portOrPath, 'localhost', hostOrCb);
-    }
-    return connect(portOrPath, hostOrCb as (() => void) | undefined);
-}
+export const createConnection: typeof connect = connect;
 
 export type {
     AddressInfo,
