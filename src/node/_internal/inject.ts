@@ -7,8 +7,6 @@ import processDefault from '../process';
 // registry can hand out the blob's instance (tracked in the plan doc).
 import { Buffer } from '../buffer';
 
-const http = import.meta.use('evbus') && import.meta.use('http');
-
 export interface IOpaque {
     createServer: typeof createServer;
 }
