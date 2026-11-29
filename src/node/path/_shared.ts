@@ -1,4 +1,5 @@
 import { matchGlobPattern } from '../_internal/glob-match';
+import { describeReceived } from '../_internal/errors';
 
 const os = import.meta.use('os');
 
@@ -38,36 +39,10 @@ export type PathApi = {
     win32?: PathApi;
 };
 
-type RootInfo = {
-    absolute: boolean;
-    root: string;
-    rest: string;
-};
-
-/** Node's `Received ...` clause for ERR_INVALID_ARG_TYPE. */
-function receivedOf(actual: unknown): string {
-    if (actual === null) return 'null';
-    if (actual === undefined) return 'undefined';
-    const t = typeof actual;
-    if (t === 'string') return `type string ('${actual as string}')`;
-    if (t === 'number') return `type number (${Object.is(actual, -0) ? '-0' : String(actual)})`;
-    if (t === 'bigint') return `type bigint (${String(actual)}n)`;
-    if (t === 'boolean') return `type boolean (${String(actual)})`;
-    if (t === 'symbol') return `type symbol (${String(actual)})`;
-    if (t === 'function') return `function ${(actual as { name?: string }).name ?? ''}`;
-    if (t === 'object') {
-        const proto = Object.getPrototypeOf(actual);
-        if (proto === null) return '[Object: null prototype] {}';
-        const ctor = (actual as object).constructor;
-        return `an instance of ${ctor && ctor.name ? ctor.name : 'Object'}`;
-    }
-    return `type ${t}`;
-}
-
 function assertString(value: unknown, name: string): string {
     if (typeof value !== 'string') {
         throw Object.assign(
-            new TypeError(`The "${name}" argument must be of type string. Received ${receivedOf(value)}`),
+            new TypeError(`The "${name}" argument must be of type string. Received ${describeReceived(value)}`),
             { code: 'ERR_INVALID_ARG_TYPE' },
         );
     }
@@ -77,7 +52,7 @@ function assertString(value: unknown, name: string): string {
 function assertPathObject(value: unknown): FormatInputPathObject {
     if (value === null || typeof value !== 'object') {
         throw Object.assign(
-            new TypeError(`The "pathObject" argument must be of type object. Received ${receivedOf(value)}`),
+            new TypeError(`The "pathObject" argument must be of type object. Received ${describeReceived(value)}`),
             { code: 'ERR_INVALID_ARG_TYPE' },
         );
     }
@@ -204,44 +179,6 @@ function normalizeSlashes(path: string): string {
     return path.replace(/\//g, '\\');
 }
 
-function splitPosixRoot(path: string): RootInfo {
-    if (path.startsWith('/')) {
-        return { absolute: true, root: '/', rest: path.slice(1) };
-    }
-    return { absolute: false, root: '', rest: path };
-}
-
-function splitWin32Root(path: string): RootInfo {
-    const unc = path.match(/^(\\\\[^\\]+\\[^\\]+)(?:\\+|$)/);
-    if (unc) {
-        const matchRoot = unc[1];
-        if (!matchRoot) return { absolute: false, root: '', rest: path };
-        const root = matchRoot.endsWith('\\') ? matchRoot : `${matchRoot}\\`;
-        return { absolute: true, root, rest: path.slice(root.length) };
-    }
-
-    const drive = path.match(/^([A-Za-z]:)(\\+)?/);
-    if (drive) {
-        const driveRoot = drive[1];
-        if (!driveRoot) return { absolute: false, root: '', rest: path };
-        if (drive[2]) {
-            const root = `${driveRoot}\\`;
-            return { absolute: true, root, rest: path.slice(drive[0].length) };
-        }
-        return { absolute: false, root: driveRoot, rest: path.slice(driveRoot.length) };
-    }
-
-    if (path.startsWith('\\')) {
-        return { absolute: true, root: '\\', rest: path.slice(1) };
-    }
-
-    return { absolute: false, root: '', rest: path };
-}
-
-function splitRoot(path: string, windows: boolean): RootInfo {
-    return windows ? splitWin32Root(path) : splitPosixRoot(path);
-}
-
 /**
  * Length of the root prefix, treating `/` and `\` as equally valid separators
  * and preserving whichever one the caller passed.
@@ -270,7 +207,7 @@ function win32ParseRootEnd(path: string): number {
         return 1;
     }
 
-    if (len > 1 && isWinDeviceRoot(path.charAt(0)) && path.charAt(1) === ':') {
+    if (len > 1 && isWindowsDeviceRootCode(path.charCodeAt(0)) && path.charAt(1) === ':') {
         // `C:` alone is drive-relative, so the root is just the device.
         if (len === 2 || !isWindowsPathSeparator(path.charAt(2))) return 2;
         return 3;
@@ -282,15 +219,6 @@ function win32ParseRootEnd(path: string): number {
 function splitSegments(path: string, windows: boolean): string[] {
     if (!path) return [];
     return windows ? path.split(/\\+/) : path.split(/\/+/);
-}
-
-function composePath(root: string, segments: string[], sep: '/' | '\\'): string {
-    const tail = segments.join(sep);
-    if (!root) return tail;
-    if (!tail) return root;
-    if (root.endsWith(sep)) return `${root}${tail}`;
-    if (/^[A-Za-z]:$/.test(root)) return `${root}${tail}`;
-    return `${root}${sep}${tail}`;
 }
 
 function normalizePosix(path: string): string {
@@ -730,11 +658,6 @@ function joinPosix(paths: string[]): string {
     return joined === '' ? '.' : needsNormalize ? normalizePosix(joined) : joined;
 }
 
-function isWinDeviceRoot(ch: string): boolean {
-    const c = ch.charCodeAt(0);
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-}
-
 function win32DriveCwd(device: string): string {
     // Node: process.env['=C:'] is the per-drive cwd; else process.cwd().
     const proc = Reflect.get(globalThis, 'process');
@@ -765,13 +688,13 @@ function parseWin32ResolvePart(path: string): { device: string; isAbsolute: bool
     let isAbsolute = false;
     if (len === 0) return { device, isAbsolute, tail: '' };
 
-    const code0 = normalized.charAt(0);
+    const code0 = normalized.charCodeAt(0);
     if (len === 1) {
-        if (code0 === '\\') {
+        if (normalized.charAt(0) === '\\') {
             rootEnd = 1;
             isAbsolute = true;
         }
-    } else if (code0 === '\\') {
+    } else if (normalized.charAt(0) === '\\') {
         isAbsolute = true;
         if (normalized.charAt(1) === '\\') {
             // UNC or device namespace
@@ -798,7 +721,7 @@ function parseWin32ResolvePart(path: string): { device: string; isAbsolute: bool
         } else {
             rootEnd = 1;
         }
-    } else if (isWinDeviceRoot(code0) && normalized.charAt(1) === ':') {
+    } else if (isWindowsDeviceRootCode(code0) && normalized.charAt(1) === ':') {
         device = normalized.slice(0, 2);
         rootEnd = 2;
         if (len > 2 && normalized.charAt(2) === '\\') {
@@ -1074,7 +997,7 @@ function createPathApi(windows: boolean): PathApi {
             if (len === 0) return false;
             if (isWindowsPathSeparator(input.charAt(0))) return true;
             return len > 2
-                && isWinDeviceRoot(input.charAt(0))
+                && isWindowsDeviceRootCode(input.charCodeAt(0))
                 && input.charAt(1) === ':'
                 && isWindowsPathSeparator(input.charAt(2));
         },
@@ -1113,6 +1036,3 @@ posixPathApi.posix = posixPathApi;
 posixPathApi.win32 = win32PathApi;
 win32PathApi.posix = posixPathApi;
 win32PathApi.win32 = win32PathApi;
-
-export const createPosixPathApi = () => posixPathApi;
-export const createWin32PathApi = () => win32PathApi;
