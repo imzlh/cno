@@ -386,31 +386,9 @@ function cloneView<TPort extends object, TPortClone extends object>(
     return out;
 }
 
-function cloneObjectProperties<TPort extends object, TPortClone extends object>(
-    source: object,
-    target: object,
-    state: CloneState<TPort, TPortClone>,
-    seen: Map<object, unknown>,
-): void {
-    const sourceRecord = source as CloneRecord;
-    for (const key of Object.keys(source)) {
-        const descriptor = Object.getOwnPropertyDescriptor(source, key);
-        if (!descriptor) continue;
-        const value = 'value' in descriptor ? descriptor.value : sourceRecord[key];
-        // defineProperty, not assignment: a `__proto__` key must become an own data property.
-        Object.defineProperty(target, key, {
-            value: cloneValue(value, state, seen),
-            writable: true,
-            enumerable: true,
-            configurable: true,
-        });
-    }
-}
-
 // Fallback for values the tag test cannot speak for (anything carrying @@toStringTag).
-function cloneBoxedPrimitiveByProbe<TPort extends object, TPortClone extends object>(
+function cloneBoxedPrimitiveByProbe(
     value: object,
-    state: CloneState<TPort, TPortClone>,
     seen: Map<object, unknown>,
 ): object | undefined {
     let out: object | undefined;
@@ -429,10 +407,9 @@ function cloneBoxedPrimitiveByProbe<TPort extends object, TPortClone extends obj
 }
 
 // `plainTag` is authoritative only when @@toStringTag is provably absent (caller's contract).
-function cloneBoxedPrimitiveByTag<TPort extends object, TPortClone extends object>(
+function cloneBoxedPrimitiveByTag(
     value: object,
     plainTag: string,
-    state: CloneState<TPort, TPortClone>,
     seen: Map<object, unknown>,
 ): object | undefined {
     let out: object | undefined;
@@ -442,18 +419,6 @@ function cloneBoxedPrimitiveByTag<TPort extends object, TPortClone extends objec
     if (!out) return undefined;
     seen.set(value, out);
     return out;
-}
-
-function cloneBoxedPrimitive<TPort extends object, TPortClone extends object>(
-    value: object,
-    state: CloneState<TPort, TPortClone>,
-    seen: Map<object, unknown>,
-): object | undefined {
-    return cloneBoxedPrimitiveByProbe(value, state, seen);
-}
-
-function errorConstructor(value: Error): new (message?: string) => Error {
-    return errorConstructorByName(String(value.name));
 }
 
 function errorConstructorByName(name: string): new (message?: string) => Error {
@@ -481,7 +446,7 @@ function cloneError<TPort extends object, TPortClone extends object>(
     const message = messageDescriptor && 'value' in messageDescriptor
         ? String(messageDescriptor.value)
         : undefined;
-    const Ctor = errorConstructor(value);
+    const Ctor = errorConstructorByName(String(value.name));
     const out = messageDescriptor && 'value' in messageDescriptor ? new Ctor(message) : new Ctor();
     seen.set(value, out);
     const stack = value.stack;
@@ -513,7 +478,7 @@ function pipeTuple(value: unknown, kind: string, length: number): value is PipeT
 }
 
 
-function copyPipeProperties(
+function copyEnumerableProperties(
     source: object,
     target: object,
     seen: Map<object, unknown>,
@@ -523,7 +488,7 @@ function copyPipeProperties(
     for (const key of Object.keys(source)) {
         const descriptor = Object.getOwnPropertyDescriptor(source, key);
         if (!descriptor) continue;
-        const child = 'value' in descriptor ? descriptor.value : Reflect.get(sourceRecord, key);
+        const child = 'value' in descriptor ? descriptor.value : sourceRecord[key];
         // defineProperty keeps an enumerable `__proto__` field as data rather than a setter call.
         Object.defineProperty(target, key, {
             value: visit(child, seen),
@@ -689,7 +654,7 @@ function encodeForPipe(value: unknown, seen: Map<object, unknown>): unknown {
     throwIfNonSerializable(value);
     const out = Array.isArray(value) ? new Array(value.length) : {};
     seen.set(value, out);
-    copyPipeProperties(value, out, seen, encodeForPipe);
+    copyEnumerableProperties(value, out, seen, encodeForPipe);
     return out;
 }
 
@@ -811,7 +776,7 @@ function decodeFromPipe(value: unknown, seen: Map<object, unknown>): unknown {
     }
     const out = Array.isArray(value) ? new Array(value.length) : {};
     seen.set(value, out);
-    copyPipeProperties(value, out, seen, decodeFromPipe);
+    copyEnumerableProperties(value, out, seen, decodeFromPipe);
     return out;
 }
 
@@ -888,8 +853,8 @@ function cloneValue<T, TPort extends object, TPortClone extends object>(
 
     // BigInt/Symbol objects are always tagged, so they always take the probe (which rejects Symbol).
     const boxed = plainTag !== undefined
-        ? cloneBoxedPrimitiveByTag(value, plainTag, state, seen)
-        : cloneBoxedPrimitiveByProbe(value, state, seen);
+        ? cloneBoxedPrimitiveByTag(value, plainTag, seen)
+        : cloneBoxedPrimitiveByProbe(value, seen);
     if (boxed) return boxed;
 
     // Throwing probe, cannot be tag-gated: keep it last so every other type exits first.
@@ -904,7 +869,7 @@ function cloneValue<T, TPort extends object, TPortClone extends object>(
         ? new Array(value.length)
         : {};
     seen.set(value, out);
-    cloneObjectProperties(value, out, state, seen);
+    copyEnumerableProperties(value, out, seen, (child, seen) => cloneValue(child, state, seen));
     return out;
 }
 
