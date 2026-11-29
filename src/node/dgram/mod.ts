@@ -63,14 +63,8 @@ function ipOpt(self: Socket, v4: number, v6: number): [number, number] {
         : [sock.IPPROTO_IP, v4];
 }
 
-// Bridge UDP's native descriptor into the synchronous Socket wrapper used for
-// socket options. On Windows the descriptor is a pointer-width bigint.
-function _getFd(handle: CModuleUDP.UDP): CModuleUDP.SocketDescriptor {
-    return handle.fileno();
-}
-
 function _getSocket(handle: CModuleUDP.UDP): CModuleSocket.Socket | null {
-    const fd = _getFd(handle);
+    const fd = handle.fileno();
     if (typeof fd === 'number' && fd < 0) return null;
     try {
         return sock.createFrom(fd);
@@ -492,16 +486,12 @@ interface SendRequest {
 }
 
 function encodeMessage(msg: unknown): Uint8Array {
-    return joinChunks(normalizeMessage(msg));
-}
-
-/** Copies each chunk: the result must not alias the caller's memory. */
-function joinChunks(list: readonly Uint8Array[]): Uint8Array {
+    const chunks = normalizeMessage(msg);
     let total = 0;
-    for (const chunk of list) total += chunk.byteLength;
+    for (const chunk of chunks) total += chunk.byteLength;
     const data = new Uint8Array(total);
     let offset = 0;
-    for (const chunk of list) {
+    for (const chunk of chunks) {
         data.set(chunk, offset);
         offset += chunk.byteLength;
     }
