@@ -13,9 +13,10 @@ import {
     createSecureContext,
     getCiphers,
 } from '../tls';
-import type { TlsOptions, TlsServerOptions, PeerCertificate } from '../tls';
+import type { TlsServerOptions, PeerCertificate } from '../tls';
 import {
     applyRequestCommonOptions,
+    applyClientHeaders,
     type AgentLike,
     type ClientHooks,
     type ClientRequestState,
@@ -55,7 +56,7 @@ import {
     nodeTs,
 } from '../_internal/network-debug';
 import { ServerResponseAdapter } from '../_internal/server-response-adapter';
-import { isTransportDisconnectError, normalizeErrnoError } from '../_internal/errno';
+import { normalizeErrnoError } from '../_internal/errno';
 import { arrayBufferBackedBytes } from '../_internal/buffer';
 import { dispatchServerRequest } from '../_internal/server-request-runtime';
 import { createServerRequestParser, type ParsedServerRequest } from '../_internal/server-request-parser';
@@ -93,11 +94,6 @@ function endTlsSocket(socket: TLSSocket): Promise<void> {
     });
 }
 
-function shouldCloseServerConnection(incoming: IncomingMessageImpl): boolean {
-    const ver = `${incoming.httpVersionMajor}.${incoming.httpVersionMinor}`;
-    return shouldCloseAfterResponse(ver, String(incoming.headers['connection'] ?? ''));
-}
-
 class TlsResponseAdapter extends ServerResponseAdapter<ServerResponseImpl> {
     constructor(
         response: ServerResponseImpl,
@@ -105,19 +101,11 @@ class TlsResponseAdapter extends ServerResponseAdapter<ServerResponseImpl> {
         serveHook: ReturnType<typeof getNodeServeHook>,
         requestId: string,
         requestUrl: string,
-        suppressBody = false,
-        closeAfterResponse = false,
-        responseTurn: Promise<void> = Promise.resolve(),
-        releaseResponseTurn?: () => void,
+        suppressBody: boolean,
+        closeAfterResponse: boolean,
+        responseTurn: Promise<void>,
+        releaseResponseTurn: () => void,
     ) {
-        // Turn is released only from finish/abort — never from normalizeError
-        // (normalize runs on every fault and must stay pure).
-        let turnReleased = false;
-        const releaseTurn = () => {
-            if (turnReleased) return;
-            turnReleased = true;
-            releaseResponseTurn?.();
-        };
         super(response, {
             closeSource: socket,
             writeHead: async (res, headers) => {
@@ -138,11 +126,7 @@ class TlsResponseAdapter extends ServerResponseAdapter<ServerResponseImpl> {
             writeBody: async (res, data) => {
                 await responseTurn;
                 const bytes = arrayBufferBackedBytes(data);
-                if (res.chunkedEncoding) {
-                    await writeTlsChunk(socket, encodeChunkedFrame(bytes));
-                    return;
-                }
-                await writeTlsChunk(socket, bytes);
+                await writeTlsChunk(socket, res.chunkedEncoding ? encodeChunkedFrame(bytes) : bytes);
             },
             finish: async (res) => {
                 await responseTurn;
@@ -157,11 +141,11 @@ class TlsResponseAdapter extends ServerResponseAdapter<ServerResponseImpl> {
                     if (res.socket) {
                         res.detachSocket(res.socket);
                     }
-                    releaseTurn();
+                    releaseResponseTurn();
                 }
             },
             abort: () => {
-                releaseTurn();
+                releaseResponseTurn();
                 try { socket.destroy(); } catch { /* already closed */ }
             },
             normalizeError: normalizeErrnoError,
@@ -236,19 +220,6 @@ export interface ServerConstructor {
     prototype: Server;
 }
 
-function normalizeServerOptions(
-    optionsOrListener?: HttpsServerOptions | HttpsRequestListener,
-    requestListener?: HttpsRequestListener,
-): { options: HttpsServerOptions; requestListener: HttpsRequestListener | null } {
-    if (typeof optionsOrListener === 'function') {
-        return { options: {}, requestListener: optionsOrListener };
-    }
-    return {
-        options: optionsOrListener || {},
-        requestListener: requestListener || null,
-    };
-}
-
 function dispatchHttpsServerRequest(
     self: Server,
     tlsSocket: TLSSocket,
@@ -256,8 +227,8 @@ function dispatchHttpsServerRequest(
     response: ServerResponseImpl,
     serveHook: ReturnType<typeof getNodeServeHook>,
     meta: ParsedServerRequest,
-    responseTurn?: Promise<void>,
-    releaseResponseTurn?: () => void,
+    responseTurn: Promise<void>,
+    releaseResponseTurn: () => void,
 ): Promise<void> {
     const listener = self._requestListener;
     if (!listener) return Promise.resolve();
@@ -269,7 +240,10 @@ function dispatchHttpsServerRequest(
         meta.requestId,
         meta.requestUrl,
         incoming.method === 'HEAD',
-        shouldCloseServerConnection(incoming),
+        shouldCloseAfterResponse(
+            `${incoming.httpVersionMajor}.${incoming.httpVersionMinor}`,
+            String(incoming.headers.connection ?? ''),
+        ),
         responseTurn,
         releaseResponseTurn,
     );
@@ -296,7 +270,6 @@ function dispatchHttpsServerRequest(
         postData: meta.postData,
         callFrames: meta.requestCallFrames,
         onError: (err) => {
-            if (isTransportDisconnectError(err)) return;
             self.emit('error', err);
         },
     });
@@ -339,7 +312,7 @@ function handleHttpsServerConnection(self: Server, tlsSocket: TLSSocket): void {
 
             const { promise: responseTurnDone, resolve: releaseResponseTurn } = Promise.withResolvers<void>();
             const currentResponseTurn = responseTurn;
-            responseTurn = responseTurn.then(() => responseTurnDone, () => responseTurnDone);
+            responseTurn = responseTurn.then(() => responseTurnDone);
 
             // Published here rather than in createIncoming(): the parser only
             // fills in method/url by the time onRequest fires, and Node's
@@ -375,14 +348,11 @@ function initServer(
 ): void {
     EventEmitter.call(self);
 
-    self._requestListener = null;
+    const options = typeof optionsOrListener === 'function' ? {} : optionsOrListener || {};
+    self._requestListener = typeof optionsOrListener === 'function' ? optionsOrListener : requestListener || null;
     self._timeout = 0;
     self._timeoutCallback = null;
     self._httpsConnections = new Set();
-
-    const normalized = normalizeServerOptions(optionsOrListener, requestListener);
-    const options = normalized.options;
-    self._requestListener = normalized.requestListener;
 
     self._tlsServer = new TlsServer(options, (tlsSocket: TLSSocket) => {
         handleHttpsServerConnection(self, tlsSocket);
@@ -495,20 +465,13 @@ export function createServer(optionsOrListener?: HttpsServerOptions | HttpsReque
 
 // HTTPS Agent
 
-interface HttpsRequestOptions extends ClientRequestArgs, AgentOptions {
-    ca?: TlsOptions['ca'];
-    cert?: TlsOptions['cert'];
-    key?: TlsOptions['key'];
-    rejectUnauthorized?: boolean;
-    servername?: string;
-    ciphers?: string;
-}
+export interface RequestOptions extends ClientRequestArgs, AgentOptions {}
 
 export class Agent extends HttpAgent {
     defaultPort: number = 443;
     protocol: string = 'https:';
 
-    constructor(options?: HttpsRequestOptions) {
+    constructor(options?: RequestOptions) {
         super(options);
         // HttpAgent's public pool implementation is reused, but its declared
         // connection factory is specialized to a plain Socket. Install the TLS
@@ -517,18 +480,18 @@ export class Agent extends HttpAgent {
         this.createConnection = this.createTlsConnection as HttpAgent['createConnection'];
     }
 
-    private createTlsConnection(options: HttpsRequestOptions, callback: (err: Error | null, socket: TLSSocket | null) => void): TLSSocket | null {
+    private createTlsConnection(options: RequestOptions, callback: (err: Error | null, socket: TLSSocket | null) => void): TLSSocket | null {
         // Node merges the agent's constructor options under the per-request
         // ones. Reading only `options` meant every TLS setting passed to
         // `new https.Agent({...})` — ca, cert, key, rejectUnauthorized,
         // ciphers, servername — was silently dropped: an agent configured with
         // a private CA failed to verify, and one configured with
         // rejectUnauthorized:false still rejected.
-        const agentOptions = (this as unknown as { options?: HttpsRequestOptions }).options ?? {};
+        const agentOptions = (this as unknown as { options?: RequestOptions }).options ?? {};
         // Only defined values may override the agent's configuration: a present
         // but undefined per-request option (e.g. from `got`) must not erase the
         // agent's CA.
-        const merged: HttpsRequestOptions = { ...agentOptions };
+        const merged: RequestOptions = { ...agentOptions };
         for (const [key, value] of Object.entries(options as Record<string, unknown>)) {
             if (value !== undefined) (merged as Record<string, unknown>)[key] = value;
         }
@@ -545,11 +508,6 @@ export class Agent extends HttpAgent {
         };
 
         (async () => {
-            // No getSystemCa() here: it returns a file PATH, and `ca` is PEM
-            // text, so passing it made the SecureContext constructor throw and
-            // every agent-backed https request (i.e. all keep-alive traffic)
-            // failed. tls's SecureContext already falls back to the platform
-            // trust store when `ca` is absent.
             const tlsSocket = connectSecureSocket({
                 ...merged,
                 // ClientRequestArgs permits null for Node HTTP option parity,
@@ -578,45 +536,17 @@ export const globalAgent = new Agent({
 
 // HTTPS Client Request
 
-export interface RequestOptions extends HttpsRequestOptions {}
-
 interface HttpsClientRequest extends OutgoingMessageImpl, ClientRequestState<TLSSocket> {
-    aborted: boolean;
     agent: HttpAgent | boolean;
-    host: string;
-    protocol: string;
-    method: string;
-    path: string;
     // Narrows both bases: OutgoingMessage allows any MessageSocket, the shared
     // client state is transport-generic; an https request is always TLS.
     socket: TLSSocket | null;
     onSocket(socket: TLSSocket): void;
 
-    _tlsSocket: TLSSocket | null;
     _options: RequestOptions;
     _callback: ((res: IncomingMessageImpl) => void) | null;
-    _aborted: boolean;
-    _timeoutId: number | null;
-    _requestBody: ClientRequestState<TLSSocket>['_requestBody'];
-    _bodySent: boolean;
-    _tcp: CModuleStreams.TCP | null;
     _response: IncomingMessageImpl | null;
-    _requestId: string;
-    _requestCallFrames: ClientRequestState<TLSSocket>['_requestCallFrames'];
-    _abortHandler: (() => void) | null;
-    _streamedBeforeEnd: boolean;
-    _sendChain: Promise<void>;
-    _chunkedEncoding: boolean;
-    _headerFlushStarted: boolean;
-    _header: string | null;
-    outputData: Array<{ data: string }>;
-    _connectPromise: Promise<void> | null;
-    _streamErrored: boolean;
-    _transport: TLSSocket | null;
-    _transportCleanup: (() => void) | null;
-    _userConnectionHeader: boolean;
     _connect(): Promise<void>;
-    _implicitHeader(): void;
 }
 
 interface HttpsClientRequestConstructor {
@@ -633,18 +563,12 @@ const HTTPS_CLIENT_HOOKS: ClientHooks<HttpsClientRequest> = {
     waitForSecureConnect: true,
     createIncomingMessage: (socket) => new IncomingMessageImpl(socket),
     connect: (request) => connectSecureTransport(request, 443),
-    onTransportAssigned: (request, transport) => {
-        request._tlsSocket = transport as TLSSocket;
-        request._tcp = null;
-    },
 };
 
 function initHttpsClientRequest(self: HttpsClientRequest, url: string | URL | RequestOptions, cb?: (res: IncomingMessageImpl) => void): void {
     OutgoingMessageImpl.call(self);
     initClientRequestState(self, cb);
 
-    self._tlsSocket = null;
-    self._tcp = null;
     self._options = typeof url === 'string' || url instanceof URL
         ? mergeUrlOptions<RequestOptions>(url)
         : normalizeRequestOptions(url);
@@ -657,19 +581,8 @@ function initHttpsClientRequest(self: HttpsClientRequest, url: string | URL | Re
     self.protocol = 'https:';
     self.agent = self._options.agent ?? globalAgent;
 
-    if (self._options.headers) {
-        if (Array.isArray(self._options.headers)) {
-            for (let i = 0; i < self._options.headers.length; i += 2) {
-                self.setHeader(self._options.headers[i], self._options.headers[i + 1]);
-            }
-        } else {
-            for (const [key, value] of Object.entries(self._options.headers)) {
-                if (value !== undefined) self.setHeader(key, value);
-            }
-        }
-    }
+    applyClientHeaders(self, self._options.headers);
 
-    self._userConnectionHeader = self.hasHeader('connection');
     applyRequestCommonOptions(self);
     const agentKeepAlive = !!(
         self.agent &&
@@ -711,8 +624,6 @@ HttpsClientRequest.prototype._connect = function _connect(this: HttpsClientReque
 HttpsClientRequest.prototype.onSocket = function onSocket(this: HttpsClientRequest, socket: TLSSocket): void {
     this.socket = socket;
     this._transport = socket;
-    this._tlsSocket = socket;
-    this._tcp = null;
     this.emit('socket', socket);
 };
 
@@ -758,15 +669,11 @@ HttpsClientRequest.prototype._cleanup = function _cleanup(this: HttpsClientReque
     if (canKeepAlive) {
         releaseRequestTransport(this);
         agent.freeSocket(transport as unknown as Socket, { ...this._options, host: this.host });
-        this._tlsSocket = null;
-        this._tcp = null;
         queueMicrotask(() => emitRequestClose(this));
         return;
     }
 
     cleanupRequest(this);
-    this._tlsSocket = null;
-    this._tcp = null;
 };
 
 Object.defineProperty(HttpsClientRequest.prototype, 'constructor', {

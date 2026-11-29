@@ -215,7 +215,6 @@ export interface OutgoingMessageImpl extends OutgoingMessage {
     _headers: OutgoingHttpHeaders;
     _headerNames: Map<string, string>;
     _trailers: OutgoingHttpHeaders;
-    _rawHeaderNames: string[];
     getRawHeaderNames(): string[];
     _requireHeadersNotSent(): void;
     _formatHeaders(): string;
@@ -247,7 +246,6 @@ function initOutgoingMessage(self: OutgoingMessageImpl): void {
     self._headers = {};
     self._headerNames = new Map();
     self._trailers = {};
-    self._rawHeaderNames = [];
 }
 
 export const OutgoingMessageImpl: OutgoingMessageImplConstructor = function OutgoingMessageImpl(this: OutgoingMessageImpl | undefined) {
@@ -413,7 +411,6 @@ flattenPrototype(OutgoingMessageImpl.prototype);
 export interface ServerResponseImpl extends OutgoingMessageImpl, ServerResponse {
     req: IncomingMessage | null;
     _ended: boolean;
-    _bodyLength: number;
     _socketCloseListener: (() => void) | null;
     assignSocket(socket: ServerSocketLike): void;
     detachSocket(socket: ServerSocketLike): void;
@@ -434,7 +431,6 @@ function initServerResponse(self: ServerResponseImpl): void {
     self.req = null;
 
     self._ended = false;
-    self._bodyLength = 0;
     self._socketCloseListener = null;
 }
 
@@ -556,7 +552,6 @@ ServerResponseImpl.prototype.write = function write(
 
     const encoding = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
     const data = toBodyChunkBytes(chunk, encoderForEncoding(encoding));
-    this._bodyLength += data.length;
 
     // State-only; NodeResponseAdapter rebinds this per request and must never touch the socket.
     const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;

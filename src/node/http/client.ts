@@ -4,6 +4,7 @@
 
 import {
     applyRequestCommonOptions,
+    applyClientHeaders,
     type ClientHooks,
     type ClientRequestOptions,
     type ClientRequestState,
@@ -99,7 +100,6 @@ export interface ClientRequestImpl extends ClientRequest, ClientRequestState<Soc
     _streamErrored: boolean;
     _transport: Socket | null;
     _transportCleanup: (() => void) | null;
-    _userConnectionHeader: boolean;
     _connect(): Promise<void>;
     _implicitHeader(): void;
 }
@@ -147,19 +147,8 @@ function initClientRequest(self: ClientRequestImpl, url: string | URL | ClientRe
     self.protocol = self._options.protocol || 'http:';
     self.agent = self._options.agent ?? self._options._defaultAgent ?? globalAgent;
 
-    if (self._options.headers) {
-        if (Array.isArray(self._options.headers)) {
-            for (let i = 0; i < self._options.headers.length; i += 2) {
-                self.setHeader(self._options.headers[i], self._options.headers[i + 1]);
-            }
-        } else {
-            for (const [key, value] of Object.entries(self._options.headers)) {
-                if (value !== undefined) self.setHeader(key, value);
-            }
-        }
-    }
+    applyClientHeaders(self, self._options.headers);
 
-    self._userConnectionHeader = self.hasHeader('connection');
     applyRequestCommonOptions(self);
     // Node: keepAlive agent → shouldKeepAlive true (Connection added at serialize).
     // agent:false / keepAlive off → shouldKeepAlive false.

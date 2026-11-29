@@ -1,11 +1,3 @@
-const asyncfs = import.meta.use('asyncfs');
-const dns = import.meta.use('dns');
-const engine = import.meta.use('engine');
-const algorithm = import.meta.use('algorithm');
-const os = import.meta.use('os');
-const timers = import.meta.use('timers');
-const win32 = import.meta.use('win32');
-
 import { encodeChunkedFrame, formatRequestHead } from '@cnojs/http/h1-frame';
 import type { IncomingMessageTarget } from './server-request-stream';
 import type { OutgoingHttpHeader, OutgoingHttpHeaders } from '../http/types';
@@ -22,6 +14,12 @@ import {
     normalizeHeaderRecord,
     setupResponseParser,
 } from './network-debug';
+
+const dns = import.meta.use('dns');
+const engine = import.meta.use('engine');
+const algorithm = import.meta.use('algorithm');
+const os = import.meta.use('os');
+const timers = import.meta.use('timers');
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 
@@ -45,6 +43,22 @@ export interface ClientRequestOptions {
     rejectUnauthorized?: boolean;
     servername?: string;
     ciphers?: string;
+}
+
+export function applyClientHeaders(
+    request: Pick<ClientRequestState, 'setHeader'>,
+    headers: ClientRequestOptions['headers'],
+): void {
+    if (!headers) return;
+    if (Array.isArray(headers)) {
+        for (let i = 0; i < headers.length; i += 2) {
+            request.setHeader(headers[i], headers[i + 1]);
+        }
+        return;
+    }
+    for (const [key, value] of Object.entries(headers)) {
+        if (value !== undefined) request.setHeader(key, value);
+    }
 }
 
 type ClientTransport = Socket | TLSSocket;
@@ -282,9 +296,7 @@ function resolvePort(port: number | string | null | undefined, fallback: number)
 }
 
 function isIPv6Literal(host: string): boolean {
-    const bracketed = host.startsWith('[') && host.endsWith(']');
-    const value = bracketed ? host.slice(1, -1) : host;
-    return bracketed || (value.match(/:/g)?.length ?? 0) > 1;
+    return (host.startsWith('[') && host.endsWith(']')) || (host.match(/:/g)?.length ?? 0) > 1;
 }
 
 function hostForLookup(host: string): string {
@@ -341,52 +353,6 @@ async function connectSocket(host: string, port: number, request: ClientRequestS
     });
     socket.setNoDelay(true);
     return socket;
-}
-
-let systemCaPem: string | null | undefined = undefined;
-
-/**
- * Locate a platform CA bundle, returning PEM text when available.
- *
- * `tls` falls back to the platform trust store when `ca` is absent. This helper
- * never creates a temporary certificate file for Windows certificate export.
- */
-export async function getSystemCa(): Promise<string | null> {
-    if (systemCaPem !== undefined) return systemCaPem;
-    const sysname = os.uname().sysname;
-    const candidates: string[] = sysname === 'Linux' ? [
-        '/etc/ssl/certs/ca-certificates.crt',
-        '/etc/pki/tls/certs/ca-bundle.crt',
-        '/etc/pki/tls/cert.pem',
-        '/etc/ssl/cert.pem',
-    ] : sysname === 'Darwin' ? [
-        '/etc/ssl/cert.pem',
-        '/opt/homebrew/etc/openssl@3/cert.pem',
-        '/usr/local/etc/openssl@3/cert.pem',
-    ] : sysname === 'FreeBSD' ? [
-        '/usr/local/share/certs/ca-root-nss.crt',
-        '/etc/ssl/cert.pem',
-    ] : [];
-
-    for (const candidate of candidates) {
-        try {
-            if ((await asyncfs.stat(candidate)).isFile) {
-                const pem = await asyncfs.readFile(candidate);
-                systemCaPem = engine.decodeString(pem);
-                return systemCaPem;
-            }
-        } catch {}
-    }
-
-    if (sysname === 'Windows_NT') {
-        try {
-            const certs = win32!.exportCerts();
-            if (certs?.length) return systemCaPem = certs.join('\n');
-        } catch {}
-    }
-
-    systemCaPem = null;
-    return null;
 }
 
 export async function connectPlainTransport<TRequest extends ClientRequestState>(request: TRequest, fallbackPort = 80): Promise<Socket> {
@@ -921,27 +887,21 @@ export function readResponse<TRequest extends ClientRequestState>(request: TRequ
         }
         request._cleanup();
     };
-    const onEnd = () => {
-        finishAtEof();
-    };
-    const onClose = () => {
-        finishAtEof();
-    };
     const onError = (err: Error) => {
         failResponse(err.message, err);
     };
 
     request._transportCleanup = () => {
         transport.off('data', onData);
-        transport.off('end', onEnd);
-        transport.off('close', onClose);
+        transport.off('end', finishAtEof);
+        transport.off('close', finishAtEof);
         transport.off('error', onError);
         request._transportCleanup = null;
     };
 
     transport.on('data', onData);
-    transport.on('end', onEnd);
-    transport.on('close', onClose);
+    transport.on('end', finishAtEof);
+    transport.on('close', finishAtEof);
     transport.on('error', onError);
 }
 
