@@ -1,4 +1,11 @@
-import { arrayBufferBackedBytes, nativeLittleEndian, sanitizeSurrogates, utf8Decode } from '../utils/bytes';
+import {
+    arrayBufferBackedBytes,
+    arrayBufferViewBytes,
+    nativeLittleEndian,
+    sanitizeSurrogates,
+    toOwnedBytes,
+    utf8Decode,
+} from '../utils/bytes';
 import { basename, dirname, join, toFsPath } from '../utils/path';
 import { ensureDirectory } from '../utils/fs-path';
 import { blobBytesOf } from './blob-intrinsics';
@@ -22,13 +29,6 @@ type FileBacking =
     | { readonly kind: 'path'; readonly path: string }
     | { readonly kind: 'fd'; readonly fd: number };
 const fileBackings = new WeakMap<object, FileBacking>();
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
 const arrayBufferIsView = ArrayBuffer.isView;
 const arrayIsArray = Array.isArray;
 const blobSize = Object.getOwnPropertyDescriptor(Blob.prototype, 'size')!.get!;
@@ -353,38 +353,7 @@ function concatenate(chunks: Uint8Array<ArrayBuffer>[], length: number): Uint8Ar
 }
 
 function toArrayBufferBytes(value: ArrayBufferView | ArrayBufferLike): Uint8Array<ArrayBuffer> {
-    const copy = (bytes: Uint8Array<ArrayBufferLike>): Uint8Array<ArrayBuffer> => {
-        const output = new Uint8Array(new ArrayBuffer(bytes.byteLength));
-        output.set(bytes);
-        return output;
-    };
-
-    if (arrayBufferIsView(value)) {
-        let buffer: ArrayBufferLike;
-        let byteOffset: number;
-        let byteLength: number;
-        try {
-            buffer = Reflect.apply(typedArrayBuffer, value, []);
-        } catch {
-            buffer = Reflect.apply(dataViewBuffer, value, []);
-            try {
-                byteOffset = Reflect.apply(dataViewByteOffset, value, []);
-                byteLength = Reflect.apply(dataViewByteLength, value, []);
-            } catch {
-                // Bun treats detached and out-of-bounds DataViews as empty inputs.
-                return new Uint8Array(0);
-            }
-            if (byteLength === 0) return new Uint8Array(0);
-            return copy(new Uint8Array(buffer, byteOffset, byteLength));
-        }
-        byteOffset = Reflect.apply(typedArrayByteOffset, value, []);
-        byteLength = Reflect.apply(typedArrayByteLength, value, []);
-        if (byteLength === 0) return new Uint8Array(0);
-        const bytes = new Uint8Array(buffer, byteOffset, byteLength);
-        return copy(bytes);
-    }
-    const bytes = new Uint8Array(value);
-    return copy(bytes);
+    return toOwnedBytes(arrayBufferIsView(value) ? arrayBufferViewBytes(value) : new Uint8Array(value));
 }
 
 function bytePathError(message: string, code: 'ERR_INVALID_ARG_TYPE' | 'ERR_INVALID_ARG_VALUE'): TypeError {
