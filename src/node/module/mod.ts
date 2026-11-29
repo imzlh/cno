@@ -6,10 +6,13 @@
 import { fileURLToPath, pathToFileURL } from '../url';
 import path from '../path';
 import { getCtsBridge, registerNodeModuleInterop } from '../_internal/cts-bridge';
-const { basename, dirname, isAbsolute: isAbsolutePath, join, resolve: resolvePath } = path;
+import { getEnv } from '../../utils/env';
+
 const os = import.meta.use('os');
 const fs = import.meta.use('fs');
 const engine = import.meta.use('engine');
+
+const { basename, dirname, isAbsolute: isAbsolutePath, join, resolve: resolvePath } = path;
 
 type CtsInternal = {
     mkRequire: (parentPath: string, parentMod: unknown) => NodeJS.Require;
@@ -106,9 +109,7 @@ const _pathsCache = new Map<string, string[]>();
 
 export function createRequire(filename: string | URL): NodeJS.Require {
     let parentPath: string;
-    if (filename instanceof URL) {
-        parentPath = fileURLToPath(filename);
-    } else if (typeof filename === 'string' && filename.startsWith('file:')) {
+    if (filename instanceof URL || (typeof filename === 'string' && filename.startsWith('file:'))) {
         parentPath = fileURLToPath(filename);
     } else if (typeof filename === 'string' && isAbsolutePath(filename)) {
         parentPath = filename;
@@ -656,8 +657,6 @@ export function findPackageJSON(specifier: string | URL, base?: string | URL): s
     let start: string;
     if (anchor instanceof URL || (typeof anchor === 'string' && anchor.startsWith('file:'))) {
         start = fileURLToPath(anchor);
-    } else if (typeof anchor === 'string' && isAbsolutePath(anchor)) {
-        throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
     } else {
         throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
     }
@@ -675,16 +674,6 @@ export function findPackageJSON(specifier: string | URL, base?: string | URL): s
 export const globalPaths: string[] = [];
 
 /** cts owns the real bytecode cache; mirror its directory through Node's API. */
-function getEnv(name: string): string | undefined {
-    try {
-        // os.getenv throws when the variable is unset.
-        const value = os.getenv(name);
-        return typeof value === 'string' && value.length > 0 ? value : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
 function defaultCompileCacheDir(): string {
     const override = getEnv('CTS_CACHE_DIR');
     if (override) return override;
