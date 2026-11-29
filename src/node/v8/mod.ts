@@ -31,7 +31,6 @@ function assertArrayBufferView(value: unknown, name: string): asserts value is A
 }
 
 function asUint8Array(value: ArrayBufferView): Uint8Array {
-    assertArrayBufferView(value, 'buffer');
     return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
 }
 
