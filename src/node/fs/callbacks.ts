@@ -51,6 +51,20 @@ function runFsCallback(callback: unknown, fn: () => void): void {
     queueMicrotask(fn);
 }
 
+function runSyncFsCallback(callback: unknown, syscall: string, operation: () => void): void {
+    assertCallback(callback);
+    const cb = callback;
+    queueMicrotask(() => {
+        try {
+            operation();
+        } catch (err) {
+            cb(toSyncErrnoException(err, syscall));
+            return;
+        }
+        cb(null);
+    });
+}
+
 // File read/write - callback style
 
 export function readFile(
@@ -187,15 +201,7 @@ function writeFileCallback(
     assertCallback(callback);
     if ('fd' in target) {
         // Node: write from current offset; do not truncate or close the caller's fd.
-        queueMicrotask(() => {
-            try {
-                writeAllSync(target.fd, buffer);
-            } catch (err) {
-                callback(toSyncErrnoException(err, syscall));
-                return;
-            }
-            callback(null);
-        });
+        runSyncFsCallback(callback, syscall, () => writeAllSync(target.fd, buffer));
         return;
     }
 
@@ -252,6 +258,25 @@ Object.defineProperty(exists, Symbol.for('nodejs.util.promisify.custom'), {
     configurable: true,
 });
 
+function statCallback(
+    path: PathLike,
+    options: unknown,
+    callback: unknown,
+    syscall: 'stat' | 'lstat',
+): void {
+    if (typeof options === 'function') {
+        callback = options;
+        options = {};
+    }
+    assertCallback(callback);
+    const pathStr = pathToString(path);
+    const option = optionBag(options);
+    asfs[syscall](pathStr).then(
+        stats => callback(null, toNodeStat(stats, option)),
+        err => callback(toErrnoException(err, syscall, pathStr)),
+    );
+}
+
 export function stat(path: PathLike, callback: (err: NodeJS.ErrnoException | null, stats: Stats | BigIntStats) => void): void;
 export function stat(
     path: PathLike,
@@ -259,18 +284,7 @@ export function stat(
     callback: (err: NodeJS.ErrnoException | null, stats: Stats | BigIntStats) => void
 ): void;
 export function stat(path: PathLike, options?: unknown, callback?: unknown): void {
-    if (typeof options === 'function') {
-        callback = options;
-        options = {};
-    }
-
-    assertCallback(callback);
-    const pathStr = pathToString(path);
-    const option = optionBag(options);
-    asfs.stat(pathStr).then(
-        st => callback(null, toNodeStat(st, option)),
-        err => callback(toErrnoException(err, 'stat', pathStr))
-    );
+    statCallback(path, options, callback, 'stat');
 }
 
 export function lstat(path: PathLike, callback: (err: NodeJS.ErrnoException | null, stats: Stats | BigIntStats) => void): void;
@@ -280,18 +294,7 @@ export function lstat(
     callback: (err: NodeJS.ErrnoException | null, stats: Stats | BigIntStats) => void
 ): void;
 export function lstat(path: PathLike, options?: unknown, callback?: unknown): void {
-    if (typeof options === 'function') {
-        callback = options;
-        options = {};
-    }
-
-    assertCallback(callback);
-    const pathStr = pathToString(path);
-    const option = optionBag(options);
-    asfs.lstat(pathStr).then(
-        st => callback(null, toNodeStat(st, option)),
-        err => callback(toErrnoException(err, 'lstat', pathStr))
-    );
+    statCallback(path, options, callback, 'lstat');
 }
 
 export function fstat(fd: number, callback: (err: NodeJS.ErrnoException | null, stats: Stats | BigIntStats) => void): void;
@@ -590,17 +593,7 @@ export function ftruncate(fd: number, len?: unknown, callback?: unknown): void {
         len = 0;
     }
     const size = numberOr(len, 0);
-    assertCallback(callback);
-    const cb = callback;
-    runFsCallback(cb, () => {
-        try {
-            fs.ftruncate(fd, size);
-        } catch (err) {
-            cb(toSyncErrnoException(err, 'ftruncate'));
-            return;
-        }
-        cb(null);
-    });
+    runSyncFsCallback(callback, 'ftruncate', () => fs.ftruncate(fd, size));
 }
 
 // Link operations - callback style
@@ -655,16 +648,7 @@ export function readlink(path: PathLike, options?: unknown, callback?: unknown):
     );
 }
 
-export function realpath(
-    path: PathLike,
-    callback: (err: NodeJS.ErrnoException | null, resolvedPath: string) => void
-): void;
-export function realpath(
-    path: PathLike,
-    options: { encoding?: BufferEncoding | 'buffer' } | BufferEncoding,
-    callback: (err: NodeJS.ErrnoException | null, resolvedPath: string | Buffer) => void
-): void;
-export function realpath(path: PathLike, options?: unknown, callback?: unknown): void {
+function realpathCallback(path: PathLike, options: unknown, callback: unknown, syscall: 'realpath' | 'realpathNative'): void {
     if (typeof options === 'function') {
         callback = options;
         options = {};
@@ -677,8 +661,22 @@ export function realpath(path: PathLike, options?: unknown, callback?: unknown):
         : optionBag(options).encoding;
     asfs.realPath(pathStr).then(
         result => callback(null, encodePathResult(result, encodingOpt)),
-        err => callback(toErrnoException(err, 'realpath', pathStr))
+        // Node reports different syscall names for these two entry points.
+        err => callback(toErrnoException(err, syscall, pathStr))
     );
+}
+
+export function realpath(
+    path: PathLike,
+    callback: (err: NodeJS.ErrnoException | null, resolvedPath: string) => void
+): void;
+export function realpath(
+    path: PathLike,
+    options: { encoding?: BufferEncoding | 'buffer' } | BufferEncoding,
+    callback: (err: NodeJS.ErrnoException | null, resolvedPath: string | Buffer) => void
+): void;
+export function realpath(path: PathLike, options?: unknown, callback?: unknown): void {
+    realpathCallback(path, options, callback, 'realpath');
 }
 
 /**
@@ -687,22 +685,7 @@ export function realpath(path: PathLike, options?: unknown, callback?: unknown):
  * library feature-detecting it fell through to a slower path or threw.
  */
 Reflect.set(realpath, 'native', function realpathNative(path: PathLike, options?: unknown, callback?: unknown): void {
-    if (typeof options === 'function') {
-        callback = options;
-        options = {};
-    }
-    assertCallback(callback);
-    const cb = callback as (err: NodeJS.ErrnoException | null, resolved?: string | Buffer) => void;
-    const pathStr = pathToString(path);
-    const encodingOpt = typeof options === 'string'
-        ? options as BufferEncoding
-        : optionBag(options).encoding;
-    asfs.realPath(pathStr).then(
-        result => cb(null, encodePathResult(result, encodingOpt)),
-        // 'realpathNative': node reports syscall 'realpath' here but 'lstat' from
-        // the plain `fs.realpath`. See fs/syscall-names.ts.
-        err => cb(toErrnoException(err, 'realpathNative', pathStr))
-    );
+    realpathCallback(path, options, callback, 'realpathNative');
 });
 
 export function mkdtemp(prefix: string, callback: (err: NodeJS.ErrnoException | null, folder: string | Buffer) => void): void;
@@ -736,15 +719,7 @@ export function chmod(path: PathLike, mode: Mode, callback: NoParamCallback): vo
 
 export function fchmod(fd: number, mode: Mode, callback: NoParamCallback): void {
     const parsedMode = modeToNumber(mode);
-    runFsCallback(callback, () => {
-        try {
-            fs.fchmod(fd, parsedMode);
-        } catch (err) {
-            callback(toSyncErrnoException(err, 'fchmod'));
-            return;
-        }
-        callback(null);
-    });
+    runSyncFsCallback(callback, 'fchmod', () => fs.fchmod(fd, parsedMode));
 }
 
 export function lchmod(path: PathLike, mode: Mode, callback: NoParamCallback): void {
@@ -772,15 +747,7 @@ export function chown(path: PathLike, uid: number, gid: number, callback: NoPara
 }
 
 export function fchown(fd: number, uid: number, gid: number, callback: NoParamCallback): void {
-    runFsCallback(callback, () => {
-        try {
-            fs.fchown(fd, uid, gid);
-        } catch (err) {
-            callback(toSyncErrnoException(err, 'fchown'));
-            return;
-        }
-        callback(null);
-    });
+    runSyncFsCallback(callback, 'fchown', () => fs.fchown(fd, uid, gid));
 }
 
 export function lchown(path: PathLike, uid: number, gid: number, callback: NoParamCallback): void {
@@ -804,15 +771,7 @@ export function utimes(path: PathLike, atime: TimeLike, mtime: TimeLike, callbac
 export function futimes(fd: number, atime: TimeLike, mtime: TimeLike, callback: NoParamCallback): void {
     const atimeSec = timeToUnixSeconds(atime, 'atime');
     const mtimeSec = timeToUnixSeconds(mtime, 'mtime');
-    runFsCallback(callback, () => {
-        try {
-            fs.futimes(fd, atimeSec, mtimeSec);
-        } catch (err) {
-            callback(toSyncErrnoException(err, 'futimes'));
-            return;
-        }
-        callback(null);
-    });
+    runSyncFsCallback(callback, 'futimes', () => fs.futimes(fd, atimeSec, mtimeSec));
 }
 
 export function lutimes(path: PathLike, atime: TimeLike, mtime: TimeLike, callback: NoParamCallback): void {
@@ -858,15 +817,7 @@ export function open(path: PathLike, flags?: unknown, mode?: unknown, callback?:
 
 export function close(fd: number, callback: NoParamCallback = () => {}): void {
     validateFd(fd);
-    runFsCallback(callback, () => {
-        try {
-            fs.close(fd);
-        } catch (err) {
-            callback(toSyncErrnoException(err, 'close'));
-            return;
-        }
-        callback(null);
-    });
+    runSyncFsCallback(callback, 'close', () => fs.close(fd));
 }
 
 export function read(
@@ -889,33 +840,7 @@ export function read(
     callback: (err: NodeJS.ErrnoException | null, bytesRead: number, buffer: ArrayBufferView) => void
 ): void;
 export function read(fd: number, buffer: ArrayBufferView, offset?: unknown, length?: unknown, position?: unknown, callback?: unknown): void {
-    // Node accepts (buf, cb), (buf, options, cb) and (buf, offset, length, position, cb).
-    if (typeof offset === 'function') { callback = offset; offset = undefined; length = undefined; position = undefined; }
-    else if (typeof length === 'function') { callback = length; length = undefined; position = undefined; }
-    else if (typeof position === 'function') { callback = position; position = undefined; }
-
-    const cb = callback as (err: NodeJS.ErrnoException | null, bytesRead: number, buffer: ArrayBufferView) => void;
-    runFsCallback(callback, () => {
-        let window: Uint8Array, readPosition: number | null;
-        try {
-            const norm = normalizeRwArgs(buffer, offset, length, position);
-            window = norm.window;
-            readPosition = norm.position;
-        } catch (err) {
-            cb(errorFromUnknown(err), 0, buffer);
-            return;
-        }
-        let bytesRead: number;
-        try {
-            bytesRead = readPosition !== null
-                ? fs.pread(fd, window, readPosition)
-                : fs.read(fd, window);
-        } catch (err) {
-            cb(toSyncErrnoException(err, 'read'), 0, buffer);
-            return;
-        }
-        cb(null, bytesRead, buffer);
-    });
+    readWriteCallback('read', fd, buffer, offset, length, position, callback);
 }
 
 export function readv(
@@ -930,23 +855,7 @@ export function readv(
     callback: (err: NodeJS.ErrnoException | null, bytesRead: number, buffers: readonly ArrayBufferView[]) => void,
 ): void;
 export function readv(fd: number, buffers: readonly ArrayBufferView[], position?: unknown, callback?: unknown): void {
-    if (typeof position === 'function') {
-        callback = position;
-        position = null;
-    }
-    const readPosition = position === null || position === undefined ? null : numberOr(position, 0);
-    assertCallback(callback);
-    const cb = callback;
-    runFsCallback(cb, () => {
-        let bytesRead: number;
-        try {
-            bytesRead = readvSync(fd, buffers, readPosition);
-        } catch (err) {
-            cb(toSyncErrnoException(err, 'readv'), 0, buffers);
-            return;
-        }
-        cb(null, bytesRead, buffers);
-    });
+    vectorCallback('readv', fd, buffers, position, callback);
 }
 
 export function write(
@@ -969,37 +878,48 @@ export function write(
     callback: (err: NodeJS.ErrnoException | null, written: number, buffer: ArrayBufferView | string) => void
 ): void;
 export function write(fd: number, buffer: ArrayBufferView | string, offset?: unknown, length?: unknown, position?: unknown, callback?: unknown): void {
+    readWriteCallback('write', fd, buffer, offset, length, position, callback);
+}
+
+function readWriteCallback(
+    syscall: 'read' | 'write',
+    fd: number,
+    buffer: ArrayBufferView | string,
+    offset: unknown,
+    length: unknown,
+    position: unknown,
+    callback: unknown,
+): void {
     if (typeof offset === 'function') { callback = offset; offset = undefined; length = undefined; position = undefined; }
     else if (typeof length === 'function') { callback = length; length = undefined; position = undefined; }
     else if (typeof position === 'function') { callback = position; position = undefined; }
 
-    const isString = typeof buffer === 'string';
-    const cb = callback as (err: NodeJS.ErrnoException | null, written: number, buffer: ArrayBufferView | string) => void;
-    runFsCallback(callback, () => {
-        let window: Uint8Array, writePosition: number | null;
+    assertCallback(callback);
+    queueMicrotask(() => {
+        let window: Uint8Array, at: number | null;
         try {
-            if (isString) {
+            if (syscall === 'write' && typeof buffer === 'string') {
                 window = toUint8Array(buffer);
-                writePosition = offset === null || offset === undefined ? null : Number(offset);
+                at = offset === null || offset === undefined ? null : Number(offset);
             } else {
-                const norm = normalizeRwArgs(buffer, offset, length, position);
+                const norm = normalizeRwArgs(buffer as ArrayBufferView, offset, length, position);
                 window = norm.window;
-                writePosition = norm.position;
+                at = norm.position;
             }
         } catch (err) {
-            cb(errorFromUnknown(err), 0, buffer);
+            callback(errorFromUnknown(err), 0, buffer);
             return;
         }
-        let written: number;
+        let transferred: number;
         try {
-            written = writePosition !== null
-                ? fs.pwrite(fd, window, writePosition)
-                : fs.write(fd, window);
+            transferred = syscall === 'read'
+                ? at !== null ? fs.pread(fd, window, at) : fs.read(fd, window)
+                : at !== null ? fs.pwrite(fd, window, at) : fs.write(fd, window);
         } catch (err) {
-            cb(toSyncErrnoException(err, 'write'), 0, buffer);
+            callback(toSyncErrnoException(err, syscall), 0, buffer);
             return;
         }
-        cb(null, written, buffer);
+        callback(null, transferred, buffer);
     });
 }
 
@@ -1015,47 +935,40 @@ export function writev(
     callback: (err: NodeJS.ErrnoException | null, bytesWritten: number, buffers: readonly ArrayBufferView[]) => void,
 ): void;
 export function writev(fd: number, buffers: readonly ArrayBufferView[], position?: unknown, callback?: unknown): void {
+    vectorCallback('writev', fd, buffers, position, callback);
+}
+
+function vectorCallback(
+    syscall: 'readv' | 'writev',
+    fd: number,
+    buffers: readonly ArrayBufferView[],
+    position: unknown,
+    callback: unknown,
+): void {
     if (typeof position === 'function') {
         callback = position;
         position = null;
     }
-    const writePosition = position === null || position === undefined ? null : numberOr(position, 0);
+    const at = position === null || position === undefined ? null : numberOr(position, 0);
     assertCallback(callback);
-    const cb = callback;
-    runFsCallback(cb, () => {
-        let bytesWritten: number;
+    queueMicrotask(() => {
+        let transferred: number;
         try {
-            bytesWritten = writevSync(fd, buffers, writePosition);
+            transferred = syscall === 'readv' ? readvSync(fd, buffers, at) : writevSync(fd, buffers, at);
         } catch (err) {
-            cb(toSyncErrnoException(err, 'writev'), 0, buffers);
+            callback(toSyncErrnoException(err, syscall), 0, buffers);
             return;
         }
-        cb(null, bytesWritten, buffers);
+        callback(null, transferred, buffers);
     });
 }
 
 export function fsync(fd: number, callback: NoParamCallback): void {
-    runFsCallback(callback, () => {
-        try {
-            fs.fsync(fd);
-        } catch (err) {
-            callback(toSyncErrnoException(err, 'fsync'));
-            return;
-        }
-        callback(null);
-    });
+    runSyncFsCallback(callback, 'fsync', () => fs.fsync(fd));
 }
 
 export function fdatasync(fd: number, callback: NoParamCallback): void {
-    runFsCallback(callback, () => {
-        try {
-            fs.fdatasync(fd);
-        } catch (err) {
-            callback(toSyncErrnoException(err, 'fdatasync'));
-            return;
-        }
-        callback(null);
-    });
+    runSyncFsCallback(callback, 'fdatasync', () => fs.fdatasync(fd));
 }
 
 // statfs - callback style
