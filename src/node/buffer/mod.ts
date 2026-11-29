@@ -1,4 +1,4 @@
-import { base64ToBytes, describeEncoding, hexToBytes, utf8DecodeReplace } from '../_internal/buffer';
+import { base64ToBytes, decodeUtf16le, describeEncoding, hexToBytes, utf8DecodeReplace } from '../_internal/buffer';
 import { withCode } from '../_internal/errors';
 import { sanitizeSurrogates } from '../../utils/bytes';
 
@@ -58,17 +58,6 @@ function assertEncoding(encoding?: unknown): string {
 
 // ── Low-level string ↔ bytes helpers ────────────────────────────────────────
 
-function utf16leToString(bytes: Uint8Array): string {
-    const len = bytes.length & ~1;
-    if (len === 0) return '';
-    if ((bytes.byteOffset & 1) === 0) {
-        return engine.decodeU16String(new Uint16Array(bytes.buffer, bytes.byteOffset, len >>> 1));
-    }
-    const copy = new Uint8Array(len);
-    copy.set(bytes.subarray(0, len));
-    return engine.decodeU16String(copy.buffer);
-}
-
 // base64 (+ base64url) ---------------------------------------------------------
 
 function base64ByteLength(str: string): number {
@@ -114,7 +103,7 @@ function bytesToString(bytes: Uint8Array, encoding: string): string {
     switch (encoding) {
         case 'ascii': return algorithm.asciiDecodeLoose(bytes);
         case 'latin1': return algorithm.latin1DecodeLoose(bytes);
-        case 'utf16le': return utf16leToString(bytes);
+        case 'utf16le': return decodeUtf16le(bytes);
         case 'base64': return nativeCrypto.base64Encode(bytes);
         case 'base64url': return algorithm.base64UrlEncode(bytes);
         case 'hex': return nativeCrypto.hexEncode(bytes);

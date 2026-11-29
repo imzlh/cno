@@ -5,11 +5,10 @@
 
 import type { Buffer } from '../buffer';
 import { describeReceived } from '../_internal/errors';
-import { concatChunks, describeEncoding, utf8DecodeReplace } from '../_internal/buffer';
+import { concatChunks, decodeUtf16le, describeEncoding, utf8DecodeReplace } from '../_internal/buffer';
 
 const { Decoder } = import.meta.use('text');
 const crypto = import.meta.use('crypto');
-const engine = import.meta.use('engine');
 const algorithm = import.meta.use('algorithm');
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
@@ -134,17 +133,6 @@ function toUint8Array(buf: Buffer | ByteView): Uint8Array {
     const copy = new Uint8Array(buf.byteLength);
     copy.set(buf);
     return copy;
-}
-
-function decodeUtf16le(bytes: Uint8Array): string {
-    const len = bytes.byteLength & ~1;
-    if (len === 0) return '';
-    if ((bytes.byteOffset & 1) === 0) {
-        return engine.decodeU16String(new Uint16Array(bytes.buffer, bytes.byteOffset, len >>> 1));
-    }
-    const copy = new Uint8Array(len);
-    copy.set(bytes.subarray(0, len));
-    return engine.decodeU16String(copy.buffer);
 }
 
 export const StringDecoder: StringDecoderConstructor = function StringDecoder(this: StringDecoder | undefined, encoding?: string) {

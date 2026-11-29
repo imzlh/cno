@@ -45,6 +45,17 @@ export function viewToUint8Array(view: ArrayBufferView): Uint8Array<ArrayBuffer>
     return copy;
 }
 
+export function decodeUtf16le(bytes: Uint8Array): string {
+    const length = bytes.length & ~1;
+    if (length === 0) return '';
+    if ((bytes.byteOffset & 1) === 0) {
+        return engine.decodeU16String(new Uint16Array(bytes.buffer, bytes.byteOffset, length >>> 1));
+    }
+    const copy = new Uint8Array(length);
+    copy.set(bytes.subarray(0, length));
+    return engine.decodeU16String(copy.buffer);
+}
+
 
 /**
  * WHATWG UTF-8 decode with U+FFFD replacement. `engine.decodeString` leaks lone
