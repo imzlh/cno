@@ -915,6 +915,12 @@ async function inputBytes(value: unknown): Promise<Uint8Array<ArrayBuffer>> {
     throw new TypeError('Bun.write: unsupported input type');
 }
 
+function normalizeWriteInput(value: unknown): unknown {
+    if (typeof value !== 'object' || value === null || arrayIsArray(value)
+        || arrayBufferIsView(value) || isArrayBufferLike(value)) return value;
+    return stringifyWriteInput(value);
+}
+
 async function writeBytes(handle: CModuleAsyncFS.FileHandle, bytes: Uint8Array<ArrayBuffer>): Promise<number> {
     let written = 0;
     while (written < bytes.byteLength) {
@@ -958,52 +964,19 @@ async function writeBorrowedStream(fd: number, stream: ReadableStream): Promise<
     }
 }
 
-async function writeAliasedBorrowedStream(fd: number, stream: ReadableStream): Promise<number> {
-    const reader = stream.getReader();
-    let stage: CModuleAsyncFS.FileHandle | undefined;
-    try {
-        // Reading and writing the same open description interleaves its shared
-        // offset. Stage first so inputs larger than one chunk are not skipped.
-        stage = await asyncfs.mkstemp(join(os.tmpDir, `cno-bun-write-${os.pid}-XXXXXX`));
-        let written = 0;
-        while (true) {
-            const next = await reader.read();
-            if (next.done) break;
-            written += await writeBytes(stage, await inputBytes(next.value));
-        }
-        let position = 0;
-        while (position < written) {
-            const buffer = new Uint8Array(Math.min(BUN_FILE_CHUNK_SIZE, written - position));
-            const count = await stage.read(buffer, position);
-            if (count === null || count <= 0) throw new Error('Bun.write: staged input ended unexpectedly');
-            writeBorrowedBytes(fd, buffer.subarray(0, count));
-            position += count;
-        }
-        return written;
-    } catch (error) {
-        await reader.cancel(error).catch(() => {});
-        throw error;
-    } finally {
-        reader.releaseLock();
-        if (stage) {
-            const stagePath = stage.path;
-            await closeQuietly(stage);
-            if (stagePath !== undefined) await asyncfs.unlink(stagePath).catch(() => {});
-        }
-    }
-}
-
 async function writeStream(
-    path: string,
+    destination: string | number,
     stream: ReadableStream,
     options: BunFileWriteOptions,
 ): Promise<number> {
     const reader = stream.getReader();
     let stage: CModuleAsyncFS.FileHandle | undefined;
     try {
-        if (options.createPath !== false) await ensureDirectory(dirname(path));
-        // A Response/Blob can indirectly read the destination. Stage to disk
-        // before truncation, keeping memory bounded even for same-file copies.
+        if (typeof destination === 'string' && options.createPath !== false) {
+            await ensureDirectory(dirname(destination));
+        }
+        // Stage before truncating a path or writing an aliased descriptor so
+        // input reads cannot be disrupted, while keeping memory bounded.
         stage = await asyncfs.mkstemp(join(os.tmpDir, `cno-bun-write-${os.pid}-XXXXXX`));
         let written = 0;
         while (true) {
@@ -1013,18 +986,21 @@ async function writeStream(
             written += await writeBytes(stage, bytes);
         }
 
-        const destination = await asyncfs.open(path, 'w', options.mode);
+        const target = typeof destination === 'string'
+            ? await asyncfs.open(destination, 'w', options.mode)
+            : destination;
         try {
             let position = 0;
             while (position < written) {
                 const buffer = new Uint8Array(Math.min(BUN_FILE_CHUNK_SIZE, written - position));
                 const count = await stage.read(buffer, position);
                 if (count === null || count <= 0) throw new Error('Bun.write: staged input ended unexpectedly');
-                await writeBytes(destination, buffer.subarray(0, count));
+                if (typeof target === 'number') writeBorrowedBytes(target, buffer.subarray(0, count));
+                else await writeBytes(target, buffer.subarray(0, count));
                 position += count;
             }
         } finally {
-            await destination.close();
+            if (typeof target !== 'number') await target.close();
         }
         return written;
     } catch (error) {
@@ -1106,17 +1082,12 @@ export async function write(
         if (isBlob(input)) {
             const source = isBunFile(input) ? fileBackings.get(input) : undefined;
             if (source?.kind === 'fd' && source.fd === borrowedFd) {
-                return writeAliasedBorrowedStream(borrowedFd, blobInputStream(input));
+                return writeStream(borrowedFd, blobInputStream(input), {});
             }
             return writeBorrowedStream(borrowedFd, blobInputStream(input));
         }
         if (isReadableStream(input)) return writeBorrowedStream(borrowedFd, input);
-        const bytes = await inputBytes(
-            typeof input === 'object' && input !== null && !arrayIsArray(input)
-                && !arrayBufferIsView(input) && !isArrayBufferLike(input)
-                ? stringifyWriteInput(input)
-                : input,
-        );
+        const bytes = await inputBytes(normalizeWriteInput(input));
         return writeBorrowedBytes(borrowedFd, bytes);
     }
     const path = destinationPath(destination);
@@ -1134,12 +1105,7 @@ export async function write(
     }
     const bytes = bodyInput
         ? new Uint8Array(0)
-        : await inputBytes(
-            typeof input === 'object' && input !== null && !arrayIsArray(input)
-                && !arrayBufferIsView(input) && !isArrayBufferLike(input)
-                ? stringifyWriteInput(input)
-                : input,
-        );
+        : await inputBytes(normalizeWriteInput(input));
 
     if (parsed.createPath !== false) await ensureDirectory(dirname(path));
     const handle = await asyncfs.open(path, 'w', parsed.mode);
