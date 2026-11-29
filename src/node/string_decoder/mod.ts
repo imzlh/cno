@@ -4,12 +4,13 @@
  */
 
 import type { Buffer } from '../buffer';
+import { describeReceived } from '../_internal/errors';
+import { concatChunks, describeEncoding, utf8DecodeReplace } from '../_internal/buffer';
 
 const { Decoder } = import.meta.use('text');
 const crypto = import.meta.use('crypto');
 const engine = import.meta.use('engine');
 const algorithm = import.meta.use('algorithm');
-import { concatChunks, describeEncoding, utf8DecodeReplace } from '../_internal/buffer';
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 type ByteView = globalThis.Uint8Array<ArrayBufferLike>;
@@ -171,25 +172,6 @@ export const StringDecoder: StringDecoderConstructor = function StringDecoder(th
     return target;
 } as StringDecoderConstructor;
 
-/** Node's `Received ...` clause for ERR_INVALID_ARG_TYPE. Verified against v24.18. */
-function receivedOf(actual: unknown): string {
-    if (actual === null) return 'null';
-    if (actual === undefined) return 'undefined';
-    const t = typeof actual;
-    if (t === 'string') return `type string ('${actual as string}')`;
-    if (t === 'number') return `type number (${Object.is(actual, -0) ? '-0' : String(actual)})`;
-    if (t === 'bigint') return `type bigint (${String(actual)}n)`;
-    if (t === 'boolean') return `type boolean (${String(actual)})`;
-    if (t === 'symbol') return `type symbol (${String(actual)})`;
-    if (t === 'function') return `function ${(actual as { name?: string }).name ?? ''}`;
-    if (t === 'object') {
-        if (Object.getPrototypeOf(actual) === null) return '[Object: null prototype] {}';
-        const ctor = (actual as object).constructor;
-        return `an instance of ${ctor && ctor.name ? ctor.name : 'Object'}`;
-    }
-    return `type ${t}`;
-}
-
 /**
  * Node accepts only strings and ArrayBuffer VIEWS here — a raw ArrayBuffer and
  * `null` both throw. `end(buf)` shares this check because Node routes any
@@ -199,7 +181,7 @@ function assertByteSource(buf: unknown): void {
     if (typeof buf === 'string' || ArrayBuffer.isView(buf)) return;
     const err = new TypeError(
         'The "buf" argument must be an instance of Buffer, TypedArray, or DataView. '
-        + `Received ${receivedOf(buf)}`,
+        + `Received ${describeReceived(buf)}`,
     ) as TypeError & { code?: string };
     err.code = 'ERR_INVALID_ARG_TYPE';
     throw err;

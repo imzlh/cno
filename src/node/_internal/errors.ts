@@ -13,3 +13,21 @@ export function withCode<E extends Error>(error: E, code: string): E & { code: s
     err.code = code;
     return err;
 }
+
+export function describeReceived(actual: unknown): string {
+    if (actual === null) return 'null';
+    if (actual === undefined) return 'undefined';
+    const t = typeof actual;
+    if (t === 'string') return `type string ('${actual as string}')`;
+    if (t === 'number') return `type number (${Object.is(actual, -0) ? '-0' : String(actual)})`;
+    if (t === 'bigint') return `type bigint (${String(actual)}n)`;
+    if (t === 'boolean') return `type boolean (${String(actual)})`;
+    if (t === 'symbol') return `type symbol (${String(actual)})`;
+    if (t === 'function') return `function ${(actual as { name?: string }).name ?? ''}`;
+    if (t === 'object') {
+        if (Object.getPrototypeOf(actual) === null) return '[Object: null prototype] {}';
+        const ctor = (actual as object).constructor;
+        return `an instance of ${ctor && ctor.name ? ctor.name : 'Object'}`;
+    }
+    return `type ${t}`;
+}
