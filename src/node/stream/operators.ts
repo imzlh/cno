@@ -109,10 +109,6 @@ class AbortError extends Error {
     }
 }
 
-function createAbortError(reason?: unknown): Error & { code: string; cause?: unknown } {
-    return new AbortError(reason) as Error & { code: string; cause?: unknown };
-}
-
 /* ------------------------------------------------------------ validators --- */
 
 function validateFunction(value: unknown, name: string): void {
@@ -222,7 +218,7 @@ function mapOperator(
             try {
                 for await (const val of stream as AsyncIterable<unknown>) {
                     if (done) return;
-                    if (signal.aborted) throw createAbortError(signal.reason);
+                    if (signal.aborted) throw new AbortError(signal.reason);
 
                     let mapped: unknown;
                     try {
@@ -269,7 +265,7 @@ function mapOperator(
                     const val = await queue[0];
 
                     if (val === kEof) return;
-                    if (signal.aborted) throw createAbortError(signal.reason);
+                    if (signal.aborted) throw new AbortError(signal.reason);
                     if (val !== kEmpty) yield val;
 
                     queue.shift();
@@ -312,9 +308,9 @@ function takeOperator(this: StreamLike, count: unknown, options?: OperatorOption
     validateStreamOptions(options);
     let number = toIntegerOrInfinity(count);
     return (async function* take(this: StreamLike) {
-        if (options?.signal?.aborted) throw createAbortError(options.signal.reason);
+        if (options?.signal?.aborted) throw new AbortError(options.signal.reason);
         for await (const val of this as AsyncIterable<unknown>) {
-            if (options?.signal?.aborted) throw createAbortError(options.signal.reason);
+            if (options?.signal?.aborted) throw new AbortError(options.signal.reason);
             if (number-- > 0) yield val;
 
             // Don't pull another item once the budget is spent — this early
@@ -328,9 +324,9 @@ function dropOperator(this: StreamLike, count: unknown, options?: OperatorOption
     validateStreamOptions(options);
     let number = toIntegerOrInfinity(count);
     return (async function* drop(this: StreamLike) {
-        if (options?.signal?.aborted) throw createAbortError(options.signal.reason);
+        if (options?.signal?.aborted) throw new AbortError(options.signal.reason);
         for await (const val of this as AsyncIterable<unknown>) {
-            if (options?.signal?.aborted) throw createAbortError(options.signal.reason);
+            if (options?.signal?.aborted) throw new AbortError(options.signal.reason);
             if (number-- <= 0) yield val;
         }
     }).call(this);
@@ -366,7 +362,7 @@ async function reduceOperator(
      * treats an explicitly-passed `undefined` as a real initial value. */
     let hasInitialValue = arguments.length > 1;
     if (options?.signal?.aborted) {
-        const err = createAbortError(options.signal.reason);
+        const err = new AbortError(options.signal.reason);
         this.once?.('error', () => {}); // error is already propagated via the throw
         this.destroy?.(err);
         throw err;
@@ -376,11 +372,9 @@ async function reduceOperator(
     if (options?.signal) {
         options.signal.addEventListener('abort', () => ac.abort(), { once: true });
     }
-    let gotAnyItemFromStream = false;
     try {
         for await (const value of this as AsyncIterable<unknown>) {
-            gotAnyItemFromStream = true;
-            if (options?.signal?.aborted) throw createAbortError(options.signal.reason);
+            if (options?.signal?.aborted) throw new AbortError(options.signal.reason);
             if (!hasInitialValue) {
                 initialValue = value;
                 hasInitialValue = true;
@@ -388,7 +382,7 @@ async function reduceOperator(
                 initialValue = await reducer(initialValue, value, { signal });
             }
         }
-        if (!gotAnyItemFromStream && !hasInitialValue) throw new ReduceAwareErrMissingArgs();
+        if (!hasInitialValue) throw new ReduceAwareErrMissingArgs();
     } finally {
         ac.abort();
     }
@@ -399,7 +393,7 @@ async function toArrayOperator(this: StreamLike, options?: OperatorOptions): Pro
     validateStreamOptions(options);
     const result: unknown[] = [];
     for await (const val of this as AsyncIterable<unknown>) {
-        if (options?.signal?.aborted) throw createAbortError(options.signal.reason);
+        if (options?.signal?.aborted) throw new AbortError(options.signal.reason);
         result.push(val);
     }
     return result;
@@ -576,7 +570,7 @@ function pumpIterableInto(
 /* node's fromAsyncGen: always calls the body with a source async-iterator, so a
  * 0-arg generator function still works (it just ignores the source) while a
  * transform-style `async function* (src)` gets a live writable side. */
-function fromAsyncGen(deps: OperatorDeps, fn: AnyFn): {
+function fromAsyncGen(fn: AnyFn): {
     value: unknown;
     write(chunk: unknown, encoding: unknown, cb: (err?: Error | null) => void): void;
     final(cb: (err?: Error | null) => void): void;
@@ -595,7 +589,7 @@ function fromAsyncGen(deps: OperatorDeps, fn: AnyFn): {
             const { chunk, done, cb } = await current!;
             queueMicrotask(() => cb());
             if (done) return;
-            if (signal.aborted) throw createAbortError(signal.reason);
+            if (signal.aborted) throw new AbortError(signal.reason);
             promise = new Promise<Pending>((r) => { resolve = r; });
             yield chunk;
         }
@@ -634,7 +628,7 @@ export function duplexFrom(deps: OperatorDeps, body: unknown, name = 'body'): St
     if (writableSide) return pairToDuplex(deps, undefined, body as StreamLike);
 
     if (typeof body === 'function') {
-        const { value, write, final, destroy } = fromAsyncGen(deps, body as AnyFn);
+        const { value, write, final, destroy } = fromAsyncGen(body as AnyFn);
 
         if (deps.isReadableLike(value) && deps.isWritableLike(value)) return value as StreamLike;
 
@@ -840,7 +834,7 @@ export function installStreamOperators(deps: OperatorDeps): void {
         const composed = composeStreams(deps, this, stream);
         if (options?.signal) {
             const signal = options.signal;
-            const onAbort = () => { composed.destroy?.(createAbortError(signal.reason)); };
+            const onAbort = () => { composed.destroy?.(new AbortError(signal.reason)); };
             if (signal.aborted) onAbort();
             else signal.addEventListener('abort', onAbort, { once: true });
         }

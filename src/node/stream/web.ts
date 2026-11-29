@@ -7,10 +7,6 @@ function getGlobal<K extends keyof typeof globalThis>(name: K): (typeof globalTh
     return Reflect.get(globalThis, name) as (typeof globalThis)[K];
 }
 
-interface AsyncIterableReadable {
-    [Symbol.asyncIterator](): AsyncIterator<unknown>;
-}
-
 function asError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
 }

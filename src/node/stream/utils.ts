@@ -9,7 +9,7 @@
 import { Stream } from './base';
 import { Readable } from './readable';
 import { Duplex } from './duplex';
-import { isReadableLike, isWritableLike } from './_shared';
+import { createDestroyedError, isReadableLike, isWritableLike } from './_shared';
 import type { Writable } from './writable';
 import type { DuplexOptions, ReadableOptions } from './types';
 
@@ -74,12 +74,6 @@ function createAbortError(reason?: unknown): Error & { code: string; cause?: unk
     return error;
 }
 
-function createStreamDestroyedError(): Error & { code: string } {
-    return Object.assign(new Error('Cannot call write after a stream was destroyed'), {
-        code: 'ERR_STREAM_DESTROYED',
-    });
-}
-
 export function destroy(stream: unknown, error?: Error | null): void {
     if (stream === null || stream === undefined) return;
     const destroyMethod = Reflect.get(Object(stream), 'destroy');
@@ -116,7 +110,7 @@ export function duplexPair(options: DuplexOptions = {}): [Duplex, Duplex] {
         write(chunk, _encoding, callback) {
             const target = peer();
             if (target.destroyed) {
-                callback(createStreamDestroyedError());
+                callback(createDestroyedError());
                 return;
             }
             if (target.push(chunk)) callback();

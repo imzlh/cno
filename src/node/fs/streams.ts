@@ -1,5 +1,5 @@
 import { Readable, Writable } from '../stream';
-import { createDestroyedError, deferTick } from '../stream/_shared';
+import { createDestroyedError, deferTick, isConstructCallTarget } from '../stream/_shared';
 import { arrayBufferBackedBytes } from '../_internal/buffer';
 import { withCode } from '../_internal/errors';
 import { toErrnoException } from '../_internal/errno';
@@ -144,18 +144,6 @@ function chunkToBytes(chunk: FsChunk, encoding?: BufferEncoding): Uint8Array<Arr
     if (typeof chunk === 'string') return toUint8Array(chunk, encoding ?? 'utf8');
     if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
     return arrayBufferBackedBytes(chunk);
-}
-
-/**
- * Is `value` an object already linked to `prototype`? That is node's test for
- * "was I called with new / applied onto a real instance", and it must use
- * isPrototypeOf rather than an exact-prototype check so ES5 subclasses -- whose
- * instances sit one link further down -- are adopted too.
- */
-function isFsConstructCallTarget(value: unknown, prototype: object): boolean {
-    return !!value
-        && (typeof value === 'object' || typeof value === 'function')
-        && prototype.isPrototypeOf(value as object);
 }
 
 type FileStreamOpen = {
@@ -566,7 +554,7 @@ function initializeReadStream(target: ReadStream, path: PathLike | null | undefi
 }
 
 export const ReadStream = function ReadStream(this: unknown, path: PathLike, options: ReadStreamOptions = {}) {
-    const target = isFsConstructCallTarget(this, ReadStream.prototype)
+    const target = isConstructCallTarget(this, ReadStream.prototype)
         ? (this as ReadStream)
         : (Object.create(ReadStream.prototype) as ReadStream);
     // Readable is itself ES5-callable and adopts a prototype-linked `this`, so
@@ -759,7 +747,7 @@ function initializeWriteStream(target: WriteStream, path: PathLike | null | unde
 }
 
 export const WriteStream = function WriteStream(this: unknown, path: PathLike, options: WriteStreamOptions = {}) {
-    const target = isFsConstructCallTarget(this, WriteStream.prototype)
+    const target = isConstructCallTarget(this, WriteStream.prototype)
         ? (this as WriteStream)
         : (Object.create(WriteStream.prototype) as WriteStream);
     return initializeWriteStream(target, path, options);
