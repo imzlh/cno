@@ -409,67 +409,14 @@ function dirnameImpl(path: string, windows: boolean): string {
     return windows ? dirnameWin32(path) : dirnamePosix(path);
 }
 
-function basenamePosix(path: string, suffix?: string): string {
+function basenameImpl(path: string, suffix: string | undefined, windows: boolean): string {
     let start = 0;
     let end = -1;
     let matchedSlash = true;
 
-    if (suffix !== undefined && suffix.length > 0 && suffix.length <= path.length) {
-        if (suffix === path) return '';
-        let extIdx = suffix.length - 1;
-        let firstNonSlashEnd = -1;
-        for (let i = path.length - 1; i >= 0; --i) {
-            const code = path.charCodeAt(i);
-            if (code === CHAR_FORWARD_SLASH) {
-                if (!matchedSlash) {
-                    start = i + 1;
-                    break;
-                }
-            } else {
-                if (firstNonSlashEnd === -1) {
-                    matchedSlash = false;
-                    firstNonSlashEnd = i + 1;
-                }
-                if (extIdx >= 0) {
-                    if (code === suffix.charCodeAt(extIdx)) {
-                        if (--extIdx === -1) end = i;
-                    } else {
-                        extIdx = -1;
-                        end = firstNonSlashEnd;
-                    }
-                }
-            }
-        }
-
-        if (start === end) end = firstNonSlashEnd;
-        else if (end === -1) end = path.length;
-        return path.slice(start, end);
-    }
-
-    for (let i = path.length - 1; i >= 0; --i) {
-        if (path.charCodeAt(i) === CHAR_FORWARD_SLASH) {
-            if (!matchedSlash) {
-                start = i + 1;
-                break;
-            }
-        } else if (end === -1) {
-            matchedSlash = false;
-            end = i + 1;
-        }
-    }
-
-    if (end === -1) return '';
-    return path.slice(start, end);
-}
-
-function basenameWin32(path: string, suffix?: string): string {
-    let start = 0;
-    let end = -1;
-    let matchedSlash = true;
-
-    // A `C:` device prefix is never part of the basename.
+    // A `C:` device prefix is never part of the win32 basename.
     if (
-        path.length >= 2 && isWindowsDeviceRootCode(path.charCodeAt(0))
+        windows && path.length >= 2 && isWindowsDeviceRootCode(path.charCodeAt(0))
         && path.charCodeAt(1) === CHAR_COLON
     ) {
         start = 2;
@@ -481,7 +428,7 @@ function basenameWin32(path: string, suffix?: string): string {
         let firstNonSlashEnd = -1;
         for (let i = path.length - 1; i >= start; --i) {
             const code = path.charCodeAt(i);
-            if (isWin32SepCode(code)) {
+            if (windows ? isWin32SepCode(code) : isPosixSepCode(code)) {
                 if (!matchedSlash) {
                     start = i + 1;
                     break;
@@ -508,7 +455,7 @@ function basenameWin32(path: string, suffix?: string): string {
     }
 
     for (let i = path.length - 1; i >= start; --i) {
-        if (isWin32SepCode(path.charCodeAt(i))) {
+        if (windows ? isWin32SepCode(path.charCodeAt(i)) : isPosixSepCode(path.charCodeAt(i))) {
             if (!matchedSlash) {
                 start = i + 1;
                 break;
@@ -521,10 +468,6 @@ function basenameWin32(path: string, suffix?: string): string {
 
     if (end === -1) return '';
     return path.slice(start, end);
-}
-
-function basenameImpl(path: string, suffix: string | undefined, windows: boolean): string {
-    return windows ? basenameWin32(path, suffix) : basenamePosix(path, suffix);
 }
 
 function extnameImpl(path: string, windows: boolean): string {
