@@ -133,8 +133,9 @@ export class Request implements globalThis.Request {
         } else if (input instanceof Request) {
             state.url = input.url;
             state.method = requestInitMethod(init, input.method);
+            const headers = init?.headers;
             // init.headers fully replaces input.headers per spec
-            state.headers = init?.headers !== undefined ? new Headers(init.headers) : new Headers(input.headers);
+            state.headers = headers !== undefined ? new Headers(headers) : new Headers(input.headers);
             if ((init?.body === undefined || init?.body === null) && input.body && !input.bodyUsed) {
                 const inputState = input[requestState];
                 if (inputState.bodyBuffer !== null) {
