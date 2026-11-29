@@ -101,14 +101,6 @@ function normalizeUmask(mask: unknown): number {
     return value;
 }
 
-function processGroups(): number[] {
-    try {
-        return processOs.getgroups?.() ?? [];
-    } catch {
-        return [];
-    }
-}
-
 function normalizeKillPid(pid: unknown): number {
     if (typeof pid === 'boolean') return pid ? 1 : 0;
     if (typeof pid === 'string') {
@@ -454,6 +446,13 @@ function runAdditionalUncaughtCaptureCallbacks(error: unknown): boolean {
     return false;
 }
 
+function dispatchUncaughtCapture(error: unknown): boolean {
+    if (runAdditionalUncaughtCaptureCallbacks(error)) return true;
+    if (!uncaughtCaptureState.callback) return false;
+    Reflect.apply(uncaughtCaptureState.callback, undefined, [error]);
+    return true;
+}
+
 function installUncaughtCaptureDispatch(): void {
     if (uncaughtCaptureState.dispatchInstalled) return;
     const emit = processEE.emit;
@@ -464,11 +463,7 @@ function installUncaughtCaptureDispatch(): void {
             // arguments keeps the pass-through allocation-free per emit.
             return Reflect.apply(emit, processEE, arguments);
         }
-        if (runAdditionalUncaughtCaptureCallbacks(args[0])) return true;
-        if (uncaughtCaptureState.callback) {
-            Reflect.apply(uncaughtCaptureState.callback, undefined, [args[0]]);
-            return true;
-        }
+        if (dispatchUncaughtCapture(args[0])) return true;
         return Reflect.apply(emit, processEE, arguments);
     });
     uncaughtCaptureState.dispatchInstalled = true;
@@ -525,19 +520,10 @@ function handleUncaughtException(error: unknown): void {
     processEE.emit('uncaughtExceptionMonitor', error, 'uncaughtException');
     if (uncaughtCaptureFailures.delete(error)) throw error;
     try {
-        if (runAdditionalUncaughtCaptureCallbacks(error)) return;
+        if (dispatchUncaughtCapture(error)) return;
     } catch (captureError) {
         markUncaughtCaptureFailure(captureError);
         throw captureError;
-    }
-    if (uncaughtCaptureState.callback) {
-        try {
-            Reflect.apply(uncaughtCaptureState.callback, undefined, [error]);
-        } catch (captureError) {
-            markUncaughtCaptureFailure(captureError);
-            throw captureError;
-        }
-        return;
     }
     if (hasUserUncaughtExceptionListener()) {
         emitUserProcessEvent('uncaughtException', error, 'uncaughtException');
@@ -621,7 +607,7 @@ function ensureEventBridge(): void {
                 processEE.emit('uncaughtExceptionMonitor', data, 'uncaughtException');
                 if (uncaughtCaptureFailures.delete(data)) return undefined;
                 try {
-                    if (runAdditionalUncaughtCaptureCallbacks(data)) {
+                    if (dispatchUncaughtCapture(data)) {
                         ctx.handled = true;
                         return true;
                     }
@@ -629,18 +615,6 @@ function ensureEventBridge(): void {
                     markUncaughtCaptureFailure(captureError);
                     ctx.handled = true;
                     queueMicrotask(() => { throw captureError; });
-                    return true;
-                }
-                if (uncaughtCaptureState.callback) {
-                    try {
-                        Reflect.apply(uncaughtCaptureState.callback, undefined, [data]);
-                    } catch (captureError) {
-                        markUncaughtCaptureFailure(captureError);
-                        ctx.handled = true;
-                        queueMicrotask(() => { throw captureError; });
-                        return true;
-                    }
-                    ctx.handled = true;
                     return true;
                 }
                 if (!hasUserUncaughtExceptionListener()) {
@@ -759,7 +733,7 @@ export const arch: NodeJS.Architecture = (() => {
 })();
 
 export const platform: NodeJS.Platform = (() => {
-    const platform = os.uname().sysname;
+    const platform = uname.sysname;
     switch (platform) {
         case 'Linux':
             return 'linux';
@@ -908,42 +882,21 @@ export function uptime(): number {
     return os.uptime();
 }
 
-export const on = (event: string | symbol, listener: ProcessListener): ProcessEventEmitter =>
-    processEE.on(event, listener);
-export const off = (event: string | symbol, listener: ProcessListener): ProcessEventEmitter =>
-    processEE.off(event, listener);
-export const once = (event: string | symbol, listener: ProcessListener): ProcessEventEmitter =>
-    processEE.once(event, listener);
+export const on = processEE.on.bind(processEE);
+export const off = processEE.off.bind(processEE);
+export const once = processEE.once.bind(processEE);
 export const emit = (event: string | symbol, ...args: unknown[]): boolean =>
     emitUserProcessEvent(event, ...args);
 export const addListener = on;
 export const removeListener = off;
-export const removeAllListeners = (event?: string | symbol): ProcessEventEmitter =>
-    processEE.removeAllListeners(event);
-export const prependListener = (event: string | symbol, listener: ProcessListener): ProcessEventEmitter =>
-    processEE.prependListener(event, listener);
-export const prependOnceListener = (event: string | symbol, listener: ProcessListener): ProcessEventEmitter =>
-    processEE.prependOnceListener(event, listener);
-
-export function listenerCount(event: string | symbol): number {
-    return processEE.listenerCount(event);
-}
-
-export function eventNames(): (string | symbol)[] {
-    return processEE.eventNames();
-}
-
-export function listeners(event: string | symbol): ProcessListener[] {
-    return processEE.listeners(event);
-}
-
-export function rawListeners(event: string | symbol): ProcessListener[] {
-    return processEE.rawListeners(event);
-}
-
-export function getMaxListeners(): number {
-    return processEE.getMaxListeners();
-}
+export const removeAllListeners = processEE.removeAllListeners.bind(processEE);
+export const prependListener = processEE.prependListener.bind(processEE);
+export const prependOnceListener = processEE.prependOnceListener.bind(processEE);
+export const listenerCount = processEE.listenerCount.bind(processEE);
+export const eventNames = processEE.eventNames.bind(processEE);
+export const listeners = processEE.listeners.bind(processEE);
+export const rawListeners = processEE.rawListeners.bind(processEE);
+export const getMaxListeners = processEE.getMaxListeners.bind(processEE);
 
 export function setMaxListeners(n: number): typeof process {
     processEE.setMaxListeners(n);
@@ -992,15 +945,6 @@ function formatReportStamp(d: Date): { file: string; dumpEventTime: string; dump
         dumpEventTime: d.toString(),
         dumpEventTimeStamp: String(d.getTime()),
     };
-}
-
-function joinReportPath(dir: string, name: string): string {
-    if (!dir) return name;
-    return join(dir, name);
-}
-
-function isAbsoluteReportPath(p: string): boolean {
-    return isAbsolutePath(p);
 }
 
 function collectEnvForReport(): Record<string, string> {
@@ -1200,15 +1144,15 @@ function resolveReportFilename(file?: string): { path: string; name: string } {
     const configuredName = reportState.filename || '';
 
     if (file && typeof file === 'string' && file.length > 0) {
-        if (isAbsoluteReportPath(file)) {
+        if (isAbsolutePath(file)) {
             return { path: file, name: basename(file) || file };
         }
-        return { path: joinReportPath(configuredDir || os.cwd, file), name: file };
+        return { path: join(configuredDir || os.cwd, file), name: file };
     }
 
     if (configuredName) {
         return {
-            path: joinReportPath(configuredDir || os.cwd, configuredName),
+            path: join(configuredDir || os.cwd, configuredName),
             name: configuredName,
         };
     }
@@ -1216,7 +1160,7 @@ function resolveReportFilename(file?: string): { path: string; name: string } {
     reportSeq += 1;
     const stamp = formatReportStamp(new Date());
     const name = `report.${stamp.file}.${os.pid}.0.${String(reportSeq).padStart(3, '0')}.json`;
-    return { path: joinReportPath(configuredDir || os.cwd, name), name };
+    return { path: join(configuredDir || os.cwd, name), name };
 }
 
 const reportState = {
@@ -1324,7 +1268,11 @@ function setegidImpl(): void { unsupported('setegid'); }
 function setgroupsImpl(): void { unsupported('setgroups'); }
 
 function getgroupsImpl(): number[] {
-    return processGroups();
+    try {
+        return processOs.getgroups?.() ?? [];
+    } catch {
+        return [];
+    }
 }
 
 function initgroupsImpl(): void { unsupported('initgroups'); }
