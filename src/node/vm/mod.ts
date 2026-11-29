@@ -4,8 +4,10 @@
  * process for untrusted code.
  */
 
-const engine = import.meta.use('engine');
 import { withCode } from '../_internal/errors';
+
+const engine = import.meta.use('engine');
+
 type VmCallable = (...args: unknown[]) => unknown;
 
 export interface Context {
@@ -116,13 +118,9 @@ function validateTimeout(value: unknown): void {
     }
 }
 
-function isBufferSource(value: unknown): value is Buffer {
-    return ArrayBuffer.isView(value);
-}
-
 function validateCachedData(value: unknown): void {
     if (value === undefined) return;
-    if (!isBufferSource(value)) {
+    if (!ArrayBuffer.isView(value)) {
         throw withCode(
             new TypeError('The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received ' + typeName(value)),
             'ERR_INVALID_ARG_TYPE',
@@ -390,10 +388,6 @@ function copySource(source: Context, target: Context): void {
     }
 }
 
-function resetContext(context: Context): void {
-    for (const key of Reflect.ownKeys(context)) Reflect.deleteProperty(context, key);
-}
-
 function normalizeContextExtensions(extensions?: object[]): Context[] {
     if (!extensions || extensions.length === 0) return [];
     const out: Context[] = [];
@@ -402,14 +396,6 @@ function normalizeContextExtensions(extensions?: object[]): Context[] {
         out.push(extension);
     }
     return out;
-}
-
-function findExtensionOwner(extensions: Context[], key: PropertyKey): Context | undefined {
-    for (let i = extensions.length - 1; i >= 0; i--) {
-        const extension = extensions[i];
-        if (extension && Object.prototype.hasOwnProperty.call(extension, key)) return extension;
-    }
-    return undefined;
 }
 
 function buildCompileContext(parsingContext?: Context, contextExtensions?: object[]): CompileContext | undefined {
@@ -424,7 +410,7 @@ function buildCompileContext(parsingContext?: Context, contextExtensions?: objec
     const context: Context = {};
     const knownKeys = new Set<PropertyKey>();
     const refresh = () => {
-        resetContext(context);
+        for (const key of Reflect.ownKeys(context)) Reflect.deleteProperty(context, key);
         if (parsingContext) copySource(parsingContext, context);
         for (const extension of extensions) copySource(extension, context);
         knownKeys.clear();
@@ -433,7 +419,14 @@ function buildCompileContext(parsingContext?: Context, contextExtensions?: objec
     const commit = () => {
         const keys = new Set([...knownKeys, ...Reflect.ownKeys(context)]);
         for (const key of keys) {
-            const owner = findExtensionOwner(extensions, key);
+            let owner: Context | undefined;
+            for (let i = extensions.length - 1; i >= 0; i--) {
+                const extension = extensions[i];
+                if (extension && Object.prototype.hasOwnProperty.call(extension, key)) {
+                    owner = extension;
+                    break;
+                }
+            }
             const target = owner ?? parsingContext;
             if (!target) continue;
             if (Object.prototype.hasOwnProperty.call(context, key)) {
