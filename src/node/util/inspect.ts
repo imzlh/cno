@@ -626,10 +626,6 @@ function isNativePending(p: Promise<unknown>): boolean {
     }
 }
 
-function formatWeakSet(ctx: Ctx): string[] {
-    return [ctx.stylize('<items unknown>', 'special')];
-}
-
 /** Node's ErrorPrototypeToString: omits ": " when the message is empty. */
 function errorToString(err: object, name: string): string | null {
     try {
@@ -678,21 +674,20 @@ function formatError(err: Error, constructor: string | null, tag: string, ctx: C
     let str: string;
     if (typeof stack === 'string' && stack !== '') {
         str = stack;
-    } else if (stack !== undefined && stack !== null && stack !== '') {
-        // A non-string, truthy `stack`: Node renders the error head then the
-        // inspected stack value indented by four spaces.
-        ctx.seen.push(err);
-        ctx.indentationLvl += 4;
-        const result = formatValue(ctx, stack, 0);
-        ctx.indentationLvl -= 4;
-        ctx.seen.pop();
-        const head = errorToString(err, name);
-        if (head === null) return objectTag();
-        str = `${head}\n    ${result}`;
     } else {
+        let stackPreview: string | undefined;
+        if (stack !== undefined && stack !== null && stack !== '') {
+            // A non-string, truthy `stack`: Node renders the error head then the
+            // inspected stack value indented by four spaces.
+            ctx.seen.push(err);
+            ctx.indentationLvl += 4;
+            stackPreview = formatValue(ctx, stack, 0);
+            ctx.indentationLvl -= 4;
+            ctx.seen.pop();
+        }
         const head = errorToString(err, name);
         if (head === null) return objectTag();
-        str = head;
+        str = stackPreview === undefined ? head : `${head}\n    ${stackPreview}`;
     }
 
     // Our engine appends a trailing newline to stacks; Node's has none.
@@ -791,7 +786,7 @@ function formatProperty(
         ctx.indentationLvl += diff;
         str = formatValue(ctx, descriptor.value, recurseTimes);
         // Under compact:true a wide value is pushed onto its own indented line.
-        if (diff === 3 && ctx.breakLength < getStringWidth(str)) {
+        if (diff === 3 && ctx.breakLength < str.length) {
             extra = `\n${' '.repeat(ctx.indentationLvl)}`;
         }
         ctx.indentationLvl -= diff;
@@ -846,10 +841,6 @@ function formatProperty(
     return `${name}:${extra}${str}`;
 }
 
-function getStringWidth(str: string): number {
-    return str.length;
-}
-
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
@@ -867,7 +858,7 @@ function groupArrayElements(ctx: Ctx, output: string[], value: unknown[] | undef
     }
     const dataLen = new Array(outputLength);
     for (; i < outputLength; i++) {
-        const len = getStringWidth(output[i]);
+        const len = output[i].length;
         dataLen[i] = len;
         totalLength += len + separatorSpace;
         if (maxLength < len) maxLength = len;
@@ -968,7 +959,7 @@ function reduceToSingleString(
             if (ctx.currentDepth - recurseTimes < ctx.compact && entries === output.length) {
                 const start = output.length + ctx.indentationLvl + braces[0].length + base.length + 10;
                 if (isBelowBreakLength(ctx, output, start, base)) {
-                    const joined = join(output, ', ');
+                    const joined = output.join(', ');
                     if (!joined.includes('\n')) {
                         return `${base ? `${base} ` : ''}${braces[0]} ${joined}` +
                             ` ${braces[1]}`;
@@ -978,12 +969,12 @@ function reduceToSingleString(
         }
         const indentation = `\n${' '.repeat(ctx.indentationLvl)}`;
         return `${base ? `${base} ` : ''}${braces[0]}${indentation}  ${
-            join(output, `,${indentation}  `)
+            output.join(`,${indentation}  `)
         }${indentation}${braces[1]}`;
     }
     // ctx.compact === true: line up all entries on a single line when they fit.
     if (isBelowBreakLength(ctx, output, 0, base)) {
-        return `${braces[0]}${base ? ` ${base}` : ''} ${join(output, ', ')} ` +
+        return `${braces[0]}${base ? ` ${base}` : ''} ${output.join(', ')} ` +
             braces[1];
     }
     const indentation = ' '.repeat(ctx.indentationLvl);
@@ -992,11 +983,7 @@ function reduceToSingleString(
     const ln = base === '' && braces[0].length === 1
         ? ' '
         : `${base ? ` ${base}` : ''}\n${indentation}  `;
-    return `${braces[0]}${ln}${join(output, `,\n${indentation}  `)} ${braces[1]}`;
-}
-
-function join(output: string[], separator: string): string {
-    return output.join(separator);
+    return `${braces[0]}${ln}${output.join(`,\n${indentation}  `)} ${braces[1]}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1201,14 +1188,18 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
             formatter = ((c: Ctx, _v: object, r: number) => formatSet(c, bound, r)) as Formatter;
             if (size === 0 && keys.length === 0) return `${prefix}{}`;
             braces = [`${prefix}{`, '}'];
-        } else if (isIteratorTag(objTag)) {
+        } else if (
+            objTag === '[object Map Iterator]' || objTag === '[object Set Iterator]' ||
+            objTag === '[object Array Iterator]' || objTag === '[object String Iterator]' ||
+            objTag === '[object RegExp String Iterator]'
+        ) {
             // Iterator objects: Node uses a V8 preview API we do not have.
             const kind = objTag.slice(8, -1);
             const label = kind === 'Map Iterator' ? 'Map Iterator' : kind;
             keys = getKeys(value, ctx.showHidden);
             braces = [`[${label}] {`, '}'];
             if (keys.length === 0) return `[${label}] {  }`.replace('{  }', '{ <items unknown> }');
-            formatter = () => [ctx.stylize('<items unknown>', 'special')];
+            formatter = (c: Ctx) => [c.stylize('<items unknown>', 'special')];
         } else {
             noIterator = true;
             braces = ['{', '}'];
@@ -1280,13 +1271,20 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
         ) {
             const which = objTag === '[object WeakSet]' ? 'WeakSet' : 'WeakMap';
             braces[0] = `${getPrefix(constructor, tag, which)}{`;
-            formatter = ((c: Ctx) => formatWeakSet(c)) as Formatter;
+            formatter = (c: Ctx) => [c.stylize('<items unknown>', 'special')];
         } else if (objTag === '[object Module]') {
             braces[0] = `${getPrefix(constructor, tag, 'Module')}{`;
-        } else if (isBoxedTag(objTag)) {
+        } else if (
+            objTag === '[object Number]' || objTag === '[object String]' ||
+            objTag === '[object Boolean]' || objTag === '[object BigInt]' ||
+            objTag === '[object Symbol]'
+        ) {
             base = getBoxedBase(value, ctx, keys, constructor, tag);
             if (keys.length === 0 && protoProps === undefined) return base;
-        } else if (isURL(value) && !(recurseTimes > (ctx.depth ?? 0) && ctx.depth !== null)) {
+        } else if (
+            typeof (value as { href?: unknown }).href === 'string' && value instanceof URL &&
+            !(recurseTimes > (ctx.depth ?? 0) && ctx.depth !== null)
+        ) {
             base = (value as unknown as URL).href;
             if (keys.length === 0 && protoProps === undefined) return base;
         } else {
@@ -1516,12 +1514,6 @@ function hasRegExpSlot(value: object): boolean {
 
 const regExpSourceGetter = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')!.get!;
 
-function isIteratorTag(objTag: string): boolean {
-    return objTag === '[object Map Iterator]' || objTag === '[object Set Iterator]' ||
-        objTag === '[object Array Iterator]' || objTag === '[object String Iterator]' ||
-        objTag === '[object RegExp String Iterator]';
-}
-
 /** Synthetic slots like [byteLength] — Node always brackets and stylizes these. */
 function formatExtraProperties(
     ctx: Ctx,
@@ -1540,27 +1532,7 @@ function formatExtraProperties(
     return `${ctx.stylize(`[${key}]`, 'string')}: ${str}`;
 }
 
-function isBoxedTag(objTag: string): boolean {
-    return objTag === '[object Number]' || objTag === '[object String]' ||
-        objTag === '[object Boolean]' || objTag === '[object BigInt]' ||
-        objTag === '[object Symbol]';
-}
-
-/** Node renders a URL as its href rather than as a plain object. */
-function isURL(value: object): boolean {
-    return typeof (value as { href?: unknown }).href === 'string' && value instanceof URL;
-}
-
-const typedArrayTags = new Set([
-    '[object Uint8Array]', '[object Int8Array]', '[object Uint8ClampedArray]',
-    '[object Uint16Array]', '[object Int16Array]', '[object Uint32Array]',
-    '[object Int32Array]', '[object Float32Array]', '[object Float64Array]',
-    '[object BigInt64Array]', '[object BigUint64Array]', '[object Float16Array]',
-]);
-
 function isTypedArray(value: object): boolean {
-    if (typedArrayTags.has(Object.prototype.toString.call(value))) return true;
-    // A null prototype hides the Symbol.toStringTag, so fall back to a slot probe.
     try {
         Reflect.apply(typedArrayLengthGetter, value, []);
         return true;
@@ -1813,7 +1785,7 @@ function inspectImpl(
         sorted: inspectFn.defaultOptions.sorted,
         getters: inspectFn.defaultOptions.getters,
         numericSeparator: inspectFn.defaultOptions.numericSeparator,
-    } as Ctx;
+    };
 
     if (arguments.length > 1) {
         if (showHiddenOrOpts !== null && typeof showHiddenOrOpts === 'object') {
