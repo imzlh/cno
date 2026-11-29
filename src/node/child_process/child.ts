@@ -19,8 +19,6 @@ import { nodeSignalName, probeProcess } from '../_internal/signals';
 import { matchesErrnoCode } from '../../utils/errno';
 import { normalizeErrnoError } from '../_internal/errno';
 
-const nativeError = import.meta.use('error');
-
 export type ChildProcess = ChildProcessInterface;
 
 export interface ChildProcessImpl extends ChildProcess {
