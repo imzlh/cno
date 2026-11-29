@@ -546,9 +546,6 @@ export class MessagePort extends EventEmitter {
         return this;
     }
 
-    emit(event: string | symbol, ...args: unknown[]): boolean {
-        return super.emit(event, ...args);
-    }
 }
 
 export class MessageChannel {
