@@ -4,6 +4,8 @@
  * brotli.ts or streams.ts.
  */
 
+import { describeReceived } from '../_internal/errors';
+
 const zlib = import.meta.use('zlib');
 
 // Constant exports
@@ -156,29 +158,10 @@ export function zlibInputTypeError(data: unknown): TypeError {
     return codedError(
         new TypeError(
             'The "buffer" argument must be of type string or an instance of Buffer, '
-            + `TypedArray, DataView, or ArrayBuffer. Received ${receivedOf(data)}`,
+            + `TypedArray, DataView, or ArrayBuffer. Received ${describeReceived(data)}`,
         ),
         'ERR_INVALID_ARG_TYPE',
     );
-}
-
-/** Node's `Received ...` clause. */
-function receivedOf(actual: unknown): string {
-    if (actual === null) return 'null';
-    if (actual === undefined) return 'undefined';
-    const t = typeof actual;
-    if (t === 'string') return `type string ('${actual as string}')`;
-    if (t === 'number') return `type number (${Object.is(actual, -0) ? '-0' : String(actual)})`;
-    if (t === 'bigint') return `type bigint (${String(actual)}n)`;
-    if (t === 'boolean') return `type boolean (${String(actual)})`;
-    if (t === 'symbol') return `type symbol (${String(actual)})`;
-    if (t === 'function') return `function ${(actual as { name?: string }).name ?? ''}`;
-    if (t === 'object') {
-        if (Object.getPrototypeOf(actual) === null) return '[Object: null prototype] {}';
-        const ctor = (actual as object).constructor;
-        return `an instance of ${ctor && ctor.name ? ctor.name : 'Object'}`;
-    }
-    return `type ${t}`;
 }
 
 /**
@@ -199,7 +182,7 @@ function receivedRange(actual: unknown): string {
         // Node only separates integers, so Infinity/NaN stay verbatim.
         return Number.isInteger(actual) ? addNumericSeparator(String(actual)) : String(actual);
     }
-    return receivedOf(actual);
+    return describeReceived(actual);
 }
 
 export function codedError<T extends Error>(err: T, code: string): T {
@@ -216,7 +199,7 @@ export function checkRange(value: unknown, name: string, min: number, max: numbe
     if (value === undefined) return;
     if (typeof value !== 'number') {
         throw codedError(
-            new TypeError(`The "${name}" property must be of type number. Received ${receivedOf(value)}`),
+            new TypeError(`The "${name}" property must be of type number. Received ${describeReceived(value)}`),
             'ERR_INVALID_ARG_TYPE',
         );
     }

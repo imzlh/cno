@@ -5,6 +5,7 @@
  */
 
 import { Buffer } from '../buffer';
+import { describeReceived } from '../_internal/errors';
 
 const os = import.meta.use('os');
 const sig = import.meta.use('signals');
@@ -463,27 +464,7 @@ function outOfRange(name: string, reason: string, actual: number): RangeError {
 }
 
 function invalidArgType(name: string, actual: unknown): TypeError {
-    let received: string;
-    if (actual === null) {
-        received = 'null';
-    } else if (actual === undefined) {
-        received = 'undefined';
-    } else {
-        const t = typeof actual;
-        if (t === 'string') received = `type string ('${actual as string}')`;
-        else if (t === 'number') received = `type number (${Object.is(actual, -0) ? '-0' : String(actual)})`;
-        else if (t === 'bigint') received = `type bigint (${String(actual)}n)`;
-        else if (t === 'boolean') received = `type boolean (${String(actual)})`;
-        else if (t === 'symbol') received = `type symbol (${String(actual)})`;
-        else if (t === 'function') received = `function ${(actual as { name?: string }).name ?? ''}`;
-        else if (t === 'object') {
-            if (Object.getPrototypeOf(actual) === null) received = '[Object: null prototype] {}';
-            else {
-                const ctor = (actual as object).constructor;
-                received = `an instance of ${ctor && ctor.name ? ctor.name : 'Object'}`;
-            }
-        } else received = `type ${t}`;
-    }
+    const received = describeReceived(actual);
     const e = new TypeError(
         `The "${name}" argument must be of type number. Received ${received}`,
     ) as TypeError & { code?: string };
