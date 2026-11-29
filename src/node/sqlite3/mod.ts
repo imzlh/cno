@@ -19,7 +19,7 @@ type BindParams = CModuleSQLite3.SqliteParams;
 type Callback = (...args: any[]) => void;
 type RowCallback = (err: unknown, row?: SqliteRow) => void;
 type CompleteCallback = (err: unknown, count?: number) => void;
-type QueryMethod = 'run' | 'get' | 'all' | 'each' | 'map';
+type QueryMethod = 'run' | 'get' | 'all' | 'map';
 
 export type { Sqlite3Handle, Sqlite3Stmt };
 
@@ -56,12 +56,8 @@ export function open(filename: string, flags = DEFAULT_OPEN_FLAGS): Sqlite3Handl
     return native.open(filename, flags);
 }
 
-function defer(fn: () => void): void {
-    queueMicrotask(fn);
-}
-
 function call(callback: Callback | undefined, self: unknown, args: unknown[]): void {
-    if (callback) defer(() => Reflect.apply(callback, self, args));
+    if (callback) queueMicrotask(() => Reflect.apply(callback, self, args));
 }
 
 function isCallback(value: unknown): value is Callback {
@@ -111,7 +107,7 @@ function toSqliteParams(value: unknown): BindParams {
 }
 
 function splitArgs(args: unknown[]): { params?: unknown; callback?: Callback } {
-    const values = args.slice();
+    const values = args;
     let callback: Callback | undefined;
     const last = values[values.length - 1];
     if (isCallback(last)) {
@@ -129,7 +125,7 @@ function splitArgs(args: unknown[]): { params?: unknown; callback?: Callback } {
 
 function splitEachArgs(args: unknown[]): { params?: unknown; rowCallback?: RowCallback; completeCallback?: CompleteCallback } {
     if (args.length === 0) return {};
-    const values = args.slice();
+    const values = args;
     let completeCallback: CompleteCallback | undefined;
     let rowCallback: RowCallback | undefined;
     const last = values.pop();
@@ -266,31 +262,11 @@ export class Statement extends EventEmitter {
     }
 
     get(...args: unknown[]): this {
-        const { params, callback } = splitArgs(args);
-        this.db.trace(this.sql);
-        const started = Date.now();
-        try {
-            const row = allStmt(this.getStmt(), params, this.sql)[0];
-            this.db.profile(this.sql, Date.now() - started);
-            call(callback, this, [null, row]);
-        } catch (err) {
-            emitOrThrow(this, callback, this, err);
-        }
-        return this;
+        return this.queryRows('get', args);
     }
 
     all(...args: unknown[]): this {
-        const { params, callback } = splitArgs(args);
-        this.db.trace(this.sql);
-        const started = Date.now();
-        try {
-            const rows = allStmt(this.getStmt(), params, this.sql);
-            this.db.profile(this.sql, Date.now() - started);
-            call(callback, this, [null, rows]);
-        } catch (err) {
-            emitOrThrow(this, callback, this, err);
-        }
-        return this;
+        return this.queryRows('all', args);
     }
 
     each(...args: unknown[]): this {
@@ -311,13 +287,18 @@ export class Statement extends EventEmitter {
     }
 
     map(...args: unknown[]): this {
+        return this.queryRows('map', args);
+    }
+
+    private queryRows(method: 'get' | 'all' | 'map', args: unknown[]): this {
         const { params, callback } = splitArgs(args);
         this.db.trace(this.sql);
         const started = Date.now();
         try {
             const rows = allStmt(this.getStmt(), params, this.sql);
+            const result = method === 'get' ? rows[0] : rows;
             this.db.profile(this.sql, Date.now() - started);
-            call(callback, this, [null, mapRows(rows)]);
+            call(callback, this, [null, method === 'map' ? mapRows(rows) : result]);
         } catch (err) {
             emitOrThrow(this, callback, this, err);
         }
@@ -353,7 +334,7 @@ export class Database extends EventEmitter {
         try {
             this.handle = open(filename, flags);
             call(cb, this, [null]);
-            defer(() => this.emit('open'));
+            queueMicrotask(() => this.emit('open'));
         } catch (err) {
             emitOrThrow(this, cb, this, err);
         }
@@ -366,7 +347,7 @@ export class Database extends EventEmitter {
                 this.handle = null;
             }
             call(callback, this, [null]);
-            defer(() => this.emit('close'));
+            queueMicrotask(() => this.emit('close'));
         } catch (err) {
             emitOrThrow(this, callback, this, err);
         }
@@ -403,7 +384,7 @@ export class Database extends EventEmitter {
 
     each(sql: string, ...args: unknown[]): this {
         const statement = this.prepare(sql);
-        const values = args.slice();
+        const values = args;
         let wrapped = false;
         if (typeof values[values.length - 1] === 'function' && typeof values[values.length - 2] === 'function') {
             const completeCallback = values.pop() as CompleteCallback;
@@ -415,7 +396,7 @@ export class Database extends EventEmitter {
         }
         try {
             statement.each(...values);
-            if (!wrapped) defer(() => statement.finalize());
+            if (!wrapped) queueMicrotask(() => statement.finalize());
         } catch (err) {
             statement.finalize();
             throw err;
@@ -499,7 +480,7 @@ export class Database extends EventEmitter {
         callback?: Callback,
     ): Backup;
     backup(filename: string, ...args: unknown[]): Backup {
-        const values = args.slice();
+        const values = args;
         const callback = typeof values[values.length - 1] === 'function'
             ? values.pop() as Callback
             : undefined;
@@ -562,7 +543,7 @@ export class Database extends EventEmitter {
 
     private _query(method: QueryMethod, sql: string, args: unknown[]): this {
         const statement = this.prepare(sql);
-        const values = args.slice();
+        const values = args;
         const last = values[values.length - 1];
         const callback = isCallback(last) ? last : undefined;
         if (callback) values.pop();
@@ -594,7 +575,6 @@ export class Backup extends EventEmitter {
     pageCount = 0;
     retryErrors = [5, 6];
     private error: unknown = null;
-    private initialized = false;
     private finished = false;
     private completionNotified = false;
 
@@ -617,7 +597,6 @@ export class Backup extends EventEmitter {
                 'Restoring a file into an existing database is not supported by this runtime',
             );
         }
-        this.initialized = true;
     }
 
     /** Notify the optional Database#backup initialization callback. */
@@ -636,9 +615,6 @@ export class Backup extends EventEmitter {
         }
         if (this.finished) {
             return this.fail(new Error('Backup has already been finished'), cb, false);
-        }
-        if (!this.initialized) {
-            return this.fail(new Error('Backup has not been initialized'), cb);
         }
         if (this.failed) {
             return this.fail(this.error ?? new Error('Backup failed'), cb, false);
@@ -662,7 +638,7 @@ export class Backup extends EventEmitter {
             call(cb, this, [null]);
             if (!this.completionNotified) {
                 this.completionNotified = true;
-                defer(() => this.emit('completed', this.pageCount));
+                queueMicrotask(() => this.emit('completed', this.pageCount));
             }
         } catch (err) {
             return this.fail(err, cb);
@@ -700,7 +676,7 @@ export class Backup extends EventEmitter {
         }
         emitOrThrow(this, callback, this, err);
         if (remember) {
-            defer(() => this.emit('failed', err instanceof Error ? err : new Error(String(err))));
+            queueMicrotask(() => this.emit('failed', err instanceof Error ? err : new Error(String(err))));
         }
         return this;
     }
