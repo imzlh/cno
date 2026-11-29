@@ -31,3 +31,17 @@ export function describeReceived(actual: unknown): string {
     }
     return `type ${t}`;
 }
+
+export function describeReceivedInstance(value: unknown): string {
+    if (value === null) return 'null';
+    if (value === undefined) return 'undefined';
+    const type = typeof value;
+    if (type === 'object' || type === 'function') {
+        const ctor = Reflect.get(Object(value), 'constructor');
+        const ctorName = typeof ctor === 'function' ? ctor.name : undefined;
+        return `an instance of ${ctorName || 'Object'}`;
+    }
+    if (type === 'string') return `type string ('${String(value)}')`;
+    if (type === 'bigint') return `type bigint (${String(value)}n)`;
+    return `type ${type} (${String(value)})`;
+}

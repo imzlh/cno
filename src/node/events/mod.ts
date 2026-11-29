@@ -3,10 +3,11 @@
  * EventEmitter pattern implementation
  */
 
-const console = import.meta.use('console');
-
 import { getCtsBridge } from '../_internal/cts-bridge';
+import { describeReceivedInstance } from '../_internal/errors';
 import { flattenPrototype } from '../_internal/prototype';
+
+const console = import.meta.use('console');
 
 type EventArgs = unknown[];
 type EventMap<T> = Record<keyof T, EventArgs>;
@@ -28,10 +29,6 @@ type EventEmitterState = {
     _maxListeners?: number;
     _captureRejections?: boolean;
 };
-type EventTargetPrototypeWithTracking = typeof EventTarget.prototype & {
-    __cnoNodeEventsTracking?: true;
-};
-
 function createEventStore(): EventStore {
     return Object.create(null);
 }
@@ -57,24 +54,10 @@ function validateMaxListeners(value: unknown, name: string): asserts value is nu
     }
 }
 
-function describeReceived(value: unknown): string {
-    if (value === null) return 'null';
-    if (value === undefined) return 'undefined';
-    const type = typeof value;
-    if (type === 'object' || type === 'function') {
-        const ctor = Reflect.get(Object(value), 'constructor');
-        const ctorName = typeof ctor === 'function' ? ctor.name : undefined;
-        return `an instance of ${ctorName || 'Object'}`;
-    }
-    if (type === 'string') return `type string ('${String(value)}')`;
-    if (type === 'bigint') return `type bigint (${String(value)}n)`;
-    return `type ${type} (${String(value)})`;
-}
-
 function validateListener(listener: unknown): asserts listener is AnyListener {
     if (typeof listener !== 'function') {
         throw Object.assign(
-            new TypeError(`The "listener" argument must be of type function. Received ${describeReceived(listener)}`),
+            new TypeError(`The "listener" argument must be of type function. Received ${describeReceivedInstance(listener)}`),
             { code: 'ERR_INVALID_ARG_TYPE' },
         );
     }
@@ -147,7 +130,7 @@ function validateWatermark(value: unknown, name: string, fallback: number): numb
     if (value === undefined) return fallback;
     if (typeof value !== 'number') {
         throw Object.assign(
-            new TypeError(`The "options.${name}" property must be of type number. Received ${describeReceived(value)}`),
+            new TypeError(`The "options.${name}" property must be of type number. Received ${describeReceivedInstance(value)}`),
             { code: 'ERR_INVALID_ARG_TYPE' },
         );
     }
@@ -168,7 +151,7 @@ function validateWatermark(value: unknown, name: string, fallback: number): numb
 
 function invalidIteratorError(err: unknown): TypeError & { code: string } {
     return Object.assign(
-        new TypeError(`The "EventEmitter.AsyncIterator" property must be an instance of Error. Received ${describeReceived(err)}`),
+        new TypeError(`The "EventEmitter.AsyncIterator" property must be an instance of Error. Received ${describeReceivedInstance(err)}`),
         { code: 'ERR_INVALID_ARG_TYPE' },
     );
 }
@@ -248,11 +231,6 @@ function emitRemoveListener(self: EventEmitter, eventName: EventName, listener: 
     if (hasMetaListener(self, 'removeListener')) {
         self.emit('removeListener', eventName, listener);
     }
-}
-
-function listenerCountOf(stored: AnyListener | ListenerList | undefined): number {
-    if (stored === undefined) return 0;
-    return typeof stored === 'function' ? 1 : stored.length;
 }
 
 function toListenerList(stored: AnyListener | ListenerList): ListenerList {
@@ -418,12 +396,6 @@ function eventTargetBucket(target: EventTarget, name: EventName): EventTargetLis
     return listeners;
 }
 
-function eventTargetReceiver(receiver: EventTarget | typeof globalThis | null | undefined): EventTarget | null {
-    if (receiver === undefined || receiver === null || receiver === globalThis) return null;
-    if (!isEventTarget(receiver)) throw new TypeError('Illegal invocation');
-    return receiver;
-}
-
 function captureOption(options?: boolean | AddEventListenerOptions | EventListenerOptions): boolean {
     return typeof options === 'boolean' ? options : !!options?.capture;
 }
@@ -486,42 +458,10 @@ function trackEventTargetListener(
     }
 }
 
-type TrackingInstall = {
-    track(target: EventTarget, name: EventName, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions): void;
-    untrack(target: EventTarget, name: EventName, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions): void;
-    patch(): void;
-};
-
-/**
- * Installs the tracking hooks the EventTarget polyfill reads from globals.
- * A polyfill EventTarget already reports its own listener changes, so the
- * per-target bookkeeping map is only maintained for native EventTargets.
- */
-function installTracking(install: TrackingInstall): void {
-    Reflect.set(globalThis, '__cnoTrackEventTargetListener', function trackEventTargetListenerFor(
-        target: EventTarget,
-        name: EventName,
-        listener: EventListenerOrEventListenerObject | null,
-        options?: boolean | AddEventListenerOptions,
-    ): void {
-        if (!listener) return;
-        install.track(target, name, listener, options);
-    });
-
-    Reflect.set(globalThis, '__cnoUntrackEventTargetListener', function removeTrackedEventTargetListenerFor(
-        target: EventTarget,
-        name: EventName,
-        listener: EventListenerOrEventListenerObject | null,
-        options?: boolean | EventListenerOptions,
-    ): void {
-        install.untrack(target, name, listener, options);
-    });
-
-    Reflect.set(globalThis, '__cnoPatchEventTargetTracking', install.patch);
-}
-
 // The hooks are ours to install; the polyfill only reads them after it loads.
-installTracking({ track: trackEventTargetListener, untrack: removeTrackedEventTargetListener, patch() {} });
+Reflect.set(globalThis, '__cnoTrackEventTargetListener', trackEventTargetListener);
+Reflect.set(globalThis, '__cnoUntrackEventTargetListener', removeTrackedEventTargetListener);
+Reflect.set(globalThis, '__cnoPatchEventTargetTracking', () => {});
 
 EventEmitter.prototype.ensureState = function ensureState(): void {
     ensureEventEmitterState(this);
@@ -719,7 +659,7 @@ EventEmitter.prototype.listenerCount = function listenerCount(eventName: EventNa
             (entry) => entry === listener || (entry as OnceWrapper).listener === listener,
         ).length;
     }
-    return listenerCountOf(stored);
+    return typeof stored === 'function' ? 1 : stored.length;
 };
 
 EventEmitter.prototype.getMaxListeners = function getMaxListeners(): number {
@@ -994,26 +934,10 @@ Object.defineProperty(EventEmitterAsyncResource.prototype, 'constructor', {
 
 flattenPrototype(EventEmitterAsyncResource.prototype);
 
-const getEventListenersImpl = EventEmitter.getEventListeners;
-const onceImpl = EventEmitter.once;
-const onImpl = EventEmitter.on;
-const setMaxListenersImpl = EventEmitter.setMaxListeners;
-
-export function getEventListeners(emitter: EventEmitter | EventTarget, name: EventName): EventListenerValue[] {
-    return getEventListenersImpl(emitter, name);
-}
-
-export function once(emitter: EventEmitter | EventTarget, eventName: string, options?: StaticEventEmitterOptions): Promise<EventArgs> {
-    return onceImpl(emitter, eventName, options);
-}
-
-export function on(emitter: EventEmitter | EventTarget, eventName: string, options?: StaticEventEmitterIteratorOptions): AsyncIterableIterator<EventArgs> {
-    return onImpl(emitter, eventName, options);
-}
-
-export function setMaxListeners(n: number, ...eventTargets: Array<EventEmitter | EventTarget>): void {
-    setMaxListenersImpl(n, ...eventTargets);
-}
+export const getEventListeners = EventEmitter.getEventListeners;
+export const once = EventEmitter.once;
+export const on = EventEmitter.on;
+export const setMaxListeners = EventEmitter.setMaxListeners;
 
 export function addAbortListener(signal: AbortSignal, listener: () => void): { remove(): void; [Symbol.dispose](): void } {
     let removed = false;

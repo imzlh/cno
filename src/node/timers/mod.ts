@@ -3,6 +3,7 @@ import {
     _createNativeQueueResource,
     type NativeQueueResource,
 } from '../../utils/native-queue-resource';
+import { describeReceivedInstance } from '../_internal/errors';
 
 const timer = import.meta.use('timers');
 
@@ -26,23 +27,9 @@ class AbortError extends Error {
     }
 }
 
-function describeReceived(value: unknown): string {
-    if (value === null) return 'null';
-    if (value === undefined) return 'undefined';
-    const type = typeof value;
-    if (type === 'object' || type === 'function') {
-        const name = Reflect.get(Object(value), 'constructor');
-        const ctorName = typeof name === 'function' ? name.name : undefined;
-        return `an instance of ${ctorName || 'Object'}`;
-    }
-    if (type === 'string') return `type string ('${String(value)}')`;
-    if (type === 'bigint') return `type bigint (${String(value)}n)`;
-    return `type ${type} (${String(value)})`;
-}
-
 function invalidArgType(name: string, expected: string, value: unknown): TypeError & { code: string } {
     return Object.assign(
-        new TypeError(`The "${name}" argument must be of type ${expected}. Received ${describeReceived(value)}`),
+        new TypeError(`The "${name}" argument must be of type ${expected}. Received ${describeReceivedInstance(value)}`),
         { code: 'ERR_INVALID_ARG_TYPE' },
     );
 }
