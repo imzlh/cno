@@ -1,8 +1,9 @@
-import { Buffer } from 'node:buffer';
 import { blobBytesOf } from '../blob-intrinsics';
 import { isBunFile } from '../file';
 import { CryptoHasher } from './index';
 import { sanitizeSurrogates } from '../../utils/bytes';
+import { codedError, invalidArgType, isRawBuffer, stringValue, viewSlots } from './input-utils';
+import { planOutput as planDigestOutput } from './output-utils';
 
 const engine = import.meta.use('engine');
 
@@ -34,81 +35,12 @@ const ENCODINGS = new Set([
     'utf8', 'utf-8', 'utf16le', 'ucs2', 'ucs-2', 'buffer',
 ]);
 
-const sharedByteLength = typeof SharedArrayBuffer === 'function'
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get
-    : undefined;
-const arrayBufferIsView = ArrayBuffer.isView;
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
-
-interface ViewSlots {
-    buffer: ArrayBufferLike;
-    byteOffset: number;
-    byteLength: number;
-}
-
-function viewSlots(value: unknown): ViewSlots | null {
-    if (!arrayBufferIsView(value)) return null;
-    try {
-        return {
-            buffer: Reflect.apply(typedArrayBuffer, value, []) as ArrayBufferLike,
-            byteOffset: Reflect.apply(typedArrayByteOffset, value, []) as number,
-            byteLength: Reflect.apply(typedArrayByteLength, value, []) as number,
-        };
-    } catch {
-        return {
-            buffer: Reflect.apply(dataViewBuffer, value, []) as ArrayBufferLike,
-            byteOffset: Reflect.apply(dataViewByteOffset, value, []) as number,
-            byteLength: Reflect.apply(dataViewByteLength, value, []) as number,
-        };
-    }
-}
-
-function isSharedArrayBuffer(value: unknown): value is SharedArrayBuffer {
-    if (!sharedByteLength || typeof value !== 'object' || value === null) return false;
-    try {
-        Reflect.apply(sharedByteLength, value, []);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-function isRawBuffer(value: unknown): value is ArrayBufferLike {
-    return engine.isArrayBuffer(value) || isSharedArrayBuffer(value);
-}
-
-function stringValue(value: unknown): string | undefined {
-    if (typeof value === 'string') return value;
-    if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return undefined;
-    try {
-        return Reflect.apply(String.prototype.valueOf, value, []) as string;
-    } catch {
-        return undefined;
-    }
-}
-
-function codedError<T extends Error>(error: T, code: string): T {
-    Object.defineProperty(error, 'code', { value: code, writable: true, configurable: true });
-    return error;
-}
-
-function invalidArgType(message: string): TypeError {
-    return codedError(new TypeError(message), 'ERR_INVALID_ARG_TYPE');
-}
-
 function bytesOfBuffer(value: ArrayBufferLike | ArrayBufferView): Uint8Array {
     if (isRawBuffer(value)) return new Uint8Array(value);
     const slots = viewSlots(value)!;
     return new Uint8Array(slots.buffer, slots.byteOffset, slots.byteLength);
 }
 
-/** Bytes of an accepted input, or a TypeError carrying `invalidMessage`. */
 function inputBytes(input: unknown): Uint8Array {
     const text = stringValue(input);
     if (text !== undefined) return engine.encodeString(sanitizeSurrogates(text));
@@ -119,43 +51,6 @@ function inputBytes(input: unknown): Uint8Array {
         if (bytes) return bytes;
     }
     throw invalidArgType('input must be a string, ArrayBuffer, ArrayBufferView or Blob');
-}
-
-/**
- * Validates a digest() argument up front, so a rejected call leaves the hasher
- * usable, and returns the function that renders the final digest.
- */
-function planOutput(
-    output: unknown,
-    size: number,
-    nullMeansDefault: boolean,
-): (digest: Uint8Array<ArrayBuffer>) => unknown {
-    if (output === undefined || (output === null && nullMeansDefault)) return digest => digest;
-    const requested = stringValue(output);
-    if (requested !== undefined) {
-        const encoding = requested.toLowerCase();
-        if (!ENCODINGS.has(encoding)) {
-            throw codedError(new TypeError(`Unknown encoding: ${requested}`), 'ERR_INVALID_ARG_VALUE');
-        }
-        return digest => {
-            const buffer = new Buffer(digest.byteLength);
-            buffer.set(digest);
-            return encoding === 'buffer'
-                ? buffer
-                : Reflect.apply(buffer.toString, buffer, [encoding]) as string;
-        };
-    }
-    if (typeof output === 'object' && output !== null && (isRawBuffer(output) || arrayBufferIsView(output))) {
-        const target = bytesOfBuffer(output);
-        if (target.byteLength < size) {
-            throw invalidArgType(`TypedArray must be at least ${size} bytes`);
-        }
-        return digest => {
-            target.set(digest);
-            return output;
-        };
-    }
-    throw invalidArgType('output must be of type string or ArrayBuffer or ArrayBufferView');
 }
 
 interface HashState {
@@ -213,7 +108,12 @@ function defineHashClass(name: string, size: number, algorithm: string): HashCla
     function digest(this: unknown, ...args: unknown[]): unknown {
         const state = stateOf(this);
         assertOpen(state, 'digest again');
-        const render = planOutput(args[0], size, true);
+        const render = planDigestOutput(args[0], {
+            encodings: ENCODINGS,
+            minimumLength: size,
+            nullMeansDefault: true,
+            defaultOutput: digest => digest,
+        });
         const result = new Uint8Array(state.hasher.digest());
         state.done = true;
         return render(result);
@@ -221,7 +121,12 @@ function defineHashClass(name: string, size: number, algorithm: string): HashCla
 
     function hash(input: unknown, output?: unknown): unknown {
         const bytes = inputBytes(input);
-        const render = planOutput(output, size, false);
+        const render = planDigestOutput(output, {
+            encodings: ENCODINGS,
+            minimumLength: size,
+            nullMeansDefault: false,
+            defaultOutput: digest => digest,
+        });
         const hasher = new CryptoHasher(algorithm);
         hasher.update(bytes);
         return render(new Uint8Array(hasher.digest()));

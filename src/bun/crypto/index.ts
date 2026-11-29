@@ -5,6 +5,8 @@ import { blobBytesOf } from '../blob-intrinsics';
 import { blake2b, blake2b256 } from './blake2b';
 import { hmacMd4, md4 } from './md4';
 import { isBunFile } from '../file';
+import { codedError, invalidArgType, isRawBuffer, stringValue, viewSlots } from './input-utils';
+import { planOutput as planDigestOutput } from './output-utils';
 
 const native = import.meta.use('crypto');
 const engine = import.meta.use('engine');
@@ -40,74 +42,6 @@ const hashes: Record<string, HashAlgorithm> = {
 };
 
 type Input = string | ArrayBuffer | ArrayBufferView | Blob;
-
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const arrayBufferIsView = ArrayBuffer.isView;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
-const sharedByteLength = typeof SharedArrayBuffer === 'function'
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get
-    : undefined;
-
-interface ViewSlots {
-    buffer: ArrayBufferLike;
-    byteOffset: number;
-    byteLength: number;
-}
-
-function viewSlots(value: unknown): ViewSlots | null {
-    if (!arrayBufferIsView(value)) return null;
-    try {
-        return {
-            buffer: Reflect.apply(typedArrayBuffer, value, []) as ArrayBufferLike,
-            byteOffset: Reflect.apply(typedArrayByteOffset, value, []) as number,
-            byteLength: Reflect.apply(typedArrayByteLength, value, []) as number,
-        };
-    } catch {
-        return {
-            buffer: Reflect.apply(dataViewBuffer, value, []) as ArrayBufferLike,
-            byteOffset: Reflect.apply(dataViewByteOffset, value, []) as number,
-            byteLength: Reflect.apply(dataViewByteLength, value, []) as number,
-        };
-    }
-}
-
-function isSharedArrayBuffer(value: unknown): value is SharedArrayBuffer {
-    if (!sharedByteLength || (typeof value !== 'object' && typeof value !== 'function') || value === null) return false;
-    try {
-        Reflect.apply(sharedByteLength, value, []);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-function isRawBuffer(value: unknown): value is ArrayBufferLike {
-    return engine.isArrayBuffer(value) || isSharedArrayBuffer(value);
-}
-
-function stringValue(value: unknown): string | undefined {
-    if (typeof value === 'string') return value;
-    if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return undefined;
-    try {
-        return Reflect.apply(String.prototype.valueOf, value, []) as string;
-    } catch {
-        return undefined;
-    }
-}
-
-function codedError<T extends Error>(error: T, code: string): T {
-    Object.defineProperty(error, 'code', { value: code, writable: true, configurable: true });
-    return error;
-}
-
-function invalidArgType(message: string): TypeError {
-    return codedError(new TypeError(message), 'ERR_INVALID_ARG_TYPE');
-}
 
 function inputBytes(input: unknown, encoding?: unknown): Uint8Array<ArrayBuffer> {
     let source: Uint8Array;
@@ -250,50 +184,6 @@ function assertOutputType(output: unknown, nullMeansDefault: boolean): void {
     throw invalidArgType('output must be of type string or ArrayBuffer or ArrayBufferView');
 }
 
-function planOutput(
-    output: unknown,
-    nullMeansDefault: boolean,
-    minimumLength = 64,
-): (digest: Uint8Array<ArrayBuffer>) => Buffer | string | ArrayBufferLike | ArrayBufferView {
-    if (output === undefined || (output === null && nullMeansDefault)) return digest => {
-        const buffer = new Buffer(digest.byteLength);
-        buffer.set(digest);
-        return buffer;
-    };
-    const requested = stringValue(output);
-    if (requested !== undefined) {
-        const encoding = requested.toLowerCase();
-        if (!ENCODINGS.has(encoding)) {
-            throw codedError(new TypeError(`Unknown encoding: ${requested}`), 'ERR_INVALID_ARG_VALUE');
-        }
-        return digest => {
-            const buffer = new Buffer(digest.byteLength);
-            buffer.set(digest);
-            return encoding === 'buffer'
-                ? buffer
-                : Reflect.apply(buffer.toString, buffer, [encoding]) as string;
-        };
-    }
-    if (isRawBuffer(output)) {
-        const target = new Uint8Array(output);
-        if (target.byteLength < minimumLength) throw invalidArgType(`TypedArray must be at least ${minimumLength} bytes`);
-        return digest => {
-            target.set(digest);
-            return output;
-        };
-    }
-    const slots = viewSlots(output);
-    if (slots) {
-        if (slots.byteLength < minimumLength) throw invalidArgType(`TypedArray must be at least ${minimumLength} bytes`);
-        const target = new Uint8Array(slots.buffer, slots.byteOffset, slots.byteLength);
-        return digest => {
-            target.set(digest);
-            return output as ArrayBufferView;
-        };
-    }
-    throw invalidArgType('output must be of type string or ArrayBuffer or ArrayBufferView');
-}
-
 interface CryptoHasherState {
     algorithm: string;
     byteLength: number;
@@ -433,7 +323,16 @@ function defineCryptoHasher(): CryptoHasherConstructor {
 
     function digest(this: unknown, ...args: unknown[]): unknown {
         const state = stateOf(this);
-        const render = planOutput(args[0], true);
+        const render = planDigestOutput(args[0], {
+            encodings: ENCODINGS,
+            minimumLength: 64,
+            nullMeansDefault: true,
+            defaultOutput: digest => {
+                const buffer = new Buffer(digest.byteLength);
+                buffer.set(digest);
+                return buffer;
+            },
+        });
         assertUsable(state);
         const result = new Uint8Array(state.hash.digest());
         if (state.keyed) state.consumed = true;
@@ -449,7 +348,16 @@ function defineCryptoHasher(): CryptoHasherConstructor {
         const name = algorithm.toLowerCase().replace(/^sha-(1|224|256|384|512)$/, 'sha$1');
         const entry = Object.hasOwn(hashes, name) ? hashes[name] : undefined;
         if (!entry) throw invalidArgType(`Unsupported algorithm "${algorithm}"`);
-        const render = planOutput(rest[0], false, entry.byteLength);
+        const render = planDigestOutput(rest[0], {
+            encodings: ENCODINGS,
+            minimumLength: entry.byteLength,
+            nullMeansDefault: false,
+            defaultOutput: digest => {
+                const buffer = new Buffer(digest.byteLength);
+                buffer.set(digest);
+                return buffer;
+            },
+        });
         return render(new Uint8Array(entry.hash(data)));
     }
 
