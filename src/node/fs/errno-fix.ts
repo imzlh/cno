@@ -65,7 +65,7 @@ const isReadonlyFile = (p: string): boolean => {
  * Map a mangled native sync errno back to the value real Node reports.
  * Returns the original number when no correction applies.
  */
-export function correctSyncErrno(raw: number, syscall?: string, path?: string, dest?: string): number {
+export function correctSyncErrno(raw: number, syscall?: string, path?: string): number {
     const base = baseSyscall(syscall);
     // These native operations already preserve libuv's error domain. In
     // particular, EXDEV from rename is a real cross-device failure.
@@ -99,7 +99,7 @@ export function correctSyncErrno(raw: number, syscall?: string, path?: string, d
 /**
  * Apply the remaining path corrections before shaping the Node error.
  */
-export function fixSyncError(e: unknown, syscall?: string, path?: string, dest?: string): unknown {
+export function fixSyncError(e: unknown, syscall?: string, path?: string): unknown {
     if (!path || !isErrorValue(e)) return e;
     const base = baseSyscall(syscall);
     if (UV_FS_SYSCALLS.has(base)) return e;
@@ -107,7 +107,7 @@ export function fixSyncError(e: unknown, syscall?: string, path?: string, dest?:
 
     if (typeof raw !== 'number') return e;
 
-    const fixed = correctSyncErrno(raw, syscall, path, dest);
+    const fixed = correctSyncErrno(raw, syscall, path);
     if (fixed === raw) return e;
     return rebuild(e, fixed, syscall, path);
 }
@@ -146,7 +146,7 @@ export function toSyncErrnoException(
     path?: string,
     dest?: string,
 ): NodeJS.ErrnoException {
-    return toFsErrnoException(fixSyncError(e, syscall, path, dest), syscall, path, dest);
+    return toFsErrnoException(fixSyncError(e, syscall, path), syscall, path, dest);
 }
 
 /**
@@ -162,7 +162,7 @@ export function wrapSync<T>(
     try {
         return fn();
     } catch (e) {
-        throw toFsErrnoException(fixSyncError(e, syscall, path, dest), syscall, path, dest);
+        throw toFsErrnoException(fixSyncError(e, syscall, path), syscall, path, dest);
     }
 }
 
