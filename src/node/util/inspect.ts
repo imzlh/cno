@@ -26,7 +26,6 @@ interface Ctx extends Required<Omit<InspectOptions, 'depth' | 'maxArrayLength' |
     circular: Map<unknown, number> | undefined;
     indentationLvl: number;
     currentDepth: number;
-    budget: Record<number, number>;
     stylize: (str: string, styleType: string) => string;
 }
 
@@ -1767,7 +1766,6 @@ function inspectImpl(
     colors?: boolean,
 ): string {
     const ctx: Ctx = {
-        budget: {},
         indentationLvl: 0,
         seen: [],
         currentDepth: 0,
