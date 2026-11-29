@@ -6,7 +6,6 @@ import { normalizeErrnoError } from '../_internal/errno';
 import { matchesErrnoCode } from '../../utils/errno';
 
 const os = import.meta.use('os');
-const fs = import.meta.use('fs');
 const engine = import.meta.use('engine');
 const streams = import.meta.use('streams');
 const timers = import.meta.use('timers');
