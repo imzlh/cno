@@ -109,9 +109,7 @@ export interface Interface extends EventEmitter {
     _outputPending: number;
     _detachInput?: () => void;
 
-    _queueOutput(task: () => Promise<void>): Promise<void>;
     _scheduleWrite(data: string): void;
-    _displayPrompt(): void;
     _refreshLine(): void;
     _startRead(): void;
     _readLoop(): Promise<void>;
@@ -205,7 +203,7 @@ function initInterface(self: Interface, options: ReadLineOptions | NodeJS.Readab
     }
 
     if (self._closed) return;
-    if (opts.prompt && self._terminal) self._displayPrompt();
+    if (opts.prompt && self._terminal) self._scheduleWrite(self._prompt);
     if (!self._paused) self._startRead();
 }
 
@@ -220,19 +218,6 @@ export const Interface: InterfaceConstructor = function Interface(this: Interfac
 Object.setPrototypeOf(Interface, EventEmitter);
 Interface.prototype = Object.create(EventEmitter.prototype);
 
-Interface.prototype._queueOutput = function _queueOutput(this: Interface, task: () => Promise<void>): Promise<void> {
-    this._outputPending++;
-    const next = this._outputQueue.then(task, task);
-    this._outputQueue = next.then(
-        () => { this._outputPending--; },
-        (err) => {
-            this._outputPending--;
-            this.emit('error', err instanceof Error ? err : new Error(String(err)));
-        },
-    );
-    return next;
-};
-
 Interface.prototype._scheduleWrite = function _scheduleWrite(this: Interface, data: string): void {
     // Node writes prompts synchronously. Only fall back to the async queue when
     // an earlier write is still in flight, so ordering is still preserved.
@@ -242,11 +227,16 @@ Interface.prototype._scheduleWrite = function _scheduleWrite(this: Interface, da
             return;
         } catch { /* fall through to the queued path */ }
     }
-    void this._queueOutput(() => writeTarget(this._output, data));
-};
-
-Interface.prototype._displayPrompt = function _displayPrompt(this: Interface): void {
-    this._scheduleWrite(this._prompt);
+    this._outputPending++;
+    const task = () => writeTarget(this._output, data);
+    const next = this._outputQueue.then(task, task);
+    this._outputQueue = next.then(
+        () => { this._outputPending--; },
+        (err) => {
+            this._outputPending--;
+            this.emit('error', err instanceof Error ? err : new Error(String(err)));
+        },
+    );
 };
 
 Interface.prototype._refreshLine = function _refreshLine(this: Interface): void {
@@ -385,7 +375,7 @@ Interface.prototype._processRawInput = function _processRawInput(this: Interface
             this._addHistory(this._line);
             this._line = '';
             this._cursorPos = 0;
-            this._displayPrompt();
+            this._scheduleWrite(this._prompt);
             continue;
         }
 
@@ -463,7 +453,7 @@ Interface.prototype._tabComplete = function _tabComplete(this: Interface): void 
             this._refreshLine();
         } else if (completions.length > 1) {
             this._scheduleWrite(`\r\n${completions.join('  ')}\r\n`);
-            this._displayPrompt();
+            this._scheduleWrite(this._prompt);
             this._refreshLine();
         }
     } catch { }
@@ -520,7 +510,7 @@ Interface.prototype.setPrompt = function setPrompt(this: Interface, prompt: stri
 Interface.prototype.prompt = function prompt(this: Interface, _preserveCursor?: boolean): void {
     if (this._closed) return;
     if (this._terminal) this._refreshLine();
-    else this._displayPrompt();
+    else this._scheduleWrite(this._prompt);
     if (!this._reading && !this._paused) this._startRead();
 };
 
