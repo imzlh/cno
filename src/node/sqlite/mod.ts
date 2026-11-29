@@ -227,6 +227,14 @@ function booleanOption(options: object, name: string, defaultValue: boolean): bo
     return value;
 }
 
+function assertBooleanArgument(value: unknown, name: string): asserts value is boolean {
+    if (typeof value !== 'boolean') {
+        throw Object.assign(new TypeError(`The "${name}" argument must be a boolean.`), {
+            code: 'ERR_INVALID_ARG_TYPE',
+        });
+    }
+}
+
 function normalizeLocation(location: DatabaseLocation): string {
     if (typeof location === 'string') return location;
     if (location instanceof URL) {
@@ -306,15 +314,6 @@ function scanNamedParameters(sql: string): Set<string> {
     return params;
 }
 
-/** True only for statements that can produce result rows, so metadata never steps
- *  DML. `WITH` is included only when it does not wrap an INSERT/UPDATE/DELETE. */
-function canYieldRows(sql: string): boolean {
-    const s = sql.replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/|\s)+/g, '').trimStart().toUpperCase();
-    if (/^(SELECT|VALUES|PRAGMA|EXPLAIN)\b/.test(s)) return true;
-    if (/^WITH\b/.test(s)) return !/\b(INSERT|UPDATE|DELETE)\b/.test(s);
-    return false;
-}
-
 export class StatementSync {
     private returnArrays = false;
     private readBigInts = false;
@@ -381,74 +380,27 @@ export class StatementSync {
 
     columns(): StatementColumnMetadata[] {
         this.assertUsable();
-        // Metadata must never step the statement (doing so made
-        // `prepare('DELETE ...').columns()` delete every row). Prefer native
-        // columnMetadata(), then columnNames() (names only; never guess the rest
-        // from SQL), then the non-stepping fallback, so older natives degrade.
-        const stmt = this.stmt as unknown as {
-            columnMetadata?: () => StatementColumnMetadata[];
-            columnNames?: () => string[];
-            step?: () => unknown;
-            reset?: () => void;
-        };
-        if (typeof stmt.columnMetadata === 'function') {
-            return stmt.columnMetadata();
-        }
-        if (typeof stmt.columnNames === 'function') {
-            // DIVERGENCE: Node also reports `column`, `database`, `table` and
-            // `type`. They come from sqlite3_column_origin_name/table_name/
-            // database_name/decltype, none of which is reachable from JS on this
-            // path, so the keys are omitted rather than filled with a null that
-            // would assert "this column has no declared type" untruthfully.
-            return stmt.columnNames().map(name => ({ name }));
-        }
-        // Only a statement that can yield rows is stepped, and it is immediately
-        // reset, so the cursor is rewound and no DML side effect can occur. DML is
-        // never stepped at all: Node returns [] for statements with no result
-        // columns, so that path is node-correct rather than merely safe.
-        if (!canYieldRows(this.sourceSQL)) return [];
-        const first = this.get();
-        try {
-            return first === undefined ? [] : Object.keys(first as object).map(name => ({ name }));
-        } finally {
-            stmt.reset?.();
-        }
+        return this.stmt.columnMetadata();
     }
 
     setReadBigInts(enabled: boolean): void {
-        if (typeof enabled !== 'boolean') {
-            throw Object.assign(new TypeError('The "readBigInts" argument must be a boolean.'), {
-                code: 'ERR_INVALID_ARG_TYPE',
-            });
-        }
+        assertBooleanArgument(enabled, 'readBigInts');
         this.readBigInts = enabled;
         nativeCall(() => this.stmt.setReadBigInts(enabled));
     }
 
     setReturnArrays(enabled: boolean): void {
-        if (typeof enabled !== 'boolean') {
-            throw Object.assign(new TypeError('The "returnArrays" argument must be a boolean.'), {
-                code: 'ERR_INVALID_ARG_TYPE',
-            });
-        }
+        assertBooleanArgument(enabled, 'returnArrays');
         this.returnArrays = enabled;
     }
 
     setAllowBareNamedParameters(enabled: boolean): void {
-        if (typeof enabled !== 'boolean') {
-            throw Object.assign(new TypeError('The "allowBareNamedParameters" argument must be a boolean.'), {
-                code: 'ERR_INVALID_ARG_TYPE',
-            });
-        }
+        assertBooleanArgument(enabled, 'allowBareNamedParameters');
         this.allowBareNamedParameters = enabled;
     }
 
     setAllowUnknownNamedParameters(enabled: boolean): void {
-        if (typeof enabled !== 'boolean') {
-            throw Object.assign(new TypeError('The "enabled" argument must be a boolean.'), {
-                code: 'ERR_INVALID_ARG_TYPE',
-            });
-        }
+        assertBooleanArgument(enabled, 'enabled');
         this.allowUnknownNamedParameters = enabled;
     }
 
@@ -572,9 +524,7 @@ export class DatabaseSync {
      * Node checks open state *before* the argument type, so keep that order.
      */
     location(...args: [dbName?: string]): string | null {
-        if (!this.handle) {
-            throw Object.assign(new Error('database is not open'), { code: 'ERR_INVALID_STATE' });
-        }
+        this.raw();
         const dbName = args[0];
         if (dbName !== undefined && typeof dbName !== 'string') {
             throw Object.assign(new TypeError('The "dbName" argument must be a string.'), {
@@ -597,10 +547,7 @@ export class DatabaseSync {
 
     close(): void {
         // Node throws ERR_INVALID_STATE on a second close rather than no-oping.
-        if (!this.handle) {
-            throw Object.assign(new Error('database is not open'), { code: 'ERR_INVALID_STATE' });
-        }
-        const handle = this.handle;
+        const handle = this.raw();
         // Drop the reference first: a failed close must not leave a half-usable
         // database whose next call reopens the same failure.
         this.handle = null;
@@ -733,11 +680,7 @@ export class DatabaseSync {
     }
 
     enableLoadExtension(allow: boolean): void {
-        if (typeof allow !== 'boolean') {
-            throw Object.assign(new TypeError('The "allow" argument must be a boolean.'), {
-                code: 'ERR_INVALID_ARG_TYPE',
-            });
-        }
+        assertBooleanArgument(allow, 'allow');
         this.raw();
         if (allow && !this.allowExtension) {
             throw Object.assign(new Error('Cannot enable extension loading because it was disabled at database creation.'), {
