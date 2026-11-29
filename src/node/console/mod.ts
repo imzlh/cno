@@ -114,13 +114,11 @@ function emitConsoleWarning(message: string): void {
 
 /** Node's console time formatting: ms under 1s, then s, then min. */
 function formatDuration(ms: number): string {
-    if (ms >= 1000) {
-        if (ms >= 60_000) {
-            const minutes = Math.floor(ms / 60_000);
-            return `${minutes}:${((ms % 60_000) / 1000).toFixed(3).padStart(6, '0')} (min:sec.ms)`;
-        }
-        return `${(ms / 1000).toFixed(3)}s`;
+    if (ms >= 60_000) {
+        const minutes = Math.floor(ms / 60_000);
+        return `${minutes}:${((ms % 60_000) / 1000).toFixed(3).padStart(6, '0')} (min:sec.ms)`;
     }
+    if (ms >= 1000) return `${(ms / 1000).toFixed(3)}s`;
     return `${ms.toFixed(3)}ms`;
 }
 
