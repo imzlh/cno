@@ -623,21 +623,23 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
     private startReceiving(): void {
         if (!this.connection) return;
         const conn = this.connection;
+        const onReadError = (failure: Error): void => {
+            if (this._openEventPending && this._readyState === WebSocketReadyState.OPEN) {
+                this._deferredReadFailure = failure;
+                return;
+            }
+            this.handleConnectionFailure(failure);
+        };
         conn.onReadable(data => {
             if (data === null) {
-                const failure = new Error('Connection closed');
-                if (this._openEventPending && this._readyState === WebSocketReadyState.OPEN) {
-                    this._deferredReadFailure = failure;
-                    return;
-                }
-                return this.handleConnectionFailure(failure);
+                return onReadError(new Error('Connection closed'));
             }
             if (data.length === 0 || this._closeReceived || this._readyState === WebSocketReadyState.CLOSED) return;
             this._rxChunks.push(data);
             this._rxTotal += data.length;
             if (this._openEventPending && this._readyState === WebSocketReadyState.OPEN) return;
             this.processFrames();
-        });
+        }, onReadError);
         if (this._rxTotal > 0 && !this._openEventPending) queueMicrotask(() => this.processFrames());
     }
 
@@ -1064,9 +1066,12 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             closeQuietly(this.connection);
             this.connection = null;
         }
-        // Release accumulated fragment data so it can be GC'd.
+        // Release receive data even when the transport closes mid-frame.
+        this._rxChunks = [];
+        this._rxTotal = 0;
         this.fragments = [];
         this.fragmentOpcode = null;
+        this._fragmentBytes = 0;
 
         if (this._netRequestId) {
             const wsHook = getWebSocketHook();
