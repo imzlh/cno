@@ -101,61 +101,18 @@ function encodeAuth(value: string): string {
     return encodeURIComponent(value).replace(/%3A/gi, ':');
 }
 
-function encodePathname(value: string): string {
-    return value.replace(/[?#]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
-}
-
 // Node brackets a colon-bearing hostname unless it is ALREADY bracketed at both
 // ends, so a half-open `[a:b` becomes `[[a:b]`.
-function isIpv6Hostname(hostname: string): boolean {
-    return hostname.charCodeAt(0) === 0x5b /* [ */ &&
-        hostname.charCodeAt(hostname.length - 1) === 0x5d /* ] */;
-}
-
 function formatHostname(hostname: string): string {
-    return hostname.includes(':') && !isIpv6Hostname(hostname) ? `[${hostname}]` : hostname;
-}
-
-function decodeAuth(value: string): string {
-    return safeDecode(value);
+    if (!hostname.includes(':')) return hostname;
+    const bracketed = hostname.charCodeAt(0) === 0x5b &&
+        hostname.charCodeAt(hostname.length - 1) === 0x5d;
+    return bracketed ? hostname : `[${hostname}]`;
 }
 
 function normalizeProtocol(protocol: string | null | undefined): string | null {
     if (!protocol) return null;
     return protocol.endsWith(':') ? protocol.toLowerCase() : `${protocol.toLowerCase()}:`;
-}
-
-function splitHost(host: string): { host: string; hostname: string; port: string | null } {
-    if (!host) return { host, hostname: '', port: null };
-
-    if (host.startsWith('[')) {
-        const end = host.indexOf(']');
-        if (end !== -1) {
-            const hostname = host.slice(1, end).toLowerCase();
-            const rest = host.slice(end + 1);
-            const port = rest.startsWith(':') && /^\d*$/.test(rest.slice(1)) ? rest.slice(1) || null : null;
-            return {
-                host: `[${hostname}]${port !== null ? `:${port}` : ''}`,
-                hostname,
-                port,
-            };
-        }
-    }
-
-    const lastColon = host.lastIndexOf(':');
-    let hostname = host;
-    let port: string | null = null;
-    if (lastColon > -1 && /^\d*$/.test(host.slice(lastColon + 1))) {
-        hostname = host.slice(0, lastColon);
-        port = host.slice(lastColon + 1) || null;
-    }
-
-    hostname = hostname.toLowerCase();
-    return {
-        host: `${hostname}${port !== null ? `:${port}` : ''}`,
-        hostname,
-        port,
-    };
 }
 
 // --- Legacy url.parse internals, ported from Node's lib/url.js ------------
@@ -176,10 +133,6 @@ const AUTO_ESCAPE: Record<string, string> = {
     '{': '%7B', '|': '%7C', '}': '%7D',
 };
 const AUTO_ESCAPE_RE = /[\t\n\r "'<>\\^`{|}]/g;
-
-function autoEscapeStr(rest: string): string {
-    return rest.replace(AUTO_ESCAPE_RE, ch => AUTO_ESCAPE[ch]);
-}
 
 // A char that can never appear in a hostname moves that tail into the path.
 function trimHostname(result: Url, rest: string, hostname: string): string {
@@ -219,7 +172,7 @@ function parseHostPart(result: Url, rest: string, urlStr: string): string {
 
     let start = 0;
     if (atSign !== -1) {
-        result.auth = decodeAuth(rest.slice(0, atSign));
+        result.auth = safeDecode(rest.slice(0, atSign));
         start = atSign + 1;
     }
     if (nonHost === -1) {
@@ -370,7 +323,7 @@ export function parse(urlStr: string, parseQueryString = false, slashesDenoteHos
         rest = parseHostPart(result, rest, urlStr);
     }
 
-    if (!HOSTLESS_PROTOCOLS.has(proto ?? '')) rest = autoEscapeStr(rest);
+    if (!HOSTLESS_PROTOCOLS.has(proto ?? '')) rest = rest.replace(AUTO_ESCAPE_RE, ch => AUTO_ESCAPE[ch]);
 
     const hashIndex = rest.indexOf('#');
     const queryIndex = rest.indexOf('?');
@@ -485,7 +438,7 @@ export function format(url: string | URL | UrlObject, options?: {
         }
     }
 
-    let out = `${protocol ?? ''}${host}${encodePathname(pathname)}`;
+    let out = `${protocol ?? ''}${host}${pathname.replace(/[?#]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 
     let search = url.search ?? null;
     if (!search && url.query && typeof url.query === 'object') {
