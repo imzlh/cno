@@ -13,7 +13,7 @@
  */
 
 import type { ArrayBufferSink as BunArrayBufferSink } from 'bun';
-import { sanitizeSurrogates } from '../utils/bytes';
+import { arrayBufferViewBytes, rawBufferByteLength, sanitizeSurrogates } from '../utils/bytes';
 
 const engine = import.meta.use('engine');
 
@@ -23,55 +23,11 @@ export type ArrayBufferSinkStartOptions = NonNullable<Parameters<BunArrayBufferS
 const MAX_PREALLOCATION = 16 * 1024 * 1024;
 const MIN_GROWTH = 64;
 
-// Brand checks through the intrinsic getters work across realms, unlike
-// `instanceof`. They also keep arbitrary array-like objects out of the binary
-// input path (`new Uint8Array(value)` would otherwise silently coerce them).
-const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get!;
-const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'function'
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get
-    : undefined;
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
 const arrayBufferIsView = ArrayBuffer.isView;
 const numberIsFinite = Number.isFinite;
 const mathTrunc = Math.trunc;
 const mathMin = Math.min;
 const emptyBytes = new Uint8Array(0);
-
-function brandedByteLength(getter: (() => number) | undefined, value: object): number | undefined {
-    if (!getter) return undefined;
-    try {
-        return Reflect.apply(getter, value, []);
-    } catch {
-        return undefined;
-    }
-}
-
-function viewBytes(value: ArrayBufferView): Uint8Array<ArrayBufferLike> {
-    let buffer: ArrayBufferLike;
-    let byteOffset: number;
-    let byteLength: number;
-    try {
-        buffer = Reflect.apply(typedArrayBuffer, value, []);
-        byteOffset = Reflect.apply(typedArrayByteOffset, value, []);
-        byteLength = Reflect.apply(typedArrayByteLength, value, []);
-    } catch {
-        try {
-            buffer = Reflect.apply(dataViewBuffer, value, []);
-            byteOffset = Reflect.apply(dataViewByteOffset, value, []);
-            byteLength = Reflect.apply(dataViewByteLength, value, []);
-        } catch {
-            // Bun treats detached and out-of-bounds views as empty writes.
-            return emptyBytes;
-        }
-    }
-    return byteLength === 0 ? emptyBytes : new Uint8Array(buffer, byteOffset, byteLength);
-}
 
 const invalidChunk = 'write() expects a string, ArrayBufferView, or ArrayBuffer';
 
@@ -127,10 +83,9 @@ export class ArrayBufferSink {
             source = engine.encodeString(sanitizeSurrogates(chunk));
         } else if (typeof chunk === 'object' && chunk !== null) {
             if (arrayBufferIsView(chunk)) {
-                source = viewBytes(chunk);
+                source = arrayBufferViewBytes(chunk);
             } else {
-                const byteLength = brandedByteLength(arrayBufferByteLength, chunk)
-                    ?? brandedByteLength(sharedArrayBufferByteLength, chunk);
+                const byteLength = rawBufferByteLength(chunk);
                 if (byteLength === undefined) throw new TypeError(invalidChunk);
                 source = byteLength === 0
                     ? emptyBytes

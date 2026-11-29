@@ -1,4 +1,4 @@
-import { sanitizeSurrogates } from '../../utils/bytes';
+import { arrayBufferViewBytes, rawBufferByteLength, sanitizeSurrogates } from '../../utils/bytes';
 import { blobBytesOf } from '../blob-intrinsics';
 import { isBunFile } from '../file';
 
@@ -6,22 +6,6 @@ export type HashInput = Parameters<typeof import('bun').hash>[0];
 
 const engine = import.meta.use('engine');
 
-type BrandGetter<T> = (this: unknown) => T;
-
-const arrayBufferByteLengthGetter = Object.getOwnPropertyDescriptor(
-    ArrayBuffer.prototype,
-    'byteLength',
-)!.get! as BrandGetter<number>;
-const sharedArrayBufferByteLengthGetter = typeof SharedArrayBuffer === 'function'
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get as BrandGetter<number> | undefined
-    : undefined;
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBufferGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const typedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get! as BrandGetter<number>;
-const typedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get! as BrandGetter<number>;
-const dataViewBufferGetter = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const dataViewByteOffsetGetter = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get! as BrandGetter<number>;
-const dataViewByteLengthGetter = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get! as BrandGetter<number>;
 const arrayBufferIsView = ArrayBuffer.isView;
 const emptyBytes = new Uint8Array();
 const invalidInputPrototype = Object.create(TypeError.prototype) as TypeError & { code: string };
@@ -45,39 +29,6 @@ function invalidInput(): TypeError & { code: string } {
     return error as TypeError & { code: string };
 }
 
-function rawBufferByteLength(value: unknown): number | undefined {
-    try {
-        return Reflect.apply(arrayBufferByteLengthGetter, value, []);
-    } catch {
-        if (!sharedArrayBufferByteLengthGetter) return undefined;
-        try {
-            return Reflect.apply(sharedArrayBufferByteLengthGetter, value, []);
-        } catch {
-            return undefined;
-        }
-    }
-}
-
-function viewBytes(value: ArrayBufferView): Uint8Array {
-    let buffer: ArrayBufferLike;
-    try {
-        buffer = Reflect.apply(typedArrayBufferGetter, value, []);
-        const byteOffset = Reflect.apply(typedArrayByteOffsetGetter, value, []);
-        const byteLength = Reflect.apply(typedArrayByteLengthGetter, value, []);
-        return byteLength === 0 ? emptyBytes : new Uint8Array(buffer, byteOffset, byteLength);
-    } catch {
-        try {
-            buffer = Reflect.apply(dataViewBufferGetter, value, []);
-            const byteOffset = Reflect.apply(dataViewByteOffsetGetter, value, []);
-            const byteLength = Reflect.apply(dataViewByteLengthGetter, value, []);
-            return byteLength === 0 ? emptyBytes : new Uint8Array(buffer, byteOffset, byteLength);
-        } catch {
-            // Bun hashes detached and out-of-bounds views as empty inputs.
-            return emptyBytes;
-        }
-    }
-}
-
 /** Convert supported inputs without losing the byte bounds of typed-array views. */
 export function hashInputBytes(data: unknown): Uint8Array {
     if (data == null) {
@@ -94,7 +45,7 @@ export function hashInputBytes(data: unknown): Uint8Array {
         return byteLength === 0 ? emptyBytes : new Uint8Array(data as ArrayBufferLike, 0, byteLength);
     }
     if (arrayBufferIsView(data)) {
-        return viewBytes(data);
+        return arrayBufferViewBytes(data);
     }
     return engine.encodeString(sanitizeSurrogates(`${data}`));
 }

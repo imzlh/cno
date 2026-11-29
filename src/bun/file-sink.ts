@@ -1,4 +1,10 @@
-import { arrayBufferBackedBytes, sanitizeSurrogates, toOwnedBytes } from '../utils/bytes';
+import {
+    arrayBufferBackedBytes,
+    arrayBufferViewBytes,
+    rawBufferByteLength,
+    sanitizeSurrogates,
+    toOwnedBytes,
+} from '../utils/bytes';
 import { wrapSync } from '../node/fs/errno-fix';
 
 const engine = import.meta.use('engine');
@@ -6,62 +12,13 @@ const fs = import.meta.use('fs');
 
 const FILE_SINK_BUFFER_SIZE = 4096;
 
-type BrandGetter<T> = (this: unknown) => T;
-
-const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
-    ArrayBuffer.prototype,
-    'byteLength',
-)!.get! as BrandGetter<number>;
-const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'function'
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get as BrandGetter<number> | undefined
-    : undefined;
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get! as BrandGetter<number>;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get! as BrandGetter<number>;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get! as BrandGetter<number>;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get! as BrandGetter<number>;
 const arrayBufferIsView = ArrayBuffer.isView;
-const emptyBytes = new Uint8Array();
-
-function rawBufferByteLength(value: unknown): number | undefined {
-    try {
-        return Reflect.apply(arrayBufferByteLength, value, []);
-    } catch {
-        if (!sharedArrayBufferByteLength) return undefined;
-        try {
-            return Reflect.apply(sharedArrayBufferByteLength, value, []);
-        } catch {
-            return undefined;
-        }
-    }
-}
-
-function viewBytes(value: ArrayBufferView): Uint8Array<ArrayBufferLike> {
-    try {
-        const buffer = Reflect.apply(typedArrayBuffer, value, []);
-        const byteOffset = Reflect.apply(typedArrayByteOffset, value, []);
-        const byteLength = Reflect.apply(typedArrayByteLength, value, []);
-        return byteLength === 0 ? emptyBytes : new Uint8Array(buffer, byteOffset, byteLength);
-    } catch {
-        try {
-            const buffer = Reflect.apply(dataViewBuffer, value, []);
-            const byteOffset = Reflect.apply(dataViewByteOffset, value, []);
-            const byteLength = Reflect.apply(dataViewByteLength, value, []);
-            return byteLength === 0 ? emptyBytes : new Uint8Array(buffer, byteOffset, byteLength);
-        } catch {
-            // Bun accepts detached and out-of-bounds views as empty writes.
-            return emptyBytes;
-        }
-    }
-}
 
 function chunkBytes(chunk: unknown): Uint8Array<ArrayBuffer> {
     if (typeof chunk === 'string') {
         return arrayBufferBackedBytes(engine.encodeString(sanitizeSurrogates(chunk)));
     }
-    if (arrayBufferIsView(chunk)) return toOwnedBytes(viewBytes(chunk));
+    if (arrayBufferIsView(chunk)) return toOwnedBytes(arrayBufferViewBytes(chunk));
     const byteLength = rawBufferByteLength(chunk);
     if (byteLength !== undefined) {
         return byteLength === 0

@@ -1,4 +1,5 @@
-import { arrayBufferBackedBytes, sanitizeSurrogates } from '../../utils/bytes';
+import { rawBufferByteLength } from '../../utils/bytes';
+import { sinkChunkBytes } from '../file-sink';
 import {
     readableStreamToBlob,
     readableStreamToBytes,
@@ -6,26 +7,8 @@ import {
     readableStreamToText,
 } from '../utils/streams';
 
-const engine = import.meta.use('engine');
 const PIPE_CHUNK_SIZE = 64 * 1024;
-type BrandGetter<T> = (this: unknown) => T;
-
-const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
-    ArrayBuffer.prototype,
-    'byteLength',
-)!.get! as BrandGetter<number>;
-const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'function'
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get as BrandGetter<number> | undefined
-    : undefined;
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get! as BrandGetter<number>;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get! as BrandGetter<number>;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get! as BrandGetter<number>;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get! as BrandGetter<number>;
 const arrayBufferIsView = ArrayBuffer.isView;
-const emptyBytes = new Uint8Array();
 
 function closeQuietly(pipe: CModuleProcess.Pipe): void {
     try {
@@ -33,51 +16,6 @@ function closeQuietly(pipe: CModuleProcess.Pipe): void {
     } catch {
         // EOF, cancellation, and process teardown can all race to close a pipe.
     }
-}
-
-function rawBufferByteLength(value: unknown): number | undefined {
-    try {
-        return Reflect.apply(arrayBufferByteLength, value, []);
-    } catch {
-        if (!sharedArrayBufferByteLength) return undefined;
-        try {
-            return Reflect.apply(sharedArrayBufferByteLength, value, []);
-        } catch {
-            return undefined;
-        }
-    }
-}
-
-function viewBytes(value: ArrayBufferView): Uint8Array<ArrayBufferLike> {
-    try {
-        const buffer = Reflect.apply(typedArrayBuffer, value, []);
-        const byteOffset = Reflect.apply(typedArrayByteOffset, value, []);
-        const byteLength = Reflect.apply(typedArrayByteLength, value, []);
-        return byteLength === 0 ? emptyBytes : new Uint8Array(buffer, byteOffset, byteLength);
-    } catch {
-        try {
-            const buffer = Reflect.apply(dataViewBuffer, value, []);
-            const byteOffset = Reflect.apply(dataViewByteOffset, value, []);
-            const byteLength = Reflect.apply(dataViewByteLength, value, []);
-            return byteLength === 0 ? emptyBytes : new Uint8Array(buffer, byteOffset, byteLength);
-        } catch {
-            // Bun accepts detached and out-of-bounds views as empty writes.
-            return emptyBytes;
-        }
-    }
-}
-
-function inputBytes(value: string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView): Uint8Array<ArrayBuffer> {
-    if (typeof value === 'string') {
-        return arrayBufferBackedBytes(engine.encodeString(sanitizeSurrogates(value)));
-    }
-    const byteLength = rawBufferByteLength(value);
-    const source = arrayBufferIsView(value)
-        ? viewBytes(value)
-        : byteLength === 0 ? emptyBytes : new Uint8Array(value as ArrayBufferLike, 0, byteLength);
-    const copy = new Uint8Array(source.byteLength);
-    copy.set(source);
-    return copy;
 }
 
 const readableStreamLocked = Object.getOwnPropertyDescriptor(ReadableStream.prototype, 'locked')!.get!;
@@ -171,12 +109,6 @@ function assertFileSink(value: unknown): void {
     }
 }
 
-function invalidSinkChunk(value: unknown): never {
-    const error = new TypeError('write() expects a string, ArrayBufferView, or ArrayBuffer') as TypeError & { code: string };
-    error.code = value === null || value === undefined ? 'ERR_STREAM_NULL_VALUES' : 'ERR_INVALID_ARG_TYPE';
-    throw error;
-}
-
 export class FileSink {
     #pipe: CModuleProcess.Pipe;
     #queue: Promise<void> = Promise.resolve();
@@ -196,8 +128,7 @@ export class FileSink {
 
     write(chunk: string | ArrayBufferView | ArrayBuffer | SharedArrayBuffer): Promise<number> | true {
         assertFileSink(this);
-        if (!isBufferInput(chunk)) invalidSinkChunk(chunk);
-        const bytes = inputBytes(chunk);
+        const bytes = sinkChunkBytes(chunk);
         if (this.#ended) return true;
         this.#buffered += bytes.byteLength;
         const operation = this.#queue.then(async () => {
@@ -285,9 +216,7 @@ export function isBufferInput(value: unknown): value is string | ArrayBuffer | S
         || arrayBufferIsView(value);
 }
 
-export function copyInputBytes(value: string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView): Uint8Array<ArrayBuffer> {
-    return inputBytes(value);
-}
+export { sinkChunkBytes as copyInputBytes };
 
 export async function pipeInput(source: ReadableStream<Uint8Array>, sink: FileSink): Promise<void> {
     const reader = source.getReader();
