@@ -3,7 +3,7 @@ import { Transform, type TransformOptions } from '../stream';
 import type { BinaryInput, KeyInput, Cipheriv, Decipheriv, CipherGCM, DecipherGCM, GcmEncryptResult, GcmDecryptResult } from './types';
 import { toBuffer, toExactArrayBuffer, encodeOutput, isGcmAlgorithm } from './helpers';
 import { createInvalidIvError, createInvalidKeyLengthError, createAuthenticationFailedError, createCipherInvalidStateError, createInvalidGcmAuthTagLengthError, validateGcmAuthTagLength, asError } from './errors';
-import { type CipherCore, GCM_KEY_LENGTHS, toCipherKey, getEcbFns, getCbcFns, validateCbcKeyIv, makeEcbCipher, makeEcbDecipher, makeCbcCipher, makeCbcDecipher } from './cipher-modes';
+import { type CipherCore, GCM_KEY_LENGTHS, toCipherKey, getEcbFns, getCbcFns, makeBlockCipher } from './cipher-modes';
 
 /** createCipheriv / createDecipheriv and the GCM + one-shot AES surface. */
 
@@ -83,7 +83,7 @@ function createCipherTransform(decrypt: boolean, algorithm: string, key: KeyInpu
         const fns = getEcbFns(a);
         if (iv !== null) throw createInvalidIvError();
         if (keyBuf.byteLength !== fns.keyLength) throw createInvalidKeyLengthError();
-        const core = (decrypt ? makeEcbDecipher : makeEcbCipher)(keyBuf, fns);
+        const core = makeBlockCipher(decrypt, keyBuf, null, fns);
         return new CipherTransform(core, options);
     }
     if (isGcmAlgorithm(a)) {
@@ -94,8 +94,9 @@ function createCipherTransform(decrypt: boolean, algorithm: string, key: KeyInpu
     const fns = getCbcFns(a);
     if (iv === null) throw createInvalidIvError();
     const ivBuf = toBuffer(iv);
-    validateCbcKeyIv(keyBuf, ivBuf, fns);
-    const core = (decrypt ? makeCbcDecipher : makeCbcCipher)(keyBuf, ivBuf, fns);
+    if (keyBuf.byteLength !== fns.keyLength) throw createInvalidKeyLengthError();
+    if (ivBuf.byteLength !== 16) throw createInvalidIvError();
+    const core = makeBlockCipher(decrypt, keyBuf, new Uint8Array(ivBuf), fns);
     return new CipherTransform(core, options);
 }
 

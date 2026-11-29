@@ -382,45 +382,6 @@ export function p1363ToDer(signature: BinaryInput): ArrayBuffer {
     return out.buffer;
 }
 
-export type BufferedCipher = {
-    update(data: BinaryInput, inputEncoding?: string, outputEncoding?: string): Uint8Array | string;
-    final(outputEncoding?: string): Uint8Array | string;
-};
-
-export function createBufferedCipher(
-    transform: (data: Uint8Array) => ArrayBuffer,
-    blockSize = 16,
-): BufferedCipher {
-    const chunks: Uint8Array[] = [];
-    let outChunks: Uint8Array[] = [];
-    return {
-        update(data: BinaryInput, inputEncoding?: string, outputEncoding?: string) {
-            chunks.push(toBuffer(data, inputEncoding));
-            const buf = concatBuffers(chunks);
-            const fullBlocks = Math.floor(buf.length / blockSize) * blockSize;
-            if (fullBlocks >= blockSize) {
-                const out = new Uint8Array(transform(buf.slice(0, fullBlocks)));
-                outChunks.push(out);
-                chunks.length = 0;
-                if (buf.length > fullBlocks) chunks.push(buf.slice(fullBlocks));
-            }
-            const result = concatBuffers(outChunks);
-            outChunks = [];
-            return encodeOutput(toExactArrayBuffer(result), outputEncoding);
-        },
-        final(outputEncoding?: string) {
-            const buf = concatBuffers(chunks);
-            chunks.length = 0;
-            return encodeOutput(transform(buf), outputEncoding);
-        },
-    };
-}
-
-export const createBufferedDecipher = createBufferedCipher as (
-    transform: (data: Uint8Array) => ArrayBuffer,
-    blockSize?: number,
-) => BufferedCipher;
-
 export function isGcmAlgorithm(algorithm: string): boolean {
     const a = algorithm.toLowerCase();
     return a === 'aes-128-gcm' || a === 'aes-192-gcm' || a === 'aes-256-gcm';
@@ -472,25 +433,6 @@ export function isSupportedHmacAlgorithm(algorithm: string): boolean {
         default:
             return false;
     }
-}
-
-export type BufferedHmac = {
-    update(input: BinaryInput, encoding?: string): BufferedHmac;
-    digest(encoding?: string): Uint8Array | string;
-};
-
-export function createOneShotHmac(algorithm: string, key: Uint8Array): BufferedHmac {
-    const chunks: Uint8Array[] = [];
-    return {
-        update(input: BinaryInput, encoding?: string) {
-            chunks.push(toBuffer(input, encoding));
-            return this;
-        },
-        digest(encoding?: string) {
-            const result = oneShotHmac(algorithm, key, concatBuffers(chunks));
-            return encodeOutput(result, encoding);
-        },
-    };
 }
 
 type AsymmetricCipherArgs = {

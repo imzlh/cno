@@ -1,7 +1,7 @@
 import type { BinaryInput, KeyInput } from './types';
-import { toBuffer, toExactArrayBuffer, encodeOutput, concatBuffers, getKeyBytes, kKeyData, isKeyObject } from './helpers';
+import { toBuffer, encodeOutput, concatBuffers, getKeyBytes, kKeyData, isKeyObject } from './helpers';
 import { errMsg } from '../../utils/error';
-import { createInvalidIvError, createInvalidKeyLengthError, createUnknownCipherError, withCode } from './errors';
+import { createUnknownCipherError, withCode } from './errors';
 
 /**
  * ECB/CBC mode plumbing: the native function tables and the incremental
@@ -20,24 +20,12 @@ export type CipherCore = {
     setAuthTag?(tag: ArrayBuffer | ArrayBufferView): unknown;
     getAuthTag?(): Uint8Array;
 };
-export type CipherivWithAutoPadding = CipherCore & { setAutoPadding(value: boolean): void };
-export type DecipherivWithAutoPadding = CipherCore & { setAutoPadding(value: boolean): void };
-
-export type CbcFns = {
+type BlockFns<Iv extends Uint8Array | null> = {
     keyLength: number;
-    ivLength: number;
-    encrypt: (key: Uint8Array, iv: Uint8Array, data: Uint8Array) => ArrayBuffer;
-    encryptRaw: (key: Uint8Array, iv: Uint8Array, data: Uint8Array) => ArrayBuffer;
-    decrypt: (key: Uint8Array, iv: Uint8Array, data: Uint8Array) => ArrayBuffer;
-    decryptRaw: (key: Uint8Array, iv: Uint8Array, data: Uint8Array) => ArrayBuffer;
-};
-
-export type EcbFns = {
-    keyLength: number;
-    encrypt: (key: Uint8Array, data: Uint8Array) => ArrayBuffer;
-    encryptRaw: (key: Uint8Array, data: Uint8Array) => ArrayBuffer;
-    decrypt: (key: Uint8Array, data: Uint8Array) => ArrayBuffer;
-    decryptRaw: (key: Uint8Array, data: Uint8Array) => ArrayBuffer;
+    encrypt: (key: Uint8Array, iv: Iv, data: Uint8Array) => ArrayBuffer;
+    encryptRaw: (key: Uint8Array, iv: Iv, data: Uint8Array) => ArrayBuffer;
+    decrypt: (key: Uint8Array, iv: Iv, data: Uint8Array) => ArrayBuffer;
+    decryptRaw: (key: Uint8Array, iv: Iv, data: Uint8Array) => ArrayBuffer;
 };
 
 export const GCM_KEY_LENGTHS: Record<string, number> = {
@@ -54,43 +42,42 @@ export function toCipherKey(key: KeyInput): Uint8Array {
     return getKeyBytes(key);
 }
 
-export function getEcbFns(algorithm: string): EcbFns {
+export function getEcbFns(algorithm: string): BlockFns<null> {
     switch (algorithm) {
         case 'aes-128-ecb':
             return {
                 keyLength: 16,
-                encrypt: (key, data) => crypto.aes128EcbEncrypt(key, null, data),
-                encryptRaw: (key, data) => crypto.aes128EcbEncryptRaw(key, null, data),
-                decrypt: (key, data) => crypto.aes128EcbDecrypt(key, null, data),
-                decryptRaw: (key, data) => crypto.aes128EcbDecryptRaw(key, null, data),
+                encrypt: crypto.aes128EcbEncrypt,
+                encryptRaw: crypto.aes128EcbEncryptRaw,
+                decrypt: crypto.aes128EcbDecrypt,
+                decryptRaw: crypto.aes128EcbDecryptRaw,
             };
         case 'aes-192-ecb':
             return {
                 keyLength: 24,
-                encrypt: (key, data) => crypto.aes192EcbEncrypt(key, null, data),
-                encryptRaw: (key, data) => crypto.aes192EcbEncryptRaw(key, null, data),
-                decrypt: (key, data) => crypto.aes192EcbDecrypt(key, null, data),
-                decryptRaw: (key, data) => crypto.aes192EcbDecryptRaw(key, null, data),
+                encrypt: crypto.aes192EcbEncrypt,
+                encryptRaw: crypto.aes192EcbEncryptRaw,
+                decrypt: crypto.aes192EcbDecrypt,
+                decryptRaw: crypto.aes192EcbDecryptRaw,
             };
         case 'aes-256-ecb':
             return {
                 keyLength: 32,
-                encrypt: (key, data) => crypto.aes256EcbEncrypt(key, null, data),
-                encryptRaw: (key, data) => crypto.aes256EcbEncryptRaw(key, null, data),
-                decrypt: (key, data) => crypto.aes256EcbDecrypt(key, null, data),
-                decryptRaw: (key, data) => crypto.aes256EcbDecryptRaw(key, null, data),
+                encrypt: crypto.aes256EcbEncrypt,
+                encryptRaw: crypto.aes256EcbEncryptRaw,
+                decrypt: crypto.aes256EcbDecrypt,
+                decryptRaw: crypto.aes256EcbDecryptRaw,
             };
         default:
             throw createUnknownCipherError(algorithm);
     }
 }
 
-export function getCbcFns(algorithm: string): CbcFns {
+export function getCbcFns(algorithm: string): BlockFns<Uint8Array> {
     switch (algorithm) {
         case 'aes-128-cbc':
             return {
                 keyLength: 16,
-                ivLength: 16,
                 encrypt: crypto.aes128CbcEncrypt,
                 encryptRaw: crypto.aes128CbcEncryptRaw,
                 decrypt: crypto.aes128CbcDecrypt,
@@ -99,7 +86,6 @@ export function getCbcFns(algorithm: string): CbcFns {
         case 'aes-192-cbc':
             return {
                 keyLength: 24,
-                ivLength: 16,
                 encrypt: crypto.aes192CbcEncrypt,
                 encryptRaw: crypto.aes192CbcEncryptRaw,
                 decrypt: crypto.aes192CbcDecrypt,
@@ -109,7 +95,6 @@ export function getCbcFns(algorithm: string): CbcFns {
         case 'aes256':
             return {
                 keyLength: 32,
-                ivLength: 16,
                 encrypt: crypto.aes256CbcEncrypt,
                 encryptRaw: crypto.aes256CbcEncryptRaw,
                 decrypt: crypto.aes256CbcDecrypt,
@@ -120,42 +105,11 @@ export function getCbcFns(algorithm: string): CbcFns {
     }
 }
 
-export function validateCbcKeyIv(key: Uint8Array, iv: Uint8Array, fns: CbcFns): void {
-    if (key.byteLength !== fns.keyLength) throw createInvalidKeyLengthError();
-    if (iv.byteLength !== fns.ivLength) throw createInvalidIvError();
-}
-
-export function makeEcbCipher(key: Uint8Array, fns: EcbFns): CipherivWithAutoPadding {
-    let autoPadding = true;
-    const chunks: Uint8Array[] = [];
-
-    return {
-        update(data: BinaryInput, inputEncoding?: string, outputEncoding?: string) {
-            chunks.push(toBuffer(data, inputEncoding));
-            const buf = concatBuffers(chunks);
-            const processLength = Math.floor(buf.byteLength / 16) * 16;
-            chunks.length = 0;
-            if (buf.byteLength > processLength) chunks.push(buf.subarray(processLength));
-            if (processLength === 0) return encodeOutput(new ArrayBuffer(0), outputEncoding);
-            return encodeOutput(fns.encryptRaw(key, buf.subarray(0, processLength)), outputEncoding);
-        },
-        final(outputEncoding?: string) {
-            const buf = concatBuffers(chunks);
-            chunks.length = 0;
-            const out = autoPadding ? fns.encrypt(key, buf) : fns.encryptRaw(key, buf);
-            return encodeOutput(out, outputEncoding);
-        },
-        setAutoPadding(value: boolean) {
-            autoPadding = value;
-        },
-    };
-}
-
 // The C layer (circu.js mod_crypto.c) collapses every OpenSSL failure into a
 // generic InternalError, so a padded decipher final() failure is remapped here
 // to Node's code. Only applied to decipher final(), where bad padding is the
 // dominant cause.
-export function mapBadDecrypt<T>(operation: () => T): T {
+function mapBadDecrypt<T>(operation: () => T): T {
     try {
         return operation();
     } catch (error) {
@@ -172,97 +126,39 @@ export function mapBadDecrypt<T>(operation: () => T): T {
     }
 }
 
-export function makeEcbDecipher(key: Uint8Array, fns: EcbFns): DecipherivWithAutoPadding {
+export function makeBlockCipher<Iv extends Uint8Array | null>(decrypt: boolean, key: Uint8Array, iv: Iv, fns: BlockFns<Iv>): CipherCore {
     let autoPadding = true;
     const chunks: Uint8Array[] = [];
+    const raw = decrypt ? fns.decryptRaw : fns.encryptRaw;
+    const padded = decrypt ? fns.decrypt : fns.encrypt;
 
     return {
         update(data: BinaryInput, inputEncoding?: string, outputEncoding?: string) {
             chunks.push(toBuffer(data, inputEncoding));
             const buf = concatBuffers(chunks);
             const fullLength = Math.floor(buf.byteLength / 16) * 16;
-            const processLength = autoPadding ? Math.max(0, fullLength - 16) : fullLength;
+            const processLength = decrypt && autoPadding ? Math.max(0, fullLength - 16) : fullLength;
             chunks.length = 0;
             if (buf.byteLength > processLength) chunks.push(buf.subarray(processLength));
             if (processLength === 0) return encodeOutput(new ArrayBuffer(0), outputEncoding);
-            return encodeOutput(fns.decryptRaw(key, buf.subarray(0, processLength)), outputEncoding);
+            const input = buf.subarray(0, processLength);
+            const out = raw(key, iv, input);
+            if (iv !== null) {
+                const chain = decrypt ? input : new Uint8Array(out);
+                iv.set(chain.subarray(chain.byteLength - 16));
+            }
+            return encodeOutput(out, outputEncoding);
         },
         final(outputEncoding?: string) {
             const buf = concatBuffers(chunks);
             chunks.length = 0;
-            const out = autoPadding
-                ? mapBadDecrypt(() => fns.decrypt(key, buf))
-                : fns.decryptRaw(key, buf);
+            const out = !autoPadding ? raw(key, iv, buf)
+                : decrypt ? mapBadDecrypt(() => padded(key, iv, buf))
+                : padded(key, iv, buf);
             return encodeOutput(out, outputEncoding);
         },
         setAutoPadding(value: boolean) {
             autoPadding = value;
-        },
-    };
-}
-
-export function makeCbcCipher(key: Uint8Array, iv: Uint8Array, fns: CbcFns): CipherivWithAutoPadding {
-    let autoPadding = true;
-    let currentIv = new Uint8Array(iv);
-    const chunks: Uint8Array[] = [];
-
-    return {
-        update(data: BinaryInput, inputEncoding?: string, outputEncoding?: string) {
-            chunks.push(toBuffer(data, inputEncoding));
-            const buf = concatBuffers(chunks);
-            const processLength = Math.floor(buf.byteLength / 16) * 16;
-            chunks.length = 0;
-            if (buf.byteLength > processLength) chunks.push(buf.subarray(processLength));
-            if (processLength === 0) return encodeOutput(new ArrayBuffer(0), outputEncoding);
-
-            const out = new Uint8Array(fns.encryptRaw(key, currentIv, buf.subarray(0, processLength)));
-            currentIv = out.subarray(out.byteLength - 16);
-            return encodeOutput(toExactArrayBuffer(out), outputEncoding);
-        },
-        final(outputEncoding?: string) {
-            const buf = concatBuffers(chunks);
-            chunks.length = 0;
-            const out = autoPadding
-                ? fns.encrypt(key, currentIv, buf)
-                : fns.encryptRaw(key, currentIv, buf);
-            return encodeOutput(out, outputEncoding);
-        },
-        setAutoPadding(v: boolean) {
-            autoPadding = v;
-        },
-    };
-}
-
-export function makeCbcDecipher(key: Uint8Array, iv: Uint8Array, fns: CbcFns): DecipherivWithAutoPadding {
-    let autoPadding = true;
-    let currentIv = new Uint8Array(iv);
-    const chunks: Uint8Array[] = [];
-
-    return {
-        update(data: BinaryInput, inputEncoding?: string, outputEncoding?: string) {
-            chunks.push(toBuffer(data, inputEncoding));
-            const buf = concatBuffers(chunks);
-            const fullLength = Math.floor(buf.byteLength / 16) * 16;
-            const processLength = autoPadding ? Math.max(0, fullLength - 16) : fullLength;
-            chunks.length = 0;
-            if (buf.byteLength > processLength) chunks.push(buf.subarray(processLength));
-            if (processLength === 0) return encodeOutput(new ArrayBuffer(0), outputEncoding);
-
-            const input = buf.subarray(0, processLength);
-            const out = fns.decryptRaw(key, currentIv, input);
-            currentIv = input.subarray(input.byteLength - 16);
-            return encodeOutput(out, outputEncoding);
-        },
-        final(outputEncoding?: string) {
-            const buf = concatBuffers(chunks);
-            chunks.length = 0;
-            const out = autoPadding
-                ? mapBadDecrypt(() => fns.decrypt(key, currentIv, buf))
-                : fns.decryptRaw(key, currentIv, buf);
-            return encodeOutput(out, outputEncoding);
-        },
-        setAutoPadding(v: boolean) {
-            autoPadding = v;
         },
     };
 }
