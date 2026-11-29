@@ -19,12 +19,10 @@ interface ResponseState {
     url: string;
     redirected: boolean;
     status: number;
-    ok: boolean;
     statusText: string;
     headers: Headers;
     body: ReadableStream<Uint8Array> | null;
     bodyUsed: boolean;
-    bodyBuffer: Uint8Array | null;
 }
 
 const responseState = Symbol('cno.response.state');
@@ -68,7 +66,10 @@ export class Response implements globalThis.Response {
     get url(): string { return this[responseState].url; }
     get redirected(): boolean { return this[responseState].redirected; }
     get status(): number { return this[responseState].status; }
-    get ok(): boolean { return this[responseState].ok; }
+    get ok(): boolean {
+        const { status } = this[responseState];
+        return status >= 200 && status < 300;
+    }
     get statusText(): string { return this[responseState].statusText; }
     get headers(): Headers { return this[responseState].headers; }
     get body(): ReadableStream<Uint8Array> | null { return this[responseState].body; }
@@ -92,12 +93,10 @@ export class Response implements globalThis.Response {
             url: '',
             redirected: false,
             status,
-            ok: status >= 200 && status < 300,
             statusText: init?.statusText === undefined ? '' : normalizeStatusText(init.statusText),
             headers: new Headers(init?.headers),
             body: null,
             bodyUsed: false,
-            bodyBuffer: null,
         };
         // Fetch wrappers commonly proxy responses. A non-enumerable data slot is
         // forwarded by Proxy while native #private fields reject the proxy receiver.
@@ -155,8 +154,8 @@ export class Response implements globalThis.Response {
     clone(): Response {
         const state = this[responseState];
         if (state.bodyUsed) throw new TypeError('Already read');
-        let clonedBody: ResponseBodySource = state.bodyBuffer;
-        if (clonedBody === null && state.body) {
+        let clonedBody: ResponseBodySource = null;
+        if (state.body) {
             // Clone pulls must only mark their own branch as used.
             const [s1, s2] = teeUntracked(state.body);
             state.body = this.trackBodyStream(s1);
@@ -166,10 +165,11 @@ export class Response implements globalThis.Response {
             status: state.status === 0 ? 200 : state.status,
             statusText: state.statusText,
             headers: state.headers,
-        });
+            [allowSwitchingProtocols]: state.status === 101,
+        } as InternalResponseInit);
+        Headers.copyGuard(state.headers, r.headers);
         const clonedState = r[responseState];
         clonedState.status = state.status;
-        clonedState.ok = state.ok;
         clonedState.type = state.type;
         clonedState.url = state.url;
         clonedState.redirected = state.redirected;
@@ -181,11 +181,9 @@ export class Response implements globalThis.Response {
         const state = this[responseState];
         if (state.bodyUsed) throw new TypeError('Already read');
         state.bodyUsed = true;
-        if (state.bodyBuffer) return state.bodyBuffer;
         if (!state.body) return new Uint8Array(0);
 
-        state.bodyBuffer = await readStreamBody(state.body, { bodyKind: 'Response' });
-        return state.bodyBuffer;
+        return readStreamBody(state.body, { bodyKind: 'Response' });
     }
     arrayBuffer(): Promise<ArrayBuffer> { return this.bytes().then(bytesToArrayBuffer); }
     async blob(): Promise<Blob> { return new Blob([await this.arrayBuffer()], { type: this.headers.get('content-type') || '' }); }
@@ -203,7 +201,6 @@ export class Response implements globalThis.Response {
         const r = new Response(null);
         const state = r[responseState];
         state.status = 0;
-        state.ok = false;
         state.type = 'error';
         Headers.setGuard(r.headers, 'immutable');
         return r;
