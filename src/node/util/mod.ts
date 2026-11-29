@@ -4,6 +4,7 @@ import { parseNodeEnv } from '../_internal/dotenv';
 import { inspect, formatNumberNoColor, formatBigIntNoColor, hasBuiltInToString } from './inspect';
 import type { InspectOptions } from './inspect';
 import { errnoDescription, isErrorValue, systemErrorMap, systemErrorName } from '../../utils/errno';
+import { sanitizeSurrogates } from '../../utils/bytes';
 
 /**
  * Node.js util module
@@ -337,27 +338,7 @@ export function debuglog(section: string, callback?: (fn: (...args: unknown[]) =
 export const debug = debuglog;
 
 export function toUSVString(value: unknown): string {
-    const input = String(value);
-    let out = '';
-    for (let i = 0; i < input.length; i++) {
-        const code = input.charCodeAt(i);
-        if (code >= 0xD800 && code <= 0xDBFF) {
-            const next = input.charCodeAt(i + 1);
-            if (next >= 0xDC00 && next <= 0xDFFF) {
-                out += input[i] + input[i + 1];
-                i++;
-            } else {
-                out += '\uFFFD';
-            }
-            continue;
-        }
-        if (code >= 0xDC00 && code <= 0xDFFF) {
-            out += '\uFFFD';
-            continue;
-        }
-        out += input[i];
-    }
-    return out;
+    return sanitizeSurrogates(String(value));
 }
 
 export function isDeepStrictEqual(a: unknown, b: unknown): boolean {
