@@ -433,6 +433,7 @@ function parseRoutePattern(key: string): { segments: PatternSegment[]; wildcard:
     const parts = key.split('/');
     const segments: PatternSegment[] = [];
     let wildcard = false;
+    let staticCount = 0;
     const names = new Set<string>();
     for (let index = 1; index < parts.length; index++) {
         const part = parts[index]!;
@@ -465,10 +466,7 @@ function parseRoutePattern(key: string): { segments: PatternSegment[]; wildcard:
             throw new TypeError(`Bun.serve: route "${key}" supports ":" parameters and "*" wildcards only as whole segments.`);
         }
         segments.push({ kind: 'static', value: part });
-    }
-    let staticCount = 0;
-    for (const segment of segments) {
-        if (segment.kind === 'static') staticCount++;
+        staticCount++;
     }
     return { segments, wildcard, staticCount };
 }

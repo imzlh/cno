@@ -143,6 +143,14 @@ function unsupportedOption(name: string): TypeError {
     return new TypeError(`Bun.serve: unsupported option "${name}". ${detail}`);
 }
 
+function validateSupportedOptions(options: Record<PropertyKey, unknown>): void {
+    for (const key of Reflect.ownKeys(options)) {
+        if (typeof key !== 'string' || !SUPPORTED_OPTIONS.has(key)) {
+            throw unsupportedOption(String(key));
+        }
+    }
+}
+
 function parsePort(value: unknown): number {
     if (value === undefined) return DEFAULT_PORT;
 
@@ -167,11 +175,7 @@ function parseOptions(value: unknown): ParsedOptions {
     }
 
     const options = value as Record<PropertyKey, unknown>;
-    for (const key of Reflect.ownKeys(options)) {
-        if (typeof key !== 'string' || !SUPPORTED_OPTIONS.has(key)) {
-            throw unsupportedOption(String(key));
-        }
-    }
+    validateSupportedOptions(options);
 
     const fetch = options.fetch;
     const routes = options.routes;
@@ -229,11 +233,7 @@ function parseReloadOptions(value: unknown, stopped: boolean): ParsedReloadOptio
     }
 
     const options = value as Record<PropertyKey, unknown>;
-    for (const key of Reflect.ownKeys(options)) {
-        if (typeof key !== 'string' || !SUPPORTED_OPTIONS.has(key)) {
-            throw unsupportedOption(String(key));
-        }
-    }
+    validateSupportedOptions(options);
 
     const fetch = options.fetch;
     if (fetch != null && typeof fetch !== 'function') {
