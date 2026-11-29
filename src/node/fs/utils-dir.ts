@@ -227,6 +227,62 @@ function directoryIterator(dir: Pick<Directory, 'read' | 'close'>): AsyncIterabl
     } as AsyncIterableIterator<Dirent>;
 }
 
+function createAsyncDirectory(
+    pathStr: string,
+    next: (closed: boolean) => Promise<Dirent | null>,
+    closeHandle: () => Promise<void>,
+): Directory {
+    let closed = false;
+    let closePromise: Promise<void> | null = null;
+
+    function read(): Promise<Dirent | null>;
+    function read(callback: (err: NodeJS.ErrnoException | null, dirent: Dirent | null) => void): void;
+    function read(callback?: (err: NodeJS.ErrnoException | null, dirent: Dirent | null) => void): Promise<Dirent | null> | void {
+        if (!callback) return next(closed);
+        next(closed).then(
+            value => callback(null, value),
+            error => callback(errorFromUnknown(error), null),
+        );
+    }
+    function closeHandleOnce(): Promise<void> {
+        if (closed) return Promise.reject(dirClosedError());
+        closed = true;
+        closePromise = closeHandle();
+        return closePromise;
+    }
+    function close(): Promise<void>;
+    function close(callback: (err: NodeJS.ErrnoException | null) => void): void;
+    function close(callback?: (err: NodeJS.ErrnoException | null) => void): Promise<void> | void {
+        if (!callback) return closeHandleOnce();
+        closeHandleOnce().then(
+            () => callback(null),
+            error => callback(errorFromUnknown(error)),
+        );
+    }
+
+    const dir: Directory = {
+        path: pathStr,
+        read,
+        readSync(): Dirent | null {
+            throw new Error('readSync is not supported in async opendir');
+        },
+        close,
+        closeSync(): void {
+            throw new Error('closeSync is not supported in async opendir');
+        },
+        [Symbol.asyncDispose](): Promise<void> {
+            return closePromise ?? closeHandleOnce();
+        },
+        [Symbol.dispose](): void {
+            if (!closed) this.closeSync();
+        },
+        [Symbol.asyncIterator](): AsyncIterableIterator<Dirent> {
+            return directoryIterator(dir);
+        },
+    };
+    return dir;
+}
+
 // Flag parsing
 
 /**
@@ -674,11 +730,9 @@ export function createAsyncDir(
     pathStr: string,
     dirHandle: CModuleAsyncFS.DirHandle,
 ): Directory {
-    let closed = false;
-    let closePromise: Promise<void> | null = null;
     let exhausted = false;
 
-    async function readNext(): Promise<Dirent | null> {
+    async function readNext(closed: boolean): Promise<Dirent | null> {
         if (closed) throw dirClosedError();
         // Sticky: a second post-exhaustion native `next()` yields undefined, not null.
         if (exhausted) return null;
@@ -689,52 +743,7 @@ export function createAsyncDir(
         }
         return toNodeDirentAsync(result.value, pathStr);
     }
-    function read(): Promise<Dirent | null>;
-    function read(callback: (err: NodeJS.ErrnoException | null, dirent: Dirent | null) => void): void;
-    function read(callback?: (err: NodeJS.ErrnoException | null, dirent: Dirent | null) => void): Promise<Dirent | null> | void {
-        if (!callback) return readNext();
-        readNext().then(
-            value => callback(null, value),
-            error => callback(errorFromUnknown(error), null),
-        );
-    }
-    function closeHandle(): Promise<void> {
-        if (closed) return Promise.reject(dirClosedError());
-        closed = true;
-        closePromise = Promise.resolve().then(() => dirHandle.close());
-        return closePromise;
-    }
-    function close(): Promise<void>;
-    function close(callback: (err: NodeJS.ErrnoException | null) => void): void;
-    function close(callback?: (err: NodeJS.ErrnoException | null) => void): Promise<void> | void {
-        if (!callback) return closeHandle();
-        closeHandle().then(
-            () => callback(null),
-            error => callback(errorFromUnknown(error)),
-        );
-    }
-    const dir: Directory = {
-        path: pathStr,
-        read,
-        readSync(): Dirent | null {
-            throw new Error('readSync is not supported in async opendir');
-        },
-        close,
-        closeSync(): void {
-            throw new Error('closeSync is not supported in async opendir');
-        },
-        [Symbol.asyncDispose](): Promise<void> {
-            return closePromise ?? closeHandle();
-        },
-        [Symbol.dispose](): void {
-            if (!closed) this.closeSync();
-        },
-        [Symbol.asyncIterator](): AsyncIterableIterator<Dirent> {
-            return directoryIterator(dir);
-        },
-    };
-
-    return dir;
+    return createAsyncDirectory(pathStr, readNext, () => Promise.resolve().then(() => dirHandle.close()));
 }
 
 /** `dir.path` stays the root while each `Dirent.parentPath` is its real container. */
@@ -742,61 +751,16 @@ export function createEagerAsyncDir(
     pathStr: string,
     entries: DirEntryWithParent[],
 ): Directory {
-    let closed = false;
-    let closePromise: Promise<void> | null = null;
     let index = 0;
 
-    async function readNext(): Promise<Dirent | null> {
+    async function readNext(closed: boolean): Promise<Dirent | null> {
         if (closed) throw dirClosedError();
         if (index >= entries.length) return null;
         const entry = entries[index++];
         return toNodeDirentAsync(entry, entry.parentPath);
     }
-    function read(): Promise<Dirent | null>;
-    function read(callback: (err: NodeJS.ErrnoException | null, dirent: Dirent | null) => void): void;
-    function read(callback?: (err: NodeJS.ErrnoException | null, dirent: Dirent | null) => void): Promise<Dirent | null> | void {
-        if (!callback) return readNext();
-        readNext().then(
-            value => callback(null, value),
-            error => callback(errorFromUnknown(error), null),
-        );
-    }
-    function closeHandle(): Promise<void> {
-        if (closed) return Promise.reject(dirClosedError());
-        closed = true;
+    return createAsyncDirectory(pathStr, readNext, () => {
         entries = [];
-        closePromise = Promise.resolve();
-        return closePromise;
-    }
-    function close(): Promise<void>;
-    function close(callback: (err: NodeJS.ErrnoException | null) => void): void;
-    function close(callback?: (err: NodeJS.ErrnoException | null) => void): Promise<void> | void {
-        if (!callback) return closeHandle();
-        closeHandle().then(
-            () => callback(null),
-            error => callback(errorFromUnknown(error)),
-        );
-    }
-    const dir: Directory = {
-        path: pathStr,
-        read,
-        readSync(): Dirent | null {
-            throw new Error('readSync is not supported in async opendir');
-        },
-        close,
-        closeSync(): void {
-            throw new Error('closeSync is not supported in async opendir');
-        },
-        [Symbol.asyncDispose](): Promise<void> {
-            return closePromise ?? closeHandle();
-        },
-        [Symbol.dispose](): void {
-            if (!closed) this.closeSync();
-        },
-        [Symbol.asyncIterator](): AsyncIterableIterator<Dirent> {
-            return directoryIterator(dir);
-        },
-    };
-
-    return dir;
+        return Promise.resolve();
+    });
 }
