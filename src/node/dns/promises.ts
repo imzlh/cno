@@ -2,11 +2,7 @@
  * Node.js dns/promises API
  */
 
-const dns = import.meta.use('dns');
-const os = import.meta.use('os');
-
 import {
-    type DefaultResultOrder,
     type NodeAnyRecord,
     type NodeCaaRecord,
     type NodeMxRecord,
@@ -14,56 +10,42 @@ import {
     type NodeSoaRecord,
     type NodeSrvRecord,
     type DnsResultMap,
+    type QuerySource,
     type ResolverOptions,
     type Rrtype,
     ResolverQuery,
     createDnsError,
     getAddressFamily,
-    getDefaultLookupOrder,
+    getDefaultResultOrder,
     getDefaultServers,
-    getDefaultServersForQuery,
     snapshotDefaultServers,
-    isAddressAnswer,
     normalizeLookupError,
     normalizeLookupOptions,
     normalizeLookupServiceError,
     normalizeLookupServicePort,
     orderLookupAddresses,
-    queryDns,
+    queryDefaultDns,
     reverseName,
-    shapeAnswers,
-    setDefaultLookupOrder,
     setDefaultServers,
+    shapeAddressAnswers,
+    shapeAnswers,
     validateHostname,
     validateLookupServiceAddress,
     validateRrtype,
 } from './_internal';
 import type { LookupOptions } from './mod';
 
-export const NODATA = 'ENODATA';
-export const FORMERR = 'EFORMERR';
-export const SERVFAIL = 'ESERVFAIL';
-export const NOTFOUND = 'ENOTFOUND';
-export const NOTIMP = 'ENOTIMP';
-export const REFUSED = 'EREFUSED';
-export const BADQUERY = 'EBADQUERY';
-export const BADNAME = 'EBADNAME';
-export const BADFAMILY = 'EBADFAMILY';
-export const BADRESP = 'EBADRESP';
-export const CONNREFUSED = 'ECONNREFUSED';
-export const TIMEOUT = 'ETIMEOUT';
-export const EOF = 'EOF';
-export const FILE = 'EFILE';
-export const NOMEM = 'ENOMEM';
-export const DESTRUCTION = 'EDESTRUCTION';
-export const BADSTR = 'EBADSTR';
-export const BADFLAGS = 'EBADFLAGS';
-export const NONAME = 'ENONAME';
-export const BADHINTS = 'EBADHINTS';
-export const NOTINITIALIZED = 'ENOTINITIALIZED';
-export const LOADIPHLPAPI = 'ELOADIPHLPAPI';
-export const ADDRGETNETWORKPARAMS = 'EADDRGETNETWORKPARAMS';
-export const CANCELLED = 'ECANCELLED';
+const dns = import.meta.use('dns');
+const os = import.meta.use('os');
+
+export { getDefaultResultOrder, setDefaultResultOrder } from './_internal';
+
+export {
+    NODATA, FORMERR, SERVFAIL, NOTFOUND, NOTIMP, REFUSED, BADQUERY, BADNAME,
+    BADFAMILY, BADRESP, CONNREFUSED, TIMEOUT, EOF, FILE, NOMEM, DESTRUCTION,
+    BADSTR, BADFLAGS, NONAME, BADHINTS, NOTINITIALIZED, LOADIPHLPAPI,
+    ADDRGETNETWORKPARAMS, CANCELLED,
+} from './_internal';
 
 export type LookupAddress = { address: string | null; family: number };
 export type AnyRecord = NodeAnyRecord;
@@ -73,23 +55,9 @@ export type NaptrRecord = NodeNaptrRecord;
 export type SoaRecord = NodeSoaRecord;
 export type SrvRecord = NodeSrvRecord;
 
-type QuerySource = (hostname: string, rrtype: Rrtype) => Promise<CModuleDNS.DNSAnswer[]>;
-
-function wantsTtl(options: unknown): boolean {
-    return typeof options === 'object' && options !== null && Boolean(Reflect.get(options, 'ttl'));
-}
-
-function globalQuery(hostname: string, rrtype: Rrtype): Promise<CModuleDNS.DNSAnswer[]> {
-    return queryDns(hostname, rrtype, getDefaultServersForQuery());
-}
-
-function shaped<T extends Rrtype>(hostname: string, rrtype: T, query: QuerySource): Promise<DnsResultMap[T]> {
-    return query(hostname, rrtype).then(answers => shapeAnswers(rrtype, answers));
-}
-
 function typed<T extends Rrtype>(hostname: unknown, rrtype: T, source: QuerySource): Promise<DnsResultMap[T]> {
     validateHostname(hostname);
-    return shaped(hostname, rrtype, source);
+    return source(hostname, rrtype).then(answers => shapeAnswers(rrtype, answers));
 }
 
 export function lookup(hostname: string, options?: LookupOptions | number): Promise<LookupAddress | LookupAddress[]> {
@@ -105,7 +73,7 @@ export function lookup(hostname: string, options?: LookupOptions | number): Prom
             { code: 'ERR_INVALID_ARG_VALUE' },
         );
     }
-    const normalized = normalizeLookupOptions(options, getDefaultLookupOrder());
+    const normalized = normalizeLookupOptions(options, getDefaultResultOrder());
     if (!hostname) {
         return Promise.resolve(normalized.all ? [] : { address: null, family: normalized.family === 6 ? 6 : 4 });
     }
@@ -141,68 +109,66 @@ export function resolve(hostname: string, rrtype: 'TXT'): Promise<string[][]>;
 export function resolve(hostname: string, rrtype: string): Promise<unknown>;
 export async function resolve(hostname: string, rrtype = 'A'): Promise<unknown> {
     const normalized = validateRrtype(rrtype);
-    return typed(hostname, normalized, globalQuery);
+    return typed(hostname, normalized, queryDefaultDns);
 }
 
 export async function resolve4(hostname: string, options?: { ttl?: boolean }): Promise<string[] | Array<{ address: string; ttl: number }>> {
     validateHostname(hostname);
-    const answers = await globalQuery(hostname, 'A');
-    const addresses = answers.filter(isAddressAnswer).filter(answer => answer.type === dns.A);
-    return wantsTtl(options) ? addresses.map(answer => ({ address: answer.address, ttl: answer.ttl })) : addresses.map(answer => answer.address);
+    const answers = await queryDefaultDns(hostname, 'A');
+    return shapeAddressAnswers('A', answers, options);
 }
 
 export async function resolve6(hostname: string, options?: { ttl?: boolean }): Promise<string[] | Array<{ address: string; ttl: number }>> {
     validateHostname(hostname);
-    const answers = await globalQuery(hostname, 'AAAA');
-    const addresses = answers.filter(isAddressAnswer).filter(answer => answer.type === dns.AAAA);
-    return wantsTtl(options) ? addresses.map(answer => ({ address: answer.address, ttl: answer.ttl })) : addresses.map(answer => answer.address);
+    const answers = await queryDefaultDns(hostname, 'AAAA');
+    return shapeAddressAnswers('AAAA', answers, options);
 }
 
 export async function resolveAny(hostname: string): Promise<AnyRecord[]> {
-    return typed(hostname, 'ANY', globalQuery);
+    return typed(hostname, 'ANY', queryDefaultDns);
 }
 
 export async function resolveCaa(hostname: string): Promise<CaaRecord[]> {
-    return typed(hostname, 'CAA', globalQuery);
+    return typed(hostname, 'CAA', queryDefaultDns);
 }
 
 export async function resolveCname(hostname: string): Promise<string[]> {
-    return typed(hostname, 'CNAME', globalQuery);
+    return typed(hostname, 'CNAME', queryDefaultDns);
 }
 
 export async function resolveMx(hostname: string): Promise<MxRecord[]> {
-    return typed(hostname, 'MX', globalQuery);
+    return typed(hostname, 'MX', queryDefaultDns);
 }
 
 export async function resolveNaptr(hostname: string): Promise<NaptrRecord[]> {
-    return typed(hostname, 'NAPTR', globalQuery);
+    return typed(hostname, 'NAPTR', queryDefaultDns);
 }
 
 export async function resolveNs(hostname: string): Promise<string[]> {
-    return typed(hostname, 'NS', globalQuery);
+    return typed(hostname, 'NS', queryDefaultDns);
 }
 
 export async function resolvePtr(hostname: string): Promise<string[]> {
-    return typed(hostname, 'PTR', globalQuery);
+    return typed(hostname, 'PTR', queryDefaultDns);
 }
 
 export async function resolveSoa(hostname: string): Promise<SoaRecord> {
-    const result = await typed(hostname, 'SOA', globalQuery);
+    const result = await typed(hostname, 'SOA', queryDefaultDns);
     if (result === null) throw createDnsError('ENODATA', 'querySoa', hostname);
     return result;
 }
 
 export async function resolveSrv(hostname: string): Promise<SrvRecord[]> {
-    return typed(hostname, 'SRV', globalQuery);
+    return typed(hostname, 'SRV', queryDefaultDns);
 }
 
 export async function resolveTxt(hostname: string): Promise<string[][]> {
-    return typed(hostname, 'TXT', globalQuery);
+    return typed(hostname, 'TXT', queryDefaultDns);
 }
 
 export async function reverse(ip: string): Promise<string[]> {
     if (ip === '127.0.0.1' || ip === '::1') return ['localhost'];
-    return typed(reverseName(ip), 'PTR', globalQuery);
+    return typed(reverseName(ip), 'PTR', queryDefaultDns);
 }
 
 export function lookupService(address: string, port: number): Promise<{ hostname: string; service: string }> {
@@ -256,18 +222,12 @@ export class Resolver {
 
     resolve4(hostname: string, options?: { ttl?: boolean }): Promise<string[] | Array<{ address: string; ttl: number }>> {
         validateHostname(hostname);
-        return this.query(hostname, 'A').then(answers => {
-            const addresses = answers.filter(isAddressAnswer).filter(answer => answer.type === dns.A);
-            return wantsTtl(options) ? addresses.map(answer => ({ address: answer.address, ttl: answer.ttl })) : addresses.map(answer => answer.address);
-        });
+        return this.query(hostname, 'A').then(answers => shapeAddressAnswers('A', answers, options));
     }
 
     resolve6(hostname: string, options?: { ttl?: boolean }): Promise<string[] | Array<{ address: string; ttl: number }>> {
         validateHostname(hostname);
-        return this.query(hostname, 'AAAA').then(answers => {
-            const addresses = answers.filter(isAddressAnswer).filter(answer => answer.type === dns.AAAA);
-            return wantsTtl(options) ? addresses.map(answer => ({ address: answer.address, ttl: answer.ttl })) : addresses.map(answer => answer.address);
-        });
+        return this.query(hostname, 'AAAA').then(answers => shapeAddressAnswers('AAAA', answers, options));
     }
 
     resolveAny(hostname: string): Promise<AnyRecord[]> { return typed(hostname, 'ANY', this.query); }
@@ -296,14 +256,6 @@ export function getServers(): string[] {
 
 export function setServers(servers: string[]): void {
     setDefaultServers(servers);
-}
-
-export function getDefaultResultOrder(): DefaultResultOrder {
-    return getDefaultLookupOrder();
-}
-
-export function setDefaultResultOrder(order: DefaultResultOrder): void {
-    setDefaultLookupOrder(order);
 }
 
 export * as default from './promises';

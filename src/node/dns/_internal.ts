@@ -8,6 +8,31 @@ import { errnoCode, errnoName, errorCode } from '../../utils/errno';
 const dns = import.meta.use('dns');
 const timers = import.meta.use('timers');
 
+export const NODATA = 'ENODATA';
+export const FORMERR = 'EFORMERR';
+export const SERVFAIL = 'ESERVFAIL';
+export const NOTFOUND = 'ENOTFOUND';
+export const NOTIMP = 'ENOTIMP';
+export const REFUSED = 'EREFUSED';
+export const BADQUERY = 'EBADQUERY';
+export const BADNAME = 'EBADNAME';
+export const BADFAMILY = 'EBADFAMILY';
+export const BADRESP = 'EBADRESP';
+export const CONNREFUSED = 'ECONNREFUSED';
+export const TIMEOUT = 'ETIMEOUT';
+export const EOF = 'EOF';
+export const FILE = 'EFILE';
+export const NOMEM = 'ENOMEM';
+export const DESTRUCTION = 'EDESTRUCTION';
+export const BADSTR = 'EBADSTR';
+export const BADFLAGS = 'EBADFLAGS';
+export const NONAME = 'ENONAME';
+export const BADHINTS = 'EBADHINTS';
+export const NOTINITIALIZED = 'ENOTINITIALIZED';
+export const LOADIPHLPAPI = 'ELOADIPHLPAPI';
+export const ADDRGETNETWORKPARAMS = 'EADDRGETNETWORKPARAMS';
+export const CANCELLED = 'ECANCELLED';
+
 export type DefaultResultOrder = 'ipv4first' | 'ipv6first' | 'verbatim';
 
 export const typeMap = {
@@ -26,6 +51,7 @@ export const typeMap = {
 } as const;
 
 export type Rrtype = keyof typeof typeMap;
+export type QuerySource = (hostname: string, rrtype: Rrtype) => Promise<CModuleDNS.DNSAnswer[]>;
 
 export type AbortableDnsQuery = Promise<CModuleDNS.DNSAnswer[]> & {
     abort: () => void;
@@ -409,9 +435,9 @@ export function getDefaultServers(): string[] {
 }
 
 /** Global dns.setServers([]) restores the platform resolver configuration. */
-export function getDefaultServersForQuery(): string[] {
+export function queryDefaultDns(hostname: string, rrtype: Rrtype): Promise<CModuleDNS.DNSAnswer[]> {
     const servers = getDefaultServers();
-    return servers.length > 0 ? servers : readSystemServers();
+    return queryDns(hostname, rrtype, servers.length > 0 ? servers : readSystemServers());
 }
 
 // Capture explicit defaults now; defer system discovery until the resolver is used.
@@ -419,15 +445,15 @@ export function snapshotDefaultServers(): string[] | undefined {
     return defaultServers && [...defaultServers];
 }
 
-export function setDefaultServers(servers: unknown): void {
+export function setDefaultServers(servers: string[]): void {
     defaultServers = normalizeServers(servers);
 }
 
-export function getDefaultLookupOrder(): DefaultResultOrder {
+export function getDefaultResultOrder(): DefaultResultOrder {
     return defaultResultOrder;
 }
 
-export function setDefaultLookupOrder(order: unknown): void {
+export function setDefaultResultOrder(order: DefaultResultOrder): void {
     validateDefaultResultOrder(order);
     defaultResultOrder = order;
 }
@@ -693,6 +719,18 @@ function shapeAnyAnswers(answers: readonly CModuleDNS.DNSAnswer[]): NodeAnyRecor
         else if (isTxtAnswer(answer)) records.push({ type: 'TXT', entries: txtEntries(answer) });
     }
     return records;
+}
+
+export function shapeAddressAnswers(
+    rrtype: 'A' | 'AAAA',
+    answers: readonly CModuleDNS.DNSAnswer[],
+    options: unknown,
+): string[] | Array<{ address: string; ttl: number }> {
+    const addressType = rrtype === 'A' ? dns.A : dns.AAAA;
+    const addresses = answers.filter(isAddressAnswer).filter(answer => answer.type === addressType);
+    return typeof options === 'object' && options !== null && Boolean(Reflect.get(options, 'ttl'))
+        ? addresses.map(answer => ({ address: answer.address, ttl: answer.ttl }))
+        : addresses.map(answer => answer.address);
 }
 
 export function shapeAnswers<T extends Rrtype>(rrtype: T, answers: readonly CModuleDNS.DNSAnswer[]): DnsResultMap[T];

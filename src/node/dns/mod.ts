@@ -2,10 +2,6 @@
  * Node.js dns module
  */
 
-const dns = import.meta.use('dns');
-const os = import.meta.use('os');
-const timers = import.meta.use('timers');
-
 import {
     type DefaultResultOrder,
     type NodeAnyRecord,
@@ -14,56 +10,45 @@ import {
     type NodeNaptrRecord,
     type NodeSoaRecord,
     type NodeSrvRecord,
+    type QuerySource,
     type ResolverOptions,
     type Rrtype,
+    NODATA,
+    NOTFOUND,
     ResolverQuery,
     createDnsError,
     getAddressFamily,
-    getDefaultLookupOrder,
+    getDefaultResultOrder,
     getDefaultServers,
-    getDefaultServersForQuery,
     snapshotDefaultServers,
-    isAddressAnswer,
     normalizeLookupError,
     normalizeLookupOptions,
     normalizeLookupServiceError,
     normalizeLookupServicePort,
     orderLookupAddresses,
-    queryDns,
+    queryDefaultDns,
     reverseName,
-    shapeAnswers,
-    setDefaultLookupOrder,
     setDefaultServers,
+    shapeAddressAnswers,
+    shapeAnswers,
     validateHostname,
     validateLookupServiceAddress,
     validateRrtype,
 } from './_internal';
 import * as promises from './promises';
 
-export const NODATA = 'ENODATA';
-export const FORMERR = 'EFORMERR';
-export const SERVFAIL = 'ESERVFAIL';
-export const NOTFOUND = 'ENOTFOUND';
-export const NOTIMP = 'ENOTIMP';
-export const REFUSED = 'EREFUSED';
-export const BADQUERY = 'EBADQUERY';
-export const BADNAME = 'EBADNAME';
-export const BADFAMILY = 'EBADFAMILY';
-export const BADRESP = 'EBADRESP';
-export const CONNREFUSED = 'ECONNREFUSED';
-export const TIMEOUT = 'ETIMEOUT';
-export const EOF = 'EOF';
-export const FILE = 'EFILE';
-export const NOMEM = 'ENOMEM';
-export const DESTRUCTION = 'EDESTRUCTION';
-export const BADSTR = 'EBADSTR';
-export const BADFLAGS = 'EBADFLAGS';
-export const NONAME = 'ENONAME';
-export const BADHINTS = 'EBADHINTS';
-export const NOTINITIALIZED = 'ENOTINITIALIZED';
-export const LOADIPHLPAPI = 'ELOADIPHLPAPI';
-export const ADDRGETNETWORKPARAMS = 'EADDRGETNETWORKPARAMS';
-export const CANCELLED = 'ECANCELLED';
+const dns = import.meta.use('dns');
+const os = import.meta.use('os');
+const timers = import.meta.use('timers');
+
+export { getDefaultResultOrder, setDefaultResultOrder } from './_internal';
+
+export {
+    NODATA, FORMERR, SERVFAIL, NOTFOUND, NOTIMP, REFUSED, BADQUERY, BADNAME,
+    BADFAMILY, BADRESP, CONNREFUSED, TIMEOUT, EOF, FILE, NOMEM, DESTRUCTION,
+    BADSTR, BADFLAGS, NONAME, BADHINTS, NOTINITIALIZED, LOADIPHLPAPI,
+    ADDRGETNETWORKPARAMS, CANCELLED,
+} from './_internal';
 export const V4MAPPED = dns.V4MAPPED;
 export const ALL = dns.ALL;
 export const ADDRCONFIG = dns.ADDRCONFIG;
@@ -101,7 +86,6 @@ export interface TxtRecord {
 
 type ResolveResult = ReturnType<typeof shapeAnswers>;
 type DnsCallback = (error: NodeJS.ErrnoException | null, result?: ResolveResult) => void;
-type QuerySource = (hostname: string, rrtype: Rrtype) => Promise<CModuleDNS.DNSAnswer[]>;
 
 function assertCallback(callback: unknown): asserts callback is (...args: unknown[]) => void {
     if (typeof callback !== 'function') {
@@ -110,14 +94,6 @@ function assertCallback(callback: unknown): asserts callback is (...args: unknow
             { code: 'ERR_INVALID_ARG_TYPE' },
         );
     }
-}
-
-function wantsTtl(options: unknown): boolean {
-    return typeof options === 'object' && options !== null && Boolean(Reflect.get(options, 'ttl'));
-}
-
-function globalQuery(hostname: string, rrtype: Rrtype): Promise<CModuleDNS.DNSAnswer[]> {
-    return queryDns(hostname, rrtype, getDefaultServersForQuery());
 }
 
 function completeResolve(
@@ -163,13 +139,7 @@ function resolveAddress(
     validateHostname(hostname);
     assertCallback(callback);
     query(hostname, rrtype).then(
-        answers => {
-            const addressType = rrtype === 'A' ? dns.A : dns.AAAA;
-            const addresses = answers.filter(isAddressAnswer).filter(answer => answer.type === addressType);
-            callback(null, wantsTtl(options)
-                ? addresses.map(answer => ({ address: answer.address, ttl: answer.ttl }))
-                : addresses.map(answer => answer.address));
-        },
+        answers => callback(null, shapeAddressAnswers(rrtype, answers, options)),
         error => callback(error),
     );
 }
@@ -197,7 +167,7 @@ export function lookup(hostname: unknown, options?: unknown, callback?: unknown)
         );
     }
     assertCallback(callback);
-    const normalized = normalizeLookupOptions(options, getDefaultLookupOrder(), true);
+    const normalized = normalizeLookupOptions(options, getDefaultResultOrder(), true);
 
     if (!hostname) {
         if (normalized.all) deferCallback(callback, null, []);
@@ -244,7 +214,7 @@ export function lookupSync(hostname: string, options?: LookupOptions | number): 
     if (typeof hostname !== 'string') {
         throw new TypeError(`The "hostname" argument must be of type string. Received ${String(hostname)}`);
     }
-    const normalized = normalizeLookupOptions(options, getDefaultLookupOrder(), true);
+    const normalized = normalizeLookupOptions(options, getDefaultResultOrder(), true);
     const matchedFamily = getAddressFamily(hostname);
     if (matchedFamily !== 0) {
         if (normalized.all) return [{ address: hostname, family: matchedFamily }];
@@ -282,7 +252,7 @@ export function resolve(hostname: string, rrtype?: unknown, callback?: unknown):
     }
     if (rrtype === undefined) rrtype = 'A';
     const normalizedRrtype = validateRrtype(rrtype);
-    resolveTyped(hostname, normalizedRrtype, callback, globalQuery);
+    resolveTyped(hostname, normalizedRrtype, callback, queryDefaultDns);
 }
 
 export function resolve4(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
@@ -292,7 +262,7 @@ export function resolve4(hostname: string, options?: unknown, callback?: unknown
         callback = options;
         options = undefined;
     }
-    resolveAddress(hostname, 'A', options, callback, globalQuery);
+    resolveAddress(hostname, 'A', options, callback, queryDefaultDns);
 }
 
 export function resolve6(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
@@ -302,47 +272,47 @@ export function resolve6(hostname: string, options?: unknown, callback?: unknown
         callback = options;
         options = undefined;
     }
-    resolveAddress(hostname, 'AAAA', options, callback, globalQuery);
+    resolveAddress(hostname, 'AAAA', options, callback, queryDefaultDns);
 }
 
 export function resolveAny(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: AnyRecord[]) => void): void {
-    resolveTyped(hostname, 'ANY', callback, globalQuery);
+    resolveTyped(hostname, 'ANY', callback, queryDefaultDns);
 }
 
 export function resolveCaa(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: CaaRecord[]) => void): void {
-    resolveTyped(hostname, 'CAA', callback, globalQuery);
+    resolveTyped(hostname, 'CAA', callback, queryDefaultDns);
 }
 
 export function resolveCname(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void {
-    resolveTyped(hostname, 'CNAME', callback, globalQuery);
+    resolveTyped(hostname, 'CNAME', callback, queryDefaultDns);
 }
 
 export function resolveMx(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: MxRecord[]) => void): void {
-    resolveTyped(hostname, 'MX', callback, globalQuery);
+    resolveTyped(hostname, 'MX', callback, queryDefaultDns);
 }
 
 export function resolveNaptr(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: NaptrRecord[]) => void): void {
-    resolveTyped(hostname, 'NAPTR', callback, globalQuery);
+    resolveTyped(hostname, 'NAPTR', callback, queryDefaultDns);
 }
 
 export function resolveNs(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void {
-    resolveTyped(hostname, 'NS', callback, globalQuery);
+    resolveTyped(hostname, 'NS', callback, queryDefaultDns);
 }
 
 export function resolvePtr(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void {
-    resolveTyped(hostname, 'PTR', callback, globalQuery);
+    resolveTyped(hostname, 'PTR', callback, queryDefaultDns);
 }
 
 export function resolveSoa(hostname: string, callback: (err: NodeJS.ErrnoException | null, address: SoaRecord) => void): void {
-    resolveTyped(hostname, 'SOA', callback, globalQuery);
+    resolveTyped(hostname, 'SOA', callback, queryDefaultDns);
 }
 
 export function resolveSrv(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: SrvRecord[]) => void): void {
-    resolveTyped(hostname, 'SRV', callback, globalQuery);
+    resolveTyped(hostname, 'SRV', callback, queryDefaultDns);
 }
 
 export function resolveTxt(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[][]) => void): void {
-    resolveTyped(hostname, 'TXT', callback, globalQuery);
+    resolveTyped(hostname, 'TXT', callback, queryDefaultDns);
 }
 
 export function reverse(ip: string, callback: (err: NodeJS.ErrnoException | null, hostnames: string[]) => void): void {
@@ -352,7 +322,7 @@ export function reverse(ip: string, callback: (err: NodeJS.ErrnoException | null
         return;
     }
     const hostname = reverseName(ip);
-    resolveTyped(hostname, 'PTR', callback, globalQuery);
+    resolveTyped(hostname, 'PTR', callback, queryDefaultDns);
 }
 
 export function setServers(servers: string[]): void {
@@ -361,14 +331,6 @@ export function setServers(servers: string[]): void {
 
 export function getServers(): string[] {
     return getDefaultServers();
-}
-
-export function setDefaultResultOrder(order: DefaultResultOrder): void {
-    setDefaultLookupOrder(order);
-}
-
-export function getDefaultResultOrder(): DefaultResultOrder {
-    return getDefaultLookupOrder();
 }
 
 export function lookupService(address: string, port: number, callback: (err: NodeJS.ErrnoException | null, hostname: string, service: string) => void): void;
