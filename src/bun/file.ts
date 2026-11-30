@@ -551,24 +551,19 @@ export class BunFile extends Blob implements BunFileLike {
 
     [bunFileBodyStreamSymbol](): ReadableStream<Uint8Array<ArrayBuffer>> {
         if (this.#backing.kind === 'path') return this.stream();
-        if (this.#hasSlices()) {
-            throw new TypeError(
-                'Reading a sliced Bun.file(fd) as a body is unsupported because this runtime cannot seek a borrowed descriptor',
-            );
-        }
         return borrowedBodyStream(this.#backing.fd);
     }
 
     #readBorrowedSync(fd: number): Uint8Array<ArrayBuffer> {
-        if (this.#hasSlices()) {
-            throw new TypeError(
-                'Reading a sliced Bun.file(fd) as a body is unsupported because this runtime cannot seek a borrowed descriptor',
-            );
+        const range = this.#resolveRange(Infinity);
+        if (range.start > 0) {
+            wrapSyncFs(() => fs.seek(fd, range.start, 0), 'read', `fd:${fd}`);
         }
         const chunks: Uint8Array<ArrayBuffer>[] = [];
         let length = 0;
-        while (true) {
-            const buffer = new Uint8Array(BUN_FILE_CHUNK_SIZE);
+        const limit = range.end - range.start;
+        while (length < limit) {
+            const buffer = new Uint8Array(Math.min(BUN_FILE_CHUNK_SIZE, limit - length));
             const count = wrapSyncFs(
                 () => fs.read(fd, buffer),
                 'read',
@@ -787,11 +782,15 @@ export class BunFile extends Blob implements BunFileLike {
                 if (typeof type === 'string') contentType = type;
             }
         }
-        if (this.#backing.kind === 'fd' && (
-            (begin !== undefined && Number.isFinite(begin) && begin < 0) ||
-            (end !== undefined && Number.isFinite(end) && end < 0)
-        )) {
-            throw new TypeError('Negative slices of Bun.file(fd) are unsupported by this runtime');
+        if (this.#backing.kind === 'fd') {
+            if (
+                (begin !== undefined && Number.isFinite(begin) && begin < 0) ||
+                (end !== undefined && Number.isFinite(end) && end < 0)
+            ) {
+                throw new TypeError('Negative slices of Bun.file(fd) are unsupported by this runtime');
+            }
+            if (begin === -Infinity) begin = 0;
+            if (end === -Infinity) end = 0;
         }
         return new BunFile(
             this.#backing,
