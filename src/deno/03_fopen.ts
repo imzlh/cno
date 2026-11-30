@@ -1,5 +1,5 @@
 import { malloc } from "../utils/malloc";
-import { toDenoStat } from "./02_fs";
+import { toDenoStat, toUnixTime } from "./02_fs";
 import { wrapFSns, wrapFSErr, wrapDenoError } from "../utils/wrap";
 import { errors } from "./01_errors";
 import { isWindows } from "../utils/platform";
@@ -46,14 +46,6 @@ export function optionsToMode(options: Deno.OpenOptions): CModuleFS.OpenFlags {
     if (truncate) flags |= fs.OPEN_TRUNC;
     return flags;
 }
-
-const toEpochMilliseconds = (t: number | bigint | Date) => {
-    if (typeof t === "number" || typeof t === "bigint") {
-        return Number(t) * 1000;
-    } else {
-        return t.getTime();
-    }
-};
 
 const seekPosition = (size: number, current: number, offset: number | bigint, whence: Deno.SeekMode): number => {
     const off = Number(offset);
@@ -389,15 +381,19 @@ export class FsFile implements Deno.FsFile {
     }
 
     @wrapDenoError
-    utime(atime: number | Date, mtime: number | Date): Promise<void> {
+    async utime(atime: number | Date, mtime: number | Date): Promise<void> {
+        const [atimeSeconds, atimeNanoseconds] = toUnixTime(atime);
+        const [mtimeSeconds, mtimeNanoseconds] = toUnixTime(mtime);
         this.assertOpen();
-        return this.$handle.utime(toEpochMilliseconds(atime), toEpochMilliseconds(mtime));
+        await this.$handle.utimeNs(atimeSeconds, atimeNanoseconds, mtimeSeconds, mtimeNanoseconds);
     }
 
     @wrapDenoError
     utimeSync(atime: number | Date, mtime: number | Date): void {
+        const [atimeSeconds, atimeNanoseconds] = toUnixTime(atime);
+        const [mtimeSeconds, mtimeNanoseconds] = toUnixTime(mtime);
         this.assertOpen();
-        fs.futimes(this.$handle.fileno(), toEpochMilliseconds(atime) / 1000, toEpochMilliseconds(mtime) / 1000);
+        fs.futimesNs(this.$handle.fileno(), atimeSeconds, atimeNanoseconds, mtimeSeconds, mtimeNanoseconds);
     }
 
     isTerminal(): boolean {

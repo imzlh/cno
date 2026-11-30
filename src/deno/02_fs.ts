@@ -21,6 +21,7 @@ const os = import.meta.use("os");
 const error = import.meta.use("error");
 const console = import.meta.use('console');
 const crypto = import.meta.use('crypto');
+const dateGetTime = Date.prototype.getTime;
 
 // Keep the local spelling used by this FS facade; path conversion itself is
 // owned by ../utils/path and is shared by the other Deno APIs.
@@ -221,8 +222,18 @@ function chmodTarget(path: string): string {
     }
 }
 
-function toEpochMilliseconds(t: number | Date): number {
-    return typeof t === 'number' ? t * 1000 : t.getTime();
+export function toUnixTime(time: number | Date): [number, number] {
+    let seconds: number;
+    let nanoseconds: number;
+    if (engine.isDate(time)) {
+        const milliseconds = Reflect.apply(dateGetTime, time, []) as number;
+        seconds = Math.floor(milliseconds / 1000);
+        nanoseconds = Math.trunc(milliseconds - seconds * 1000) * 1e6;
+    } else {
+        seconds = Math.floor(time as number);
+        nanoseconds = Math.trunc((time as number) * 1000 - seconds * 1000) * 1e6;
+    }
+    return [Number.isNaN(seconds) ? 0 : seconds, Number.isNaN(nanoseconds) ? 0 : nanoseconds];
 }
 
 function watchToIterator(path: string): AsyncIterableIterator<Deno.FsEvent> & { close(): void } {
@@ -573,12 +584,16 @@ Object.assign(Deno, wrapFSns({
         return fs.chown(toString(path), uid ?? os.userInfo.userId, gid ?? os.userInfo.groupId);
     },
 
-    utime(path, atime, mtime) {
-        return asfs.utime(toString(path), toEpochMilliseconds(atime), toEpochMilliseconds(mtime));
+    async utime(path, atime, mtime) {
+        const [atimeSeconds, atimeNanoseconds] = toUnixTime(atime);
+        const [mtimeSeconds, mtimeNanoseconds] = toUnixTime(mtime);
+        await asfs.utimeNs(toString(path), atimeSeconds, atimeNanoseconds, mtimeSeconds, mtimeNanoseconds);
     },
 
     utimeSync(path, atime, mtime) {
-        return fs.utimes(toString(path), toEpochMilliseconds(atime) / 1000, toEpochMilliseconds(mtime) / 1000);
+        const [atimeSeconds, atimeNanoseconds] = toUnixTime(atime);
+        const [mtimeSeconds, mtimeNanoseconds] = toUnixTime(mtime);
+        fs.utimesNs(toString(path), atimeSeconds, atimeNanoseconds, mtimeSeconds, mtimeNanoseconds);
     },
 
     async stat(path) {
