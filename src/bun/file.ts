@@ -776,17 +776,16 @@ export class BunFile extends Blob implements BunFileLike {
         }
         let begin: number | undefined;
         let end: number | undefined;
-        let contentType: string | undefined = type;
+        let contentType: string | undefined;
         if (typeof beginOrType === 'string') {
             contentType = beginOrType;
         } else {
-            begin = beginOrType;
+            if (typeof beginOrType === 'number') begin = beginOrType;
             if (typeof endOrType === 'string') contentType = endOrType;
-            else end = endOrType;
-        }
-
-        if (contentType !== undefined && typeof contentType !== 'string') {
-            throw new TypeError('Bun.file slice content type must be a string');
+            else {
+                if (typeof endOrType === 'number') end = endOrType;
+                if (typeof type === 'string') contentType = type;
+            }
         }
         if (this.#backing.kind === 'fd' && (
             (begin !== undefined && Number.isFinite(begin) && begin < 0) ||
