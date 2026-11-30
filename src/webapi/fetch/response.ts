@@ -1,7 +1,7 @@
 import { Headers } from "../headers";
 import { type NetworkCallFrame } from "../../utils/network-hooks";
 import { bytesToArrayBuffer } from "../../utils/bytes";
-import { bodyContentType, ensureFormDataContentType, engine, isBodyIterable, isNullBodyStatus, isReadableStreamLike, iterableBodyToStream, parseFormData, readStreamBody, serializeBody, serializeFormData, teeUntracked, trackBodyStream, utf8Decoder } from "./helpers";
+import { assertBodyStreamUsable, bodyContentType, ensureFormDataContentType, engine, isBodyIterable, isBodyStreamDisturbed, isNullBodyStatus, isReadableStreamLike, iterableBodyToStream, parseFormData, readStreamBody, serializeBody, serializeFormData, utf8Decoder } from "./helpers";
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 type ResponseBodySource = BodyInit | ReadableStream<Uint8Array> | Uint8Array | null;
@@ -22,7 +22,6 @@ interface ResponseState {
     statusText: string;
     headers: Headers;
     body: ReadableStream<Uint8Array> | null;
-    bodyUsed: boolean;
 }
 
 const responseState = Symbol('cno.response.state');
@@ -73,7 +72,7 @@ export class Response implements globalThis.Response {
     get statusText(): string { return this[responseState].statusText; }
     get headers(): Headers { return this[responseState].headers; }
     get body(): ReadableStream<Uint8Array> | null { return this[responseState].body; }
-    get bodyUsed(): boolean { return this[responseState].bodyUsed; }
+    get bodyUsed(): boolean { return isBodyStreamDisturbed(this[responseState].body); }
 
     constructor(body?: unknown, init?: ResponseInit) {
         if (init !== undefined && init !== null && typeof init !== 'object') {
@@ -96,7 +95,6 @@ export class Response implements globalThis.Response {
             statusText: init?.statusText === undefined ? '' : normalizeStatusText(init.statusText),
             headers: new Headers(init?.headers),
             body: null,
-            bodyUsed: false,
         };
         // Fetch wrappers commonly proxy responses. A non-enumerable data slot is
         // forwarded by Proxy while native #private fields reject the proxy receiver.
@@ -104,11 +102,14 @@ export class Response implements globalThis.Response {
         const inferredType = bodyContentType(body);
         if (inferredType && !state.headers.has('content-type')) state.headers.set('content-type', inferredType);
         const formDataBoundary = body instanceof FormData ? ensureFormDataContentType(state.headers) : undefined;
-        state.body = (body !== undefined && body !== null) ? this.trackBodyStream(this.createBodyStream(body, formDataBoundary)) : null;
+        state.body = (body !== undefined && body !== null) ? this.createBodyStream(body, formDataBoundary) : null;
     }
 
     private createBodyStream(bodyInit: unknown, formDataBoundary?: string): ReadableStream<Uint8Array> {
-        if (isReadableStreamLike(bodyInit)) return bodyInit;
+        if (isReadableStreamLike(bodyInit)) {
+            assertBodyStreamUsable(bodyInit);
+            return bodyInit;
+        }
         const data = serializeBody(bodyInit);
         if (data !== null) {
             const cap = data;
@@ -147,18 +148,14 @@ export class Response implements globalThis.Response {
         });
     }
 
-    private trackBodyStream(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-        return trackBodyStream(stream, () => { this[responseState].bodyUsed = true; });
-    }
-
     clone(): Response {
         const state = this[responseState];
-        if (state.bodyUsed) throw new TypeError('Already read');
+        assertBodyStreamUsable(state.body);
         let clonedBody: ResponseBodySource = null;
         if (state.body) {
             // Clone pulls must only mark their own branch as used.
-            const [s1, s2] = teeUntracked(state.body);
-            state.body = this.trackBodyStream(s1);
+            const [s1, s2] = state.body.tee();
+            state.body = s1;
             clonedBody = s2;
         }
         const r = new Response(clonedBody, {
@@ -179,8 +176,7 @@ export class Response implements globalThis.Response {
 
     async bytes(): Promise<Uint8Array> {
         const state = this[responseState];
-        if (state.bodyUsed) throw new TypeError('Already read');
-        state.bodyUsed = true;
+        assertBodyStreamUsable(state.body);
         if (!state.body) return new Uint8Array(0);
 
         return readStreamBody(state.body, { bodyKind: 'Response' });

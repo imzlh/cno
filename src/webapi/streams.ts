@@ -52,6 +52,7 @@ function shiftQueued<T>(queue: T[]): T {
 // ReadableStream State Machine
 class ReadableStreamController<R = unknown> implements globalThis.ReadableStreamDefaultController<R> {
     #state: 'readable' | 'closed' | 'errored' = 'readable';
+    #disturbed = false;
     #source: UnderlyingSource<R> | null;
     #sizeAlgorithm: (chunk: R) => number;
     #highWaterMark: number;
@@ -302,7 +303,9 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
     }
 
     async #cancel(reason?: unknown): Promise<void> {
+        this.#disturbed = true;
         if (this.#state === 'closed') return;
+        if (this.#state === 'errored') throw this.#storedError;
 
         this.#state = 'closed';
         this.#queue = [];
@@ -360,13 +363,17 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
 
     // Public API bridge for stream operations
     get _state() { return this.#state; }
+    get _disturbed() { return this.#disturbed; }
     get _storedError() { return this.#storedError; }
     get _backpressured() { return this.#backpressureBuffer.length > 0; }
+
+    _markDisturbed(): void { this.#disturbed = true; }
 
     set _onEnqueueCallback(fn: (() => void) | null) { this.#onEnqueue = fn; }
     set _onDequeueCallback(fn: (() => void) | null) { this.#onDequeue = fn; }
 
     _addPendingRead(resolve: (result: ReadableStreamReadResult<R>) => void, reject: (reason?: unknown) => void) {
+        this.#disturbed = true;
         this.#pendingReads.push({ resolve, reject });
         this.#read();
     }
@@ -516,6 +523,7 @@ export class ReadableStream<R = unknown> implements globalThis.ReadableStream<R>
 
         const reader = this.getReader();
         const writer = dest.getWriter();
+        this.#controller._markDisturbed();
         void reader.closed.catch(() => {});
         void writer.closed.catch(() => {});
         void writer.ready.catch(() => {});

@@ -1,7 +1,7 @@
 import { Headers } from "../headers";
 import { type NetworkCallFrame } from "../../utils/network-hooks";
 import { bytesToArrayBuffer } from "../../utils/bytes";
-import { bodyContentType, ensureFormDataContentType, isBodyIterable, isReadableStreamLike, iterableBodyToStream, markRequestBodyUsed, parseFormData, readStreamBody, serializeBody, serializeFormData, teeUntracked, trackBodyStream, utf8Decoder } from "./helpers";
+import { assertBodyStreamUsable, bodyContentType, ensureFormDataContentType, isBodyIterable, isBodyStreamDisturbed, isReadableStreamLike, iterableBodyToStream, markBodyStreamDisturbed, markRequestBodyUsed, parseFormData, readStreamBody, serializeBody, serializeFormData, utf8Decoder } from "./helpers";
 import { HttpClient } from "./http-client";
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
@@ -81,7 +81,10 @@ export class Request implements globalThis.Request {
     get method(): string { return this[requestState].method; }
     get headers(): Headers { return this[requestState].headers; }
     get body(): ReadableStream<Uint8Array> | null { return this[requestState].body; }
-    get bodyUsed(): boolean { return this[requestState].bodyUsed; }
+    get bodyUsed(): boolean {
+        const state = this[requestState];
+        return state.bodyUsed || isBodyStreamDisturbed(state.body);
+    }
     get cache(): RequestCache { return this[requestState].cache; }
     get credentials(): RequestCredentials { return this[requestState].credentials; }
     get destination(): RequestDestination { return '' as RequestDestination; }
@@ -137,15 +140,15 @@ export class Request implements globalThis.Request {
             // init.headers fully replaces input.headers per spec
             state.headers = headers !== undefined ? new Headers(headers) : new Headers(input.headers);
             if ((init?.body === undefined || init?.body === null) && input.body && !input.bodyUsed) {
+                assertBodyStreamUsable(input.body);
                 const inputState = input[requestState];
                 if (inputState.bodyBuffer !== null) {
                     state.bodyBuffer = inputState.bodyBuffer;
                     state.bodySource = inputState.bodyBuffer;
                 } else {
                     const [original, clone] = input.body.tee();
-                    const trackedOriginal = input.trackBodyStream(original);
-                    inputState.body = trackedOriginal;
-                    inputState.bodySource = trackedOriginal;
+                    inputState.body = original;
+                    inputState.bodySource = original;
                     state.bodySource = clone;
                 }
             } else if ((init?.body === undefined || init?.body === null) && input.bodyUsed) {
@@ -182,14 +185,17 @@ export class Request implements globalThis.Request {
         if (state.bodySource instanceof FormData) {
             state.formDataBoundary = ensureFormDataContentType(state.headers);
         }
-        state.body = state.bodySource !== null ? this.trackBodyStream(this.createBodyStream()) : null;
+        state.body = state.bodySource !== null ? this.createBodyStream() : null;
         if (['GET', 'HEAD'].includes(state.method) && state.body) throw new TypeError(`Request with ${state.method} method cannot have body`);
     }
 
     private createBodyStream(): ReadableStream<Uint8Array> {
         const state = this[requestState];
         const s = state.bodySource;
-        if (isReadableStreamLike(s)) return s;
+        if (isReadableStreamLike(s)) {
+            assertBodyStreamUsable(s);
+            return s;
+        }
         const data = state.bodyBuffer ?? serializeBody(s);
         if (data !== null) {
             const cap = data;
@@ -225,20 +231,16 @@ export class Request implements globalThis.Request {
         });
     }
 
-    private trackBodyStream(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-        return trackBodyStream(stream, () => { this[requestState].bodyUsed = true; });
-    }
-
     clone(): Request {
         const state = this[requestState];
         if (state.bodyUsed) throw new TypeError('Already read');
+        assertBodyStreamUsable(state.body);
         let clonedBody: RequestBodySource = state.bodyBuffer ?? state.bodySource;
         if (state.body && !state.bodyBuffer) {
             // Clone pulls must only mark their own branch as used.
-            const [original, clone] = teeUntracked(state.body);
-            const trackedOriginal = this.trackBodyStream(original);
-            state.body = trackedOriginal;
-            state.bodySource = trackedOriginal;
+            const [original, clone] = state.body.tee();
+            state.body = original;
+            state.bodySource = original;
             clonedBody = clone;
         }
         const cloned = new Request(this.url, {
@@ -275,8 +277,7 @@ export class Request implements globalThis.Request {
 
     async getBodyBuffer(): Promise<Uint8Array | null> {
         const state = this[requestState];
-        if (state.bodyUsed) throw new TypeError('Already read');
-        state.bodyUsed = true;
+        this[markRequestBodyUsed]();
         if (state.bodyBuffer) return state.bodyBuffer;
         if (!state.body) return null;
         state.bodyBuffer = await readStreamBody(state.body, { bodyKind: 'Request' });
@@ -298,8 +299,7 @@ export class Request implements globalThis.Request {
     async formData(): Promise<FormData> {
         const state = this[requestState];
         if (state.bodySource instanceof FormData) {
-            if (state.bodyUsed) throw new TypeError('Already read');
-            state.bodyUsed = true;
+            this[markRequestBodyUsed]();
             return state.bodySource;
         }
         const buf = await this.getBodyBuffer();
@@ -311,7 +311,15 @@ export class Request implements globalThis.Request {
 
     /** Consuming an already-buffered upload still disturbs the Request even
      * though fetch does not need to read its public stream. */
-    [markRequestBodyUsed](): void { this[requestState].bodyUsed = true; }
+    [markRequestBodyUsed](): void {
+        const state = this[requestState];
+        if (state.bodyUsed) throw new TypeError('Already read');
+        assertBodyStreamUsable(state.body);
+        if (state.body) {
+            markBodyStreamDisturbed(state.body);
+            state.bodyUsed = true;
+        }
+    }
 
     get [Symbol.toStringTag](): string { return 'Request'; }
 }

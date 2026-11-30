@@ -1,5 +1,6 @@
 import { Headers } from "../headers";
 import { DOMException } from "../events";
+import type { ReadableStream as InternalReadableStream } from "../streams";
 import { type FetchConnectionInfo } from "../../utils/network-hooks";
 import { getTierLimits } from "../../utils/memory-tier";
 import { arrayBufferBackedBytes, sanitizeSurrogates, toOwnedBytes } from "../../utils/bytes";
@@ -246,59 +247,19 @@ export function isReadableStreamLike(body: unknown): body is ReadableStream<Uint
 }
 
 type BodyStream = ReadableStream<Uint8Array>;
-type RawGetReader = (options?: ReadableStreamGetReaderOptions) => unknown;
 
-const rawBodyGetReaders = new WeakMap<BodyStream, RawGetReader>();
-
-/** Direct reads, cancellation, tee and piping must disturb the owning body. */
-export function trackBodyStream(stream: BodyStream, markUsed: () => void): BodyStream {
-    const getReader = stream.getReader.bind(stream);
-    // A stream can back multiple bodies; clone() needs the first, untracked reader.
-    if (!rawBodyGetReaders.has(stream)) rawBodyGetReaders.set(stream, getReader);
-    stream.getReader = ((options?: ReadableStreamGetReaderOptions) => {
-        const reader = getReader(options) as ReadableStreamDefaultReader<Uint8Array>;
-        const read = reader.read.bind(reader);
-        const cancel = reader.cancel.bind(reader);
-        reader.read = () => {
-            markUsed();
-            return read();
-        };
-        reader.cancel = (reason?: unknown) => {
-            markUsed();
-            return cancel(reason);
-        };
-        return reader;
-    }) as typeof stream.getReader;
-    const cancel = stream.cancel.bind(stream);
-    stream.cancel = (reason?: unknown) => {
-        markUsed();
-        return cancel(reason);
-    };
-    return stream;
+export function isBodyStreamDisturbed(stream: BodyStream | null): boolean {
+    return !!(stream as InternalReadableStream<Uint8Array> | null)?._controller?._disturbed;
 }
 
-/**
- * tee() goes through the public getReader, so clone() bypasses tracking and
- * tracks each branch. Restore the descriptor even when tee() throws.
- */
-export function teeUntracked(stream: BodyStream): [BodyStream, BodyStream] {
-    const raw = rawBodyGetReaders.get(stream);
-    // Never tracked (only possible for a body that never went through
-    // trackBodyStream): plain tee is already correct.
-    if (raw === undefined) return stream.tee();
-    const saved = Object.getOwnPropertyDescriptor(stream, 'getReader');
-    try {
-        Object.defineProperty(stream, 'getReader', {
-            value: raw,
-            writable: true,
-            enumerable: saved ? saved.enumerable : false,
-            configurable: true,
-        });
-        return stream.tee();
-    } finally {
-        if (saved) Object.defineProperty(stream, 'getReader', saved);
-        else Reflect.deleteProperty(stream, 'getReader');
+export function assertBodyStreamUsable(stream: BodyStream | null): void {
+    if (stream && (stream.locked || isBodyStreamDisturbed(stream))) {
+        throw new TypeError('Body stream is locked or has already been read');
     }
+}
+
+export function markBodyStreamDisturbed(stream: BodyStream): void {
+    (stream as InternalReadableStream<Uint8Array>)._controller?._markDisturbed();
 }
 
 function bytesWithArrayBuffer(body: globalThis.Uint8Array<ArrayBufferLike>): Uint8Array {

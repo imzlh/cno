@@ -17,7 +17,10 @@ export function isDisturbed(stream: unknown): boolean {
     if (isReadableLike(stream)) {
         return !!stream._readableState.disturbed || stream.readableEnded || stream.readableAborted || stream.destroyed;
     }
-    return false;
+    const controller = stream && (typeof stream === 'object' || typeof stream === 'function')
+        ? Reflect.get(stream as object, '_controller')
+        : undefined;
+    return !!controller && typeof controller === 'object' && Reflect.get(controller, '_disturbed') === true;
 }
 
 export function isErrored(stream: unknown): boolean {

@@ -133,10 +133,9 @@ one-line pointer back to the relevant section.
 
 ## Fetch helpers (`fetch/helpers.ts`)
 
-- `teeUntracked` exists because `tee()` goes through the public `getReader`:
-  `clone()` must temporarily bypass body-stream tracking, patch the stream to
-  keep its private fields, then track each branch separately. The original
-  descriptor is restored even when `tee()` throws on a locked stream.
+- Readable controllers record disturbance when read, cancelled, or piped.
+  Body extraction rejects locked or disturbed streams; clones replace the body
+  with independent tee branches, so consuming one branch leaves the other unused.
 
 ## Listener hooks (`events.ts`)
 
