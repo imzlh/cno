@@ -47,38 +47,28 @@ export function optionsToMode(options: Deno.OpenOptions): CModuleFS.OpenFlags {
     return flags;
 }
 
-const seekPosition = (size: number, current: number, offset: number | bigint, whence: Deno.SeekMode): number => {
-    const off = Number(offset);
-    let target: number;
-    if (whence === Deno.SeekMode.Start) target = off;
-    else if (whence === Deno.SeekMode.Current) target = current + off;
-    else if (whence === Deno.SeekMode.End) target = size + off;
-    else throw new TypeError("Invalid seek mode");
-
-    /* Deno rejects a seek that would place the cursor before byte zero */
-    if (target < 0) throw new Error("Cannot seek before the beginning of the file");
-    return target;
-};
-
 function assertUint8Array(value: unknown): asserts value is Uint8Array<ArrayBuffer> {
     if (!(value instanceof Uint8Array)) throw new TypeError('Expected Uint8Array');
+}
+
+interface FileOperation {
+    done: boolean;
+    resume?: () => void;
 }
 
 export class FsFile implements Deno.FsFile {
     readable: ReadableStream<Uint8Array<ArrayBuffer>>;
     writable: WritableStream<Uint8Array<ArrayBufferLike>>;
-    fpointer = 0;
     private $handle: CModuleAsyncFS.FileHandle;
-    private $append: boolean;
     private $read: boolean;
     private $write: boolean;
     private $tty: CModuleStreams.TTY | undefined;
     private $characterDevice: boolean;
     private $closed = false;
+    private $queue?: FileOperation;
 
     constructor(
         $handle?: CModuleAsyncFS.FileHandle,
-        $append = false,
         $read = true,
         $write = false,
         token?: symbol,
@@ -89,7 +79,6 @@ export class FsFile implements Deno.FsFile {
             throw new TypeError("'Deno.FsFile' cannot be constructed, use 'Deno.open()' or 'Deno.openSync()' instead");
         }
         this.$handle = $handle;
-        this.$append = $append;
         this.$read = $read;
         this.$write = $write;
         this.$tty = $tty;
@@ -99,18 +88,13 @@ export class FsFile implements Deno.FsFile {
                 try {
                     this.assertReadable();
                     const buf = malloc(controller);
-                    const n = this.$tty
-                        ? await this.$tty.read(buf)
-                        : this.$characterDevice
-                            ? fs.read($handle.fileno(), buf)
-                            : await $handle.read(buf, this.fpointer);
+                    const n = await this.runOperation(() => this.readInto(buf));
                     if (n === null || n === 0) {
                         controller.close();
                         this.$closeQuiet();
                         return;
                     }
                     controller.enqueue(buf.slice(0, n));
-                    this.fpointer += n;
                 } catch (e) {
                     controller.error(wrapFSErr(e));
                 }
@@ -122,20 +106,14 @@ export class FsFile implements Deno.FsFile {
             write: async (chunk) => {
                 try {
                     this.assertWritable();
-                    const offset = this.$tty || this.$characterDevice ? undefined : await this.writeOffset();
-                    if (this.$characterDevice && chunk.byteLength === 0) {
-                        writeCharacterDevice($handle.fileno(), chunk);
-                    }
-                    let written = 0;
-                    while (written < chunk.length) {
-                        const n = this.$tty
-                            ? await this.$tty.write(chunk.subarray(written))
-                            : this.$characterDevice
-                                ? writeCharacterDevice($handle.fileno(), chunk.subarray(written))
-                                : await $handle.write(chunk.subarray(written), offset! + written);
-                        written += n;
-                    }
-                    this.fpointer = (offset ?? this.fpointer) + written;
+                    await this.runOperation(async () => {
+                        let written = await this.writeFrom(chunk);
+                        while (written < chunk.byteLength) {
+                            const count = await this.writeFrom(chunk.subarray(written));
+                            if (count === 0) throw new errors.WriteZero('Failed to write the whole buffer');
+                            written += count;
+                        }
+                    });
                 } catch (e) {
                     throw wrapFSErr(e);
                 }
@@ -159,16 +137,59 @@ export class FsFile implements Deno.FsFile {
         if (!this.$write) throw new errors.PermissionDenied('File not opened for writing');
     }
 
-    private async writeOffset(): Promise<number> {
+    private async runOperation<T>(operation: () => T | Promise<T>): Promise<T> {
         this.assertOpen();
-        if (!this.$append) return this.fpointer;
-        return (await this.$handle.stat()).size;
+        const previous = this.$queue;
+        const current: FileOperation = { done: false };
+        this.$queue = current;
+        try {
+            if (previous && !previous.done) {
+                await new Promise<void>((resolve) => {
+                    if (previous.done) resolve();
+                    else previous.resume = resolve;
+                });
+            }
+            return await operation();
+        } finally {
+            current.done = true;
+            if (this.$queue === current) this.$queue = undefined;
+            const closeHandles = this.$closed && !this.$queue;
+            current.resume?.();
+            if (closeHandles) this.$releaseHandles();
+        }
     }
 
-    private writeOffsetSync(): number {
-        this.assertOpen();
-        if (!this.$append) return this.fpointer;
-        return fs.fstat(this.$handle.fileno()).size;
+    private async readInto(data: Uint8Array<ArrayBuffer>): Promise<number | null> {
+        if (this.$closed) throw new errors.Interrupted('File closed');
+        const count = this.$tty
+            ? await this.$tty.read(data)
+            : await this.$handle.read(data);
+        if (this.$closed) throw new errors.Interrupted('File closed');
+        return count === 0 ? null : count;
+    }
+
+    private async writeFrom(data: Uint8Array<ArrayBuffer>): Promise<number> {
+        if (this.$tty) {
+            return data.byteLength === 0
+                ? (isWindows ? fs.write(this.$handle.fileno(), data) : this.$tty.writeSync(data))
+                : await this.$tty.write(data);
+        }
+        if (this.$characterDevice) return writeCharacterDevice(this.$handle.fileno(), data);
+        return data.byteLength === 0
+            ? fs.write(this.$handle.fileno(), data)
+            : await this.$handle.write(data);
+    }
+
+    private seekOffset(offset: number | bigint, whence: Deno.SeekMode): number {
+        if (whence !== Deno.SeekMode.Start && whence !== Deno.SeekMode.Current && whence !== Deno.SeekMode.End) {
+            throw new TypeError(`Invalid seek mode: ${whence}`);
+        }
+        try {
+            return fs.seek(this.$handle.fileno(), offset, whence);
+        } catch (cause) {
+            if (hasErrno(cause, error.errno.EINVAL)) throw new TypeError((cause as Error).message);
+            throw cause;
+        }
     }
 
     private readTtySync(p: Uint8Array): number | null {
@@ -193,25 +214,7 @@ export class FsFile implements Deno.FsFile {
     async write(data: Uint8Array<ArrayBuffer>) {
         assertUint8Array(data);
         this.assertWritable();
-        const offset = this.$tty || this.$characterDevice ? undefined : await this.writeOffset();
-        // asyncfs deliberately rejects non-regular descriptors because a
-        // worker-pool read/write can block past runtime teardown. Character
-        // device writes are still valid Deno FsFile operations; keep them on
-        // the synchronous native path so devices such as /dev/full report
-        // their real errno instead of asyncfs returning ENOTSUP.
-        const n = data.byteLength === 0
-            ? (this.$tty
-                ? (isWindows ? fs.write(this.$handle.fileno(), data) : this.$tty.writeSync(data))
-                : this.$characterDevice
-                    ? writeCharacterDevice(this.$handle.fileno(), data)
-                    : fs.pwrite(this.$handle.fileno(), data, offset!))
-            : (this.$tty
-                ? await this.$tty.write(data)
-                : this.$characterDevice
-                    ? writeCharacterDevice(this.$handle.fileno(), data)
-                    : await this.$handle.write(data, offset!));
-        this.fpointer = (offset ?? this.fpointer) + n;
-        return n;
+        return await this.runOperation(() => this.writeFrom(data));
     }
 
     @wrapDenoError
@@ -219,14 +222,11 @@ export class FsFile implements Deno.FsFile {
         assertUint8Array(p);
         this.assertWritable();
         const fno = this.$handle.fileno();
-        const offset = this.$tty || this.$characterDevice ? undefined : this.writeOffsetSync();
-        const n = this.$tty
+        return this.$tty
             ? (isWindows ? fs.write(fno, p) : this.$tty.writeSync(p))
             : this.$characterDevice
                 ? writeCharacterDevice(fno, p)
-                : fs.pwrite(fno, p, offset!);
-        this.fpointer = (offset ?? this.fpointer) + n;
-        return n;
+                : fs.write(fno, p);
     }
 
     @wrapDenoError
@@ -234,14 +234,7 @@ export class FsFile implements Deno.FsFile {
         assertUint8Array(p);
         if (p.byteLength === 0) return 0;
         this.assertReadable();
-        const n = this.$tty
-            ? await this.$tty.read(p)
-            : this.$characterDevice
-                ? fs.read(this.$handle.fileno(), p)
-                : await this.$handle.read(p, this.fpointer);
-        if (n === null || n === 0) return null;
-        this.fpointer += n;
-        return n;
+        return await this.runOperation(() => this.readInto(p));
     }
 
     @wrapDenoError
@@ -253,27 +246,18 @@ export class FsFile implements Deno.FsFile {
         let n: number | null;
         if (this.$tty) {
             n = this.readTtySync(p);
-        } else if (this.$characterDevice) {
-            n = fs.read(fno, p);
         } else {
-            try {
-                n = fs.pread(fno, p, this.fpointer);
-            } catch (e) {
-                // Windows reports read-past-EOF as UV_ENOENT, which cannot be a
-                // live fd: treat it as EOF (null), as real Deno does.
-                if (!hasErrno(e, error.errno.ENOENT)) throw e;
-                return null;
-            }
+            n = fs.read(fno, p);
         }
         if (n === null || n === 0) return null;
-        this.fpointer += n;
         return n;
     }
 
     @wrapDenoError
     truncate(len?: number): Promise<void> {
         this.assertWritable();
-        return this.$handle.truncate(Math.max(0, len ?? 0));
+        const length = Math.max(0, len ?? 0);
+        return this.runOperation(() => this.$handle.truncate(length));
     }
 
     @wrapDenoError
@@ -285,7 +269,7 @@ export class FsFile implements Deno.FsFile {
     @wrapDenoError
     async stat(): Promise<Deno.FileInfo> {
         this.assertOpen();
-        return toDenoStat(await this.$handle.stat());
+        return toDenoStat(await this.runOperation(() => this.$handle.stat()));
     }
 
     @wrapDenoError
@@ -298,30 +282,25 @@ export class FsFile implements Deno.FsFile {
     @wrapDenoError
     async seek(offset: number | bigint, whence: Deno.SeekMode): Promise<number> {
         this.assertOpen();
-        // The file size is only needed to resolve SeekMode.End.
-        const size = whence === Deno.SeekMode.End ? (await this.$handle.stat()).size : 0;
-        this.fpointer = seekPosition(size, this.fpointer, offset, whence);
-        return this.fpointer;
+        return await this.runOperation(() => this.seekOffset(offset, whence));
     }
 
     @wrapDenoError
     seekSync(offset: number | bigint, whence: Deno.SeekMode): number {
         this.assertOpen();
-        const size = whence === Deno.SeekMode.End ? fs.fstat(this.$handle.fileno()).size : 0;
-        this.fpointer = seekPosition(size, this.fpointer, offset, whence);
-        return this.fpointer;
+        return this.seekOffset(offset, whence);
     }
 
     @wrapDenoError
     sync(): Promise<void> {
         this.assertOpen();
-        return this.$handle.sync();
+        return this.runOperation(() => this.$handle.sync());
     }
 
     @wrapDenoError
     syncData(): Promise<void> {
         this.assertOpen();
-        return this.$handle.sync(true);
+        return this.runOperation(() => this.$handle.sync(true));
     }
 
     @wrapDenoError
@@ -337,8 +316,11 @@ export class FsFile implements Deno.FsFile {
     }
 
     @wrapDenoError
-    lock(exclusive?: boolean): Promise<void> {
-        return Promise.resolve().then(() => this.lockSync(exclusive));
+    async lock(exclusive?: boolean): Promise<void> {
+        this.assertOpen();
+        await this.runOperation(() => {
+            fs.flock(this.$handle.fileno(), exclusive ? (fs.LOCK_EX | fs.LOCK_NB) : (fs.LOCK_SH | fs.LOCK_NB));
+        });
     }
 
     @wrapDenoError
@@ -349,8 +331,9 @@ export class FsFile implements Deno.FsFile {
     }
 
     @wrapDenoError
-    unlock(): Promise<void> {
-        return Promise.resolve().then(() => this.unlockSync());
+    async unlock(): Promise<void> {
+        this.assertOpen();
+        await this.runOperation(() => { fs.flock(this.$handle.fileno(), fs.LOCK_UN); });
     }
 
     @wrapDenoError
@@ -362,12 +345,17 @@ export class FsFile implements Deno.FsFile {
 
     @wrapDenoError
     async tryLock(exclusive?: boolean): Promise<boolean> {
-        return this.tryLockSync(exclusive);
+        this.assertOpen();
+        return await this.runOperation(() => this.tryLockFile(exclusive));
     }
 
     @wrapDenoError
     tryLockSync(exclusive?: boolean): boolean {
         this.assertOpen();
+        return this.tryLockFile(exclusive);
+    }
+
+    private tryLockFile(exclusive?: boolean): boolean {
         const fd = this.$handle.fileno();
         try {
             fs.flock(fd, exclusive ? (fs.LOCK_EX | fs.LOCK_NB) : (fs.LOCK_SH | fs.LOCK_NB));
@@ -385,7 +373,7 @@ export class FsFile implements Deno.FsFile {
         const [atimeSeconds, atimeNanoseconds] = toUnixTime(atime);
         const [mtimeSeconds, mtimeNanoseconds] = toUnixTime(mtime);
         this.assertOpen();
-        await this.$handle.utimeNs(atimeSeconds, atimeNanoseconds, mtimeSeconds, mtimeNanoseconds);
+        await this.runOperation(() => this.$handle.utimeNs(atimeSeconds, atimeNanoseconds, mtimeSeconds, mtimeNanoseconds));
     }
 
     @wrapDenoError
@@ -415,10 +403,16 @@ export class FsFile implements Deno.FsFile {
 
     private $closeHandles(): void {
         this.$closed = true;
+        this.$handle.cancelRead();
+        this.$tty?.cancelRead();
+        if (!this.$queue) this.$releaseHandles();
+    }
+
+    private $releaseHandles(): void {
         try {
             this.$tty?.close();
         } finally {
-            this.$handle.close();
+            fs.close(this.$handle.detach());
         }
     }
 
@@ -465,7 +459,6 @@ function openFsFile(
         handle = asfs.createFrom(fno, pathStr, { closeOnClose: true });
         return new FsFile(
             handle,
-            !!options?.append,
             read,
             !!options?.write || !!options?.append,
             fsFileToken,
