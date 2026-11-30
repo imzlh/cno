@@ -550,14 +550,46 @@ class FileHandle {}
 
 export function createFileHandle(fd: number, handle: CModuleAsyncFS.FileHandle) {
     let closed = false;
+    let references = 1;
+    let closeRequested = false;
+    let resolveClose!: () => void;
+    let rejectClose!: (error: unknown) => void;
+    const closePromise = new Promise<void>((resolve, reject) => {
+        resolveClose = resolve;
+        rejectClose = reject;
+    });
 
-    async function ensureOpen(syscall: string): Promise<void> {
-        if (!closed) return;
-        // Node: `code` 'EBADF', `errno` undefined, `syscall` the libuv operation name.
-        const err = new Error('EBADF: bad file descriptor') as NodeJS.ErrnoException;
-        err.code = 'EBADF';
-        err.syscall = syscall;
-        throw err;
+    function release(): void {
+        if (--references !== 0) return;
+        closed = true;
+        fileHandle.fd = -1;
+        try {
+            void handle.close().then(resolveClose, error => {
+                rejectClose(normalizeErrnoError(error, 'close'));
+            });
+        } catch (error) {
+            rejectClose(normalizeErrnoError(error, 'close'));
+        }
+    }
+
+    function runOperation<T>(syscall: string, operation: () => Promise<T>): Promise<T> {
+        if (closed) {
+            const error = new Error('EBADF: bad file descriptor') as NodeJS.ErrnoException;
+            error.code = 'EBADF';
+            error.syscall = syscall;
+            return Promise.reject(error);
+        }
+        // Reserve before an async function's Promise INIT hook can re-enter.
+        references++;
+        return executeOperation(operation);
+    }
+
+    async function executeOperation<T>(operation: () => Promise<T>): Promise<T> {
+        try {
+            return await operation();
+        } finally {
+            release();
+        }
     }
 
     /**
@@ -588,130 +620,133 @@ export function createFileHandle(fd: number, handle: CModuleAsyncFS.FileHandle) 
     const fileHandle = {
         fd,
         __proto__: FileHandle.prototype,
-        async read(
+        read(
             bufferOrOptions?: ArrayBufferView | { buffer?: ArrayBufferView; offset?: number; length?: number; position?: number | null },
             offset?: number,
             length?: number,
             position?: number | null,
         ) {
-            await ensureOpen('read');
-            // The default buffer must be a Buffer, not a bare Uint8Array, or `toString()` yields
-            // the comma-joined decimals instead of text.
-            let target: ArrayBufferView;
-            let opts: unknown = offset, len: unknown = length, pos: unknown = position;
-            if (bufferOrOptions === undefined || bufferOrOptions === null) {
-                target = Buffer.alloc(16384);
-            } else if (ArrayBuffer.isView(bufferOrOptions)) {
-                target = bufferOrOptions;
-            } else {
-                const o = bufferOrOptions;
-                target = o.buffer ?? Buffer.alloc(16384);
-                opts = o.offset; len = o.length; pos = o.position;
-            }
-            const norm = normalizeRwArgs(target, opts, len, pos);
-            const window = arrayBufferBackedBytes(norm.window);
-            // Native null means offset 0; undefined preserves the current offset.
-            const result = await native('read', () => handle.read(window, norm.position ?? undefined));
-            return { bytesRead: result ?? 0, buffer: target };
+            return runOperation('read', async () => {
+                // Default reads return a Buffer, including its text toString().
+                let target: ArrayBufferView;
+                let opts: unknown = offset, len: unknown = length, pos: unknown = position;
+                if (bufferOrOptions === undefined || bufferOrOptions === null) {
+                    target = Buffer.alloc(16384);
+                } else if (ArrayBuffer.isView(bufferOrOptions)) {
+                    target = bufferOrOptions;
+                } else {
+                    const o = bufferOrOptions;
+                    target = o.buffer ?? Buffer.alloc(16384);
+                    opts = o.offset; len = o.length; pos = o.position;
+                }
+                const norm = normalizeRwArgs(target, opts, len, pos);
+                const window = arrayBufferBackedBytes(norm.window);
+                // Native null means offset 0; undefined preserves the current offset.
+                const result = await native('read', () => handle.read(window, norm.position ?? undefined));
+                return { bytesRead: result ?? 0, buffer: target };
+            });
         },
-        async write(buffer: ArrayBufferView | string, offsetOrPosition?: unknown, lengthOrEncoding?: unknown, position?: number | null) {
-            await ensureOpen('write');
-            if (typeof buffer === 'string') {
-                const encoding = typeof lengthOrEncoding === 'string' ? (lengthOrEncoding as BufferEncoding) : undefined;
-                const data = toUint8Array(buffer, encoding);
-                const at = offsetOrPosition === null || offsetOrPosition === undefined ? null : Number(offsetOrPosition);
-                const bytesWritten = await native('write', () => handle.write(data, at ?? undefined));
+        write(buffer: ArrayBufferView | string, offsetOrPosition?: unknown, lengthOrEncoding?: unknown, position?: number | null) {
+            return runOperation('write', async () => {
+                if (typeof buffer === 'string') {
+                    const encoding = typeof lengthOrEncoding === 'string' ? (lengthOrEncoding as BufferEncoding) : undefined;
+                    const data = toUint8Array(buffer, encoding);
+                    const at = offsetOrPosition === null || offsetOrPosition === undefined ? null : Number(offsetOrPosition);
+                    const bytesWritten = await native('write', () => handle.write(data, at ?? undefined));
+                    return { bytesWritten, buffer };
+                }
+                const norm = normalizeRwArgs(buffer, offsetOrPosition, lengthOrEncoding, position);
+                const bytes = arrayBufferBackedBytes(norm.window);
+                const bytesWritten = await native('write', () => handle.write(bytes, norm.position ?? undefined));
                 return { bytesWritten, buffer };
+            });
+        },
+        close() {
+            if (closed) return Promise.resolve();
+            if (!closeRequested) {
+                closeRequested = true;
+                release();
             }
-            const norm = normalizeRwArgs(buffer, offsetOrPosition, lengthOrEncoding, position);
-            const bytes = arrayBufferBackedBytes(norm.window);
-            const bytesWritten = await native('write', () => handle.write(bytes, norm.position ?? undefined));
-            return { bytesWritten, buffer };
+            return closePromise;
         },
-        async close() {
-            if (closed) return;
-            closed = true;
-            await native('close', () => handle.close());
-            // Node sets `fd` to -1 once closed; a stale descriptor reads as a live handle and
-            // reaches a real syscall (a stream built from it hangs).
-            fileHandle.fd = -1;
+        stat(options?: { bigint?: boolean }) {
+            return runOperation('fstat', async () => toNodeStat(await native('fstat', () => handle.stat()), options));
         },
-        async stat(options?: { bigint?: boolean }) {
-            await ensureOpen('fstat');
-            return toNodeStat(await native('fstat', () => handle.stat()), options);
+        sync() { return runOperation('fsync', async () => { await native('fsync', () => handle.sync()); }); },
+        datasync() { return runOperation('fdatasync', async () => { await native('fdatasync', () => handle.sync(true)); }); },
+        truncate(len?: number) {
+            return runOperation('ftruncate', async () => { await native('ftruncate', () => handle.truncate(len ?? 0)); });
         },
-        async sync() { await ensureOpen('fsync'); await native('fsync', () => handle.sync()); },
-        async datasync() { await ensureOpen('fdatasync'); await native('fdatasync', () => handle.sync(true)); },
-        async truncate(len?: number) {
-            await ensureOpen('ftruncate');
-            await native('ftruncate', () => handle.truncate(len ?? 0));
+        chmod(mode: Mode) {
+            return runOperation('fchmod', async () => { await native('fchmod', () => handle.chmod(modeToNumber(mode))); });
         },
-        async chmod(mode: Mode) { await ensureOpen('fchmod'); await native('fchmod', () => handle.chmod(modeToNumber(mode))); },
-        async chown(uid: number, gid: number) { await ensureOpen('fchown'); await native('fchown', () => handle.chown(uid, gid)); },
-        async utimes(atime: TimeLike, mtime: TimeLike) {
-            await ensureOpen('futimes');
-            await native('futimes', () => handle.utime(...timePairToUnixMs(atime, mtime)));
+        chown(uid: number, gid: number) {
+            return runOperation('fchown', async () => { await native('fchown', () => handle.chown(uid, gid)); });
         },
-        async appendFile(data: string | Uint8Array | ArrayBuffer) {
+        utimes(atime: TimeLike, mtime: TimeLike) {
+            return runOperation('futimes', async () => { await native('futimes', () => handle.utime(...timePairToUnixMs(atime, mtime))); });
+        },
+        appendFile(data: string | Uint8Array | ArrayBuffer) {
             // 'writeFile', not 'appendFile' or 'write'.
-            await ensureOpen('writeFile');
-            await writeAll(toUint8Array(data));
+            return runOperation('writeFile', async () => { await writeAll(toUint8Array(data)); });
         },
-        async readFile(options?: { encoding?: BufferEncoding | null; signal?: AbortSignal } | BufferEncoding) {
-            await ensureOpen('readFile');
-            const signal = typeof options === 'object' && options !== null ? options.signal : undefined;
-            if (signal?.aborted) throw makeAbortError(signal);
-            const st = await native('fstat', () => handle.stat());
-            const chunks: Uint8Array[] = [];
-            let remaining = st.size > 0 ? st.size : Number.POSITIVE_INFINITY;
-            while (remaining > 0) {
+        readFile(options?: { encoding?: BufferEncoding | null; signal?: AbortSignal } | BufferEncoding) {
+            return runOperation('readFile', async () => {
+                const signal = typeof options === 'object' && options !== null ? options.signal : undefined;
                 if (signal?.aborted) throw makeAbortError(signal);
-                const size = Number.isFinite(remaining) ? Math.min(64 * 1024, remaining) : 64 * 1024;
-                const buf = new Uint8Array(size);
-                const n = await native('read', () => handle.read(buf));
-                if (n === null || n === 0) break;
-                chunks.push(buf.slice(0, n));
-                remaining -= n;
-            }
-            return decodeBuffer(concatChunks(chunks), typeof options === 'string' ? options : options?.encoding);
+                const st = await native('fstat', () => handle.stat());
+                const chunks: Uint8Array[] = [];
+                let remaining = st.size > 0 ? st.size : Number.POSITIVE_INFINITY;
+                while (remaining > 0) {
+                    if (signal?.aborted) throw makeAbortError(signal);
+                    const size = Number.isFinite(remaining) ? Math.min(64 * 1024, remaining) : 64 * 1024;
+                    const buf = new Uint8Array(size);
+                    const n = await native('read', () => handle.read(buf));
+                    if (n === null || n === 0) break;
+                    chunks.push(buf.slice(0, n));
+                    remaining -= n;
+                }
+                return decodeBuffer(concatChunks(chunks), typeof options === 'string' ? options : options?.encoding);
+            });
         },
-        async writeFile(data: string | Uint8Array | ArrayBuffer) {
+        writeFile(data: string | Uint8Array | ArrayBuffer) {
             // 'writeFile' for both writeFile() and appendFile().
-            await ensureOpen('writeFile');
-            await writeAll(toUint8Array(data));
+            return runOperation('writeFile', async () => { await writeAll(toUint8Array(data)); });
         },
-        async readv(buffers: readonly ArrayBufferView[], position?: number | null) {
-            await ensureOpen('readv');
-            if (!Array.isArray(buffers)) throw new TypeError('The "buffers" argument must be an Array');
-            let bytesRead = 0;
-            let currentPosition = position;
-            for (const buffer of buffers) {
-                if (!ArrayBuffer.isView(buffer)) throw new TypeError('The "buffers" argument must be an ArrayBufferView[]');
-                const chunk = arrayBufferBackedBytes(new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength));
-                if (chunk.byteLength === 0) continue;
-                const read = await native('readv', () => handle.read(chunk, currentPosition ?? undefined));
-                const count = read ?? 0;
-                bytesRead += count;
-                if (currentPosition != null) currentPosition += count;
-                if (count < chunk.byteLength) break;
-            }
-            return { bytesRead, buffers };
+        readv(buffers: readonly ArrayBufferView[], position?: number | null) {
+            return runOperation('readv', async () => {
+                if (!Array.isArray(buffers)) throw new TypeError('The "buffers" argument must be an Array');
+                let bytesRead = 0;
+                let currentPosition = position;
+                for (const buffer of buffers) {
+                    if (!ArrayBuffer.isView(buffer)) throw new TypeError('The "buffers" argument must be an ArrayBufferView[]');
+                    const chunk = arrayBufferBackedBytes(new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength));
+                    if (chunk.byteLength === 0) continue;
+                    const read = await native('readv', () => handle.read(chunk, currentPosition ?? undefined));
+                    const count = read ?? 0;
+                    bytesRead += count;
+                    if (currentPosition != null) currentPosition += count;
+                    if (count < chunk.byteLength) break;
+                }
+                return { bytesRead, buffers };
+            });
         },
-        async writev(buffers: readonly ArrayBufferView[], position?: number | null) {
-            await ensureOpen('writev');
-            if (!Array.isArray(buffers)) throw new TypeError('The "buffers" argument must be an Array');
-            let bytesWritten = 0;
-            let currentPosition = position;
-            for (const buffer of buffers) {
-                if (!ArrayBuffer.isView(buffer)) throw new TypeError('The "buffers" argument must be an ArrayBufferView[]');
-                const chunk = arrayBufferBackedBytes(new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength));
-                const written = await writeAll(chunk, currentPosition);
-                bytesWritten += written;
-                if (currentPosition != null) currentPosition += written;
-            }
-            return { bytesWritten, buffers };
+        writev(buffers: readonly ArrayBufferView[], position?: number | null) {
+            return runOperation('writev', async () => {
+                if (!Array.isArray(buffers)) throw new TypeError('The "buffers" argument must be an Array');
+                let bytesWritten = 0;
+                let currentPosition = position;
+                for (const buffer of buffers) {
+                    if (!ArrayBuffer.isView(buffer)) throw new TypeError('The "buffers" argument must be an ArrayBufferView[]');
+                    const chunk = arrayBufferBackedBytes(new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength));
+                    const written = await writeAll(chunk, currentPosition);
+                    bytesWritten += written;
+                    if (currentPosition != null) currentPosition += written;
+                }
+                return { bytesWritten, buffers };
+            });
         },
-        [Symbol.asyncDispose]() { return closed ? Promise.resolve() : this.close(); },
+        [Symbol.asyncDispose]() { return this.close(); },
     };
     return fileHandle;
 }
