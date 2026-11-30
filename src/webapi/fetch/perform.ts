@@ -249,12 +249,21 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         curl.setBody(toCurlBody(body));
     }
 
+    const headersDone = Promise.withResolvers<{ status: number; headers: Array<[string, string]> }>();
+    let performStarted = false;
+    let cancelInterception: ((reason: unknown) => void) | null = null;
     let abortHandler: (() => void) | null = null;
     if (request.signal) {
         abortHandler = () => {
             const err = abortError(request.signal);
-            headersDone.reject(err);
-            errorBody(err);
+            const cancel = cancelInterception;
+            if (cancel) cancel(err);
+            if (performStarted) {
+                headersDone.reject(err);
+                errorBody(err);
+            } else if (!cancel) {
+                removeAbortHandler();
+            }
             abortCurl();
         };
         if (request.signal.aborted) {
@@ -272,7 +281,6 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
     };
 
     // Resolve immediately when headers arrive; stream body via ReadableStream.
-    const headersDone = Promise.withResolvers<{ status: number; headers: Array<[string, string]> }>();
     let streamController: FetchStreamController | null = null;
     let bodyCanceled = false;
     let bodyTerminal: BodyTerminal | null = null;
@@ -390,10 +398,18 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
 
     // An interceptor can settle the fetch before perform() takes over cleanup.
     const cleanupBeforePerform = () => {
+        cancelInterception = null;
         removeAbortHandler();
         pendingBodyChunks.length = 0;
         pendingBodySize = 0;
         abortCurl();
+    };
+    const throwIfAbortedBeforePerform = () => {
+        if (!request.signal?.aborted) return;
+        const error = abortError(request.signal);
+        cancelInterception?.(error);
+        cleanupBeforePerform();
+        throw error;
     };
 
     const followingRedirects = request.redirect !== 'error' && request.redirect !== 'manual';
@@ -478,17 +494,40 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
     if (interceptHook?.onRequest) {
         let result: InterceptResult | null;
         try {
-            result = await interceptHook.onRequest({
+            let settleAborted!: (value: { type: 'aborted'; reason: unknown }) => void;
+            const aborted = new Promise<{ type: 'aborted'; reason: unknown }>((resolve) => {
+                settleAborted = resolve;
+            });
+            cancelInterception = (reason) => {
+                cancelInterception = null;
+                try {
+                    interceptHook.cancelRequest?.(requestId);
+                } catch {
+                    // Cancellation must preserve the AbortSignal reason.
+                }
+                settleAborted({ type: 'aborted', reason });
+            };
+            throwIfAbortedBeforePerform();
+            const hookResult = Promise.resolve(interceptHook.onRequest({
                 requestId, url: url.href, method: request.method,
                 headers: objHeaders, postData: truncateHookPostData(body ?? null),
                 callFrames: reqCallFrames, resourceType: 'Fetch',
-            });
+            })).then(
+                (value) => ({ type: 'result' as const, value }),
+                (error: unknown) => ({ type: 'error' as const, error }),
+            );
+            const outcome = request.signal ? await Promise.race([hookResult, aborted]) : await hookResult;
+            if (outcome.type === 'aborted') throw outcome.reason;
+            if (outcome.type === 'error') throw outcome.error;
+            result = outcome.value;
         } catch (error) {
+            cancelInterception = null;
             cleanupBeforePerform();
             throw error;
         }
         if (result) {
             if (result.action === 'fulfill') {
+                throwIfAbortedBeforePerform();
                 cleanupBeforePerform();
                 lease?.release();
                 const resHeaders = new Headers();
@@ -496,6 +535,8 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
                 return new Response(result.body, { status: result.responseCode, headers: resHeaders });
             }
             if (result.action === 'fail') {
+                throwIfAbortedBeforePerform();
+                cancelInterception = null;
                 removeAbortHandler();
                 abortCurl();
                 throw new TypeError(`Request blocked: ${result.reason}`);
@@ -516,6 +557,8 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         }
     }
 
+    throwIfAbortedBeforePerform();
+    cancelInterception = null;
     const reqStartTime = Date.now() / 1000;  // absolute start for timing delta calc
     if (netHook) {
         emitFetchHookQuietly(() => {
@@ -529,6 +572,8 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
     // perform() runs in background; we await headers independently
     let performPromise: Promise<unknown>;
     try {
+        throwIfAbortedBeforePerform();
+        performStarted = true;
         performPromise = curl.perform().then(
             () => {
                 closeBody();

@@ -352,6 +352,7 @@ export type InterceptResult = {
 
 export type FetchInterceptHook = {
     onRequest?(info: FetchInterceptInfo): Promise<InterceptResult | null>;
+    cancelRequest?(requestId: string): void;
 };
 
 const fetchInterceptHookSymbol = Symbol.for('cno.fetchInterceptHook');

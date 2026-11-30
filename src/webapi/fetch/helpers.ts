@@ -167,7 +167,11 @@ export function closeCurlPool(): void {
 // ---------------------------------------------------------------------------
 
 export function abortError(signal?: AbortSignal): unknown {
-    return signal?.reason ?? new DOMException('The operation was aborted', 'AbortError');
+    if (signal) {
+        const reason = signal.reason;
+        if (reason !== undefined) return reason;
+    }
+    return new DOMException('The operation was aborted', 'AbortError');
 }
 
 export function timeoutError(): DOMException {
