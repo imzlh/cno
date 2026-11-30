@@ -360,12 +360,12 @@ export async function lchown(path: PathLike, uid: number, gid: number): Promise<
 
 export async function utimes(path: PathLike, atime: TimeLike, mtime: TimeLike): Promise<void> {
     const pathStr = pathToString(path);
-    await w(asfs.utime(pathStr, timeToUnixMs(atime, 'atime'), timeToUnixMs(mtime, 'mtime')), 'utimes', pathStr);
+    await w(asfs.utime(pathStr, timeToUnixMs(atime), timeToUnixMs(mtime)), 'utimes', pathStr);
 }
 
 export async function lutimes(path: PathLike, atime: TimeLike, mtime: TimeLike): Promise<void> {
     const pathStr = pathToString(path);
-    await w(asfs.lutime(pathStr, timeToUnixMs(atime, 'atime'), timeToUnixMs(mtime, 'mtime')), 'lutimes', pathStr);
+    await w(asfs.lutime(pathStr, timeToUnixMs(atime), timeToUnixMs(mtime)), 'lutimes', pathStr);
 }
 
 // statfs

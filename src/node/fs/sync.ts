@@ -339,14 +339,14 @@ export function lchownSync(path: PathLike, uid: number, gid: number): void {
 
 export function utimesSync(path: PathLike, atime: TimeLike, mtime: TimeLike): void {
     const pathStr = pathToString(path);
-    wrapSync(() => fs.utimes(pathStr, timeToUnixSeconds(atime, 'atime'), timeToUnixSeconds(mtime, 'mtime')), 'utimesSync', pathStr);
+    wrapSync(() => fs.utimes(pathStr, timeToUnixSeconds(atime), timeToUnixSeconds(mtime)), 'utimesSync', pathStr);
 }
 
 export function lutimesSync(path: PathLike, atime: TimeLike, mtime: TimeLike): void {
     // Sync C layer has no lutimes; bridge asyncfs via waitIO.
     const pathStr = pathToString(path);
     wrapSync(
-        () => engine.waitIO(waitIOQuietly(asfs.lutime(pathStr, timeToUnixMs(atime, 'atime'), timeToUnixMs(mtime, 'mtime')))),
+        () => engine.waitIO(waitIOQuietly(asfs.lutime(pathStr, timeToUnixMs(atime), timeToUnixMs(mtime)))),
         'lutimesSync',
         pathStr,
     );
@@ -354,7 +354,7 @@ export function lutimesSync(path: PathLike, atime: TimeLike, mtime: TimeLike): v
 
 export function futimesSync(fd: number, atime: TimeLike, mtime: TimeLike): void {
     validateFd(fd);
-    wrapSync(() => fs.futimes(fd, timeToUnixSeconds(atime, 'atime'), timeToUnixSeconds(mtime, 'mtime')), 'futimesSync');
+    wrapSync(() => fs.futimes(fd, timeToUnixSeconds(atime), timeToUnixSeconds(mtime)), 'futimesSync');
 }
 
 // Low-level file descriptor operations

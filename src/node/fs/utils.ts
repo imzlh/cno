@@ -34,9 +34,10 @@ export function modeToNumber(mode?: Mode): number | undefined {
 }
 
 /** Every accepted form collapses to seconds; a Date contributes ms/1000. */
-export function timeToUnixSeconds(time: TimeLike, _name = 'time'): number {
-    if (typeof time === 'string' && String(Number(time)) === time.trim() && time.trim() !== '') {
-        return Number(time);
+export function timeToUnixSeconds(time: TimeLike): number {
+    if (typeof time === 'string') {
+        const seconds = Number(time);
+        if (!Number.isNaN(seconds)) return seconds;
     }
     if (typeof time === 'number' && Number.isFinite(time)) {
         // Node maps a negative timestamp to "now".
@@ -51,8 +52,8 @@ export function timeToUnixSeconds(time: TimeLike, _name = 'time'): number {
 }
 
 /** Milliseconds, for the asyncfs `utime`/`lutime`/`FileHandle.utime` bindings. */
-export function timeToUnixMs(time: TimeLike, name = 'time'): number {
-    return timeToUnixSeconds(time, name) * 1000;
+export function timeToUnixMs(time: TimeLike): number {
+    return timeToUnixSeconds(time) * 1000;
 }
 
 export function errorFromUnknown(error: unknown): Error {

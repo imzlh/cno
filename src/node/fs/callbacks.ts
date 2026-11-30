@@ -763,14 +763,14 @@ export function utimes(path: PathLike, atime: TimeLike, mtime: TimeLike, callbac
     const pathStr = pathToString(path);
     asfs.utime(
         pathStr,
-        timeToUnixMs(atime, 'atime'),
-        timeToUnixMs(mtime, 'mtime')
+        timeToUnixMs(atime),
+        timeToUnixMs(mtime)
     ).then(() => callback(null), err => callback(toErrnoException(err, 'utimes', pathStr)));
 }
 
 export function futimes(fd: number, atime: TimeLike, mtime: TimeLike, callback: NoParamCallback): void {
-    const atimeSec = timeToUnixSeconds(atime, 'atime');
-    const mtimeSec = timeToUnixSeconds(mtime, 'mtime');
+    const atimeSec = timeToUnixSeconds(atime);
+    const mtimeSec = timeToUnixSeconds(mtime);
     runSyncFsCallback(callback, 'futimes', () => fs.futimes(fd, atimeSec, mtimeSec));
 }
 
@@ -779,8 +779,8 @@ export function lutimes(path: PathLike, atime: TimeLike, mtime: TimeLike, callba
     const pathStr = pathToString(path);
     asfs.lutime(
         pathStr,
-        timeToUnixMs(atime, 'atime'),
-        timeToUnixMs(mtime, 'mtime')
+        timeToUnixMs(atime),
+        timeToUnixMs(mtime)
     ).then(() => callback(null), err => callback(toErrnoException(err, 'lutimes', pathStr)));
 }
 

@@ -650,7 +650,7 @@ export function createFileHandle(fd: number, handle: CModuleAsyncFS.FileHandle) 
         async chown(uid: number, gid: number) { await ensureOpen('fchown'); await native('fchown', () => handle.chown(uid, gid)); },
         async utimes(atime: TimeLike, mtime: TimeLike) {
             await ensureOpen('futimes');
-            await native('futimes', () => handle.utime(timeToUnixMs(atime, 'atime'), timeToUnixMs(mtime, 'mtime')));
+            await native('futimes', () => handle.utime(timeToUnixMs(atime), timeToUnixMs(mtime)));
         },
         async appendFile(data: string | Uint8Array | ArrayBuffer) {
             // 'writeFile', not 'appendFile' or 'write'.
