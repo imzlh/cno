@@ -1,4 +1,4 @@
-import { isAbsolutePath, join, resolvePath } from '../../utils/path';
+import { appendPathPart, isAbsolutePath, join, resolvePath } from '../../utils/path';
 import { isWindows } from '../../utils/platform';
 import type { WhichOptions } from 'bun';
 
@@ -45,7 +45,7 @@ function windowsCandidates(command: string): string[] {
 }
 
 /**
- * Resolve a command name to an absolute path of an executable file, or null.
+ * Resolve a command name to the path of an executable file, or null.
  * Mirrors Bun.which: names containing a path separator are resolved against
  * `cwd` and not searched in PATH; empty PATH entries are skipped so the current
  * directory is never searched implicitly.
@@ -64,7 +64,8 @@ export const which = (command: string, options: WhichOptions = {}): string | nul
         : toStringValue(pathOption);
     const cwdOption = optionObject.cwd;
     const processCwd = currentDirectory();
-    const cwd = resolvePath(cwdOption == null ? processCwd : toStringValue(cwdOption), processCwd);
+    const cwdValue = cwdOption == null ? processCwd : toStringValue(cwdOption);
+    const cwd = isWindows ? resolvePath(cwdValue, processCwd) : cwdValue;
 
     if (command.length === 0) return null;
 
@@ -73,7 +74,13 @@ export const which = (command: string, options: WhichOptions = {}): string | nul
 
     if (hasSeparator) {
         for (const name of names) {
-            const candidate = isAbsolutePath(name) ? name : resolvePath(name, cwd);
+            let candidate = name;
+            if (!isAbsolutePath(name)) {
+                if (!cwd) return null;
+                candidate = isWindows
+                    ? resolvePath(name, cwd)
+                    : `${cwd.replace(/\/+$/, '')}/${name.startsWith('./') ? name.slice(2) : name}`;
+            }
             if (isExecutableFile(candidate)) return candidate;
         }
         return null;
@@ -83,10 +90,16 @@ export const which = (command: string, options: WhichOptions = {}): string | nul
     const dirs = searchPath
         .split(delimiter)
         .filter((dir) => dir.length > 0)
-        .map((dir) => (isAbsolutePath(dir) ? dir : resolvePath(dir, cwd)));
+        .map((dir) => {
+            if (isAbsolutePath(dir)) return dir;
+            if (isWindows) return resolvePath(dir, cwd);
+            if (!isAbsolutePath(cwd)) return dir;
+            return `${cwd.replace(/\/+$/, '')}/${dir}`;
+        });
     for (const dir of dirs) {
         for (const name of names) {
-            const candidate = join(dir, name);
+            // Preserve symlink traversal through `..` until the filesystem resolves it.
+            const candidate = isWindows ? join(dir, name) : appendPathPart(dir, name);
             if (isExecutableFile(candidate)) return candidate;
         }
     }
