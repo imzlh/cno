@@ -424,11 +424,9 @@ async function findOperator(this: StreamLike, fn: AnyFn, options?: OperatorOptio
 
 /* -------------------------------------------------------------- iterator --- */
 
-/* cno's `[Symbol.asyncIterator]` always destroys the stream in return(), which
- * is the correct default. `iterator({ destroyOnReturn: false })` has to keep it
- * alive and resumable instead, so we reuse the base iterator and swap return().
- * Safe because the base implementation cleans up its own event listeners as each
- * next() settles — there is nothing left attached to leak when we bail out. */
+/* Do not delegate return() to the base iterator: it always destroys the stream.
+ * The generator owns request ordering and termination; each base next() removes
+ * its own listeners before yielding. */
 function iteratorOperator(
     this: StreamLike,
     deps: OperatorDeps,
@@ -438,19 +436,23 @@ function iteratorOperator(
     const base = deps.asyncIteratorFactory.call(this);
     if (options?.destroyOnReturn === false) {
         const stream = this;
-        const wrapped: AsyncIterableIterator<unknown> = {
-            [Symbol.asyncIterator]() { return wrapped; },
-            next: () => base.next(),
-            async return() {
+        return (async function* iterator() {
+            try {
+                while (true) {
+                    const result = await base.next();
+                    if (result.done) return;
+                    yield result.value;
+                }
+            } catch (error) {
+                if (error && stream._readableState?.autoDestroy && !stream.destroyed) {
+                    stream.once?.('error', () => {});
+                    stream.destroy?.(new AbortError());
+                }
+                throw error;
+            } finally {
                 stream.pause?.();
-                return { done: true, value: undefined };
-            },
-            async throw(err: unknown) {
-                stream.pause?.();
-                throw err;
-            },
-        } as AsyncIterableIterator<unknown>;
-        return wrapped;
+            }
+        })();
     }
     return base;
 }
