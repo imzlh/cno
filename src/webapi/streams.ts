@@ -279,7 +279,15 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         this.#pulling = true;
         this.#pullAgain = false;
 
-        Promise.resolve(this.#source?.pull?.(this))
+        let result: void | PromiseLike<void>;
+        try {
+            result = this.#source?.pull?.(this);
+        } catch (error) {
+            this.#pulling = false;
+            this.error(error);
+            return;
+        }
+        Promise.resolve(result)
             .then(() => {
                 this.#pulling = false;
                 if (this.#pullAgain) {
@@ -366,6 +374,7 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
     get _disturbed() { return this.#disturbed; }
     get _storedError() { return this.#storedError; }
     get _backpressured() { return this.#backpressureBuffer.length > 0; }
+    get _hasPendingReads() { return this.#pendingReads.length > 0; }
 
     _markDisturbed(): void { this.#disturbed = true; }
 
@@ -601,111 +610,94 @@ export class ReadableStream<R = unknown> implements globalThis.ReadableStream<R>
         }
 
         const reader = this.getReader();
-        const branches: [R[] | null, R[] | null] = [[], []];
-        const pending: [
-            ReadableStreamDefaultController<R> | null,
-            ReadableStreamDefaultController<R> | null,
-        ] = [null, null];
+        const branches: [R[], R[]] = [[], []];
+        const controllers: ReadableStreamDefaultController<R>[] = [];
+        const pending: [boolean, boolean] = [false, false];
         let reading = false;
-        let done = false;
-        let error: unknown;
+        let state: 'readable' | 'closed' | 'errored' = 'readable';
         const cancelReasons: [unknown, unknown] = [undefined, undefined];
         const branchCanceled: [boolean, boolean] = [false, false];
         const cancelResult = Promise.withResolvers<void>();
-        /* The tee algorithm's cancel promise is rejected when the source errors
-         * even if neither branch ever calls cancel(). Mark that internal promise
-         * handled; branch readers still receive the original stream error. */
-        void cancelResult.promise.catch(() => {});
-        let cancelSettled = false;
-
-        const resolveCancel = (): void => {
-            if (cancelSettled) return;
-            cancelSettled = true;
-            cancelResult.resolve();
-        };
-
-        const rejectCancel = (reason: unknown): void => {
-            if (cancelSettled) return;
-            cancelSettled = true;
-            cancelResult.reject(reason);
-        };
 
         const flushBranch = (branchIndex: 0 | 1): void => {
-            const controller = pending[branchIndex];
-            if (!controller) return;
+            if (!pending[branchIndex] || branchCanceled[branchIndex] || state === 'errored') return;
+            const controller = controllers[branchIndex]!;
             const branch = branches[branchIndex];
-            if (!branch) {
-                pending[branchIndex] = null;
-                return;
-            }
-            if (error !== undefined) {
-                pending[branchIndex] = null;
-                controller.error(error);
-                return;
-            }
             if (branch.length > 0) {
-                pending[branchIndex] = null;
+                pending[branchIndex] = false;
                 controller.enqueue(shiftQueued(branch));
                 return;
             }
-            if (done) {
-                pending[branchIndex] = null;
+            if (state === 'closed') {
+                pending[branchIndex] = false;
                 controller.close();
             }
         };
 
         const hasPendingLiveBranch = (): boolean =>
-            (pending[0] !== null && branches[0] !== null) ||
-            (pending[1] !== null && branches[1] !== null);
+            (pending[0] && !branchCanceled[0]) ||
+            (pending[1] && !branchCanceled[1]);
 
         const pump = (): void => {
             flushBranch(0);
             flushBranch(1);
-            if (reading || done || error !== undefined || !hasPendingLiveBranch()) return;
+            if (reading || state !== 'readable' || !hasPendingLiveBranch()) return;
 
             reading = true;
             reader.read().then(({ done: readDone, value }) => {
                 reading = false;
+                if (state !== 'readable') return;
                 if (readDone) {
-                    done = true;
-                    resolveCancel();
+                    state = 'closed';
+                    if (!branchCanceled[0] || !branchCanceled[1]) cancelResult.resolve();
                 } else {
-                    if (branches[0]) branches[0].push(value);
-                    if (branches[1]) branches[1].push(value);
+                    if (!branchCanceled[0]) branches[0].push(value);
+                    if (!branchCanceled[1]) branches[1].push(value);
                 }
                 flushBranch(0);
                 flushBranch(1);
                 pump();
-            }, (err) => {
+            }, () => {
                 reading = false;
-                error = err;
-                rejectCancel(err);
-                flushBranch(0);
-                flushBranch(1);
             });
         };
 
         const createBranch = (branchIndex: 0 | 1): globalThis.ReadableStream<R> => new ReadableStream<R>({
-            pull(controller) {
-                const defaultController = controller as ReadableStreamDefaultController<R>;
-                pending[branchIndex] = defaultController;
+            start(controller) {
+                controllers[branchIndex] = controller as ReadableStreamDefaultController<R>;
+            },
+            pull() {
+                pending[branchIndex] = true;
                 pump();
             },
             cancel(reason) {
                 // Clear this branch's buffer so the live branch stops pushing into it.
-                branches[branchIndex] = null;
-                pending[branchIndex] = null;
+                branches[branchIndex].length = 0;
+                pending[branchIndex] = false;
                 branchCanceled[branchIndex] = true;
                 cancelReasons[branchIndex] = reason;
                 // If both branches are cancelled, cancel the underlying reader.
                 if (branchCanceled[0] && branchCanceled[1]) {
-                    void reader.cancel(cancelReasons).then(resolveCancel, rejectCancel);
+                    state = 'closed';
+                    cancelResult.resolve(reader.cancel(cancelReasons));
                 }
                 return cancelResult.promise;
             }
         });
 
-        return [createBranch(0), createBranch(1)];
+        const result: [globalThis.ReadableStream<R>, globalThis.ReadableStream<R>] = [
+            createBranch(0), createBranch(1),
+        ];
+        void reader.closed.catch(reason => {
+            state = 'errored';
+            for (const branchIndex of [0, 1] as const) {
+                branches[branchIndex].length = 0;
+                pending[branchIndex] = false;
+                if (!branchCanceled[branchIndex]) controllers[branchIndex]!.error(reason);
+            }
+            if (!branchCanceled[0] || !branchCanceled[1]) cancelResult.resolve();
+        });
+        return result;
     }
 
     [Symbol.asyncIterator](): AsyncIterableIterator<R> {
@@ -802,14 +794,12 @@ class ReadableStreamDefaultReader<R = unknown> implements globalThis.ReadableStr
         return this.#closedPromise;
     }
 
-    async read(): Promise<ReadableStreamReadResult<R>> {
-        if (!this.#stream) {
-            throw new TypeError('Reader is released');
-        }
-
-        const { promise, resolve, reject } = Promise.withResolvers<ReadableStreamReadResult<R>>();
-        this.#stream._controller._addPendingRead(resolve, reject);
-        return promise;
+    read(): Promise<ReadableStreamReadResult<R>> {
+        return new Promise((resolve, reject) => {
+            const stream = this.#stream;
+            if (!stream) throw new TypeError('Reader is released');
+            stream._controller._addPendingRead(resolve, reject);
+        });
     }
 
     async cancel(reason?: unknown): Promise<void> {
@@ -1150,26 +1140,19 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
     ) {
         // ReadableStream invokes source.start() synchronously before its first
         // await, so this is assigned before the constructor reads it below.
-        let readableController!: ReadableStreamDefaultController<O>;
+        let readableController!: ReadableStreamController<O>;
         let transformController: TransformStreamDefaultController<O>;
         let writableRef: WritableStream<I>;
         let startError: unknown;
         let started = false;
         let backpressured = false;
-        let releaseBackpressure = () => {};
-        let backpressureChange = Promise.resolve();
+        let backpressureChange = Promise.withResolvers<void>();
 
-        const setBackpressure = (): void => {
-            if (backpressured) return;
-            backpressured = true;
-            const change = Promise.withResolvers<void>();
-            releaseBackpressure = change.resolve;
-            backpressureChange = change.promise;
-        };
-        const clearBackpressure = (): void => {
-            if (!backpressured) return;
-            backpressured = false;
-            releaseBackpressure();
+        const setBackpressure = (value: boolean): void => {
+            if (backpressured === value) return;
+            backpressured = value;
+            backpressureChange.resolve();
+            backpressureChange = Promise.withResolvers<void>();
         };
         const waitForBackpressure = (signal: AbortSignal): Promise<void> => {
             if (!backpressured) return Promise.resolve();
@@ -1180,7 +1163,7 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
                     reject(signal.reason);
                 };
                 signal.addEventListener('abort', onAbort, { once: true });
-                backpressureChange.then(() => {
+                backpressureChange.promise.then(() => {
                     signal.removeEventListener('abort', onAbort);
                     resolve();
                 });
@@ -1197,19 +1180,24 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
 
         this.readable = new ReadableStream<O>({
             start(c) {
-                readableController = c as ReadableStreamDefaultController<O>;
+                readableController = c as ReadableStreamController<O>;
                 transformController = {
                     get desiredSize() { return readableController.desiredSize; },
-                    enqueue(chunk?: O) { readableController.enqueue(chunk as O); },
+                    enqueue(chunk?: O) {
+                        readableController.enqueue(chunk as O);
+                        if (!readableController._hasPendingReads && (readableController.desiredSize ?? 0) <= 0) {
+                            setBackpressure(true);
+                        }
+                    },
                     error(reason?: unknown) {
-                        clearBackpressure();
+                        setBackpressure(false);
                         readableController.error(reason);
                         writableRef?._controller.error(reason);
                     },
                     // Spec: terminate closes the readable AND errors the writable,
                     // so a later write() rejects instead of being silently accepted.
                     terminate() {
-                        clearBackpressure();
+                        setBackpressure(false);
                         readableController.close();
                         writableRef?._controller.error(new TypeError('Stream is terminated'));
                     },
@@ -1225,21 +1213,22 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
                 }
             },
             pull() {
-                clearBackpressure();
+                setBackpressure(false);
+                return backpressureChange.promise;
             },
             // Error the writable through its internal controller: the public
             // abort() rejects while a pipeTo writer holds the lock, which would
             // strand the producer instead of propagating the cancel upstream.
             cancel: async (reason) => {
-                clearBackpressure();
+                setBackpressure(false);
                 await writableRef._controller._abort(reason);
             }
         }, readableStrategy, transformReadableDefault) as globalThis.ReadableStream<O>;
         const readable = this.readable as ReadableStream<O>;
         readable._controller._onDequeueCallback = () => {
-            if ((readableController.desiredSize ?? 0) > 0) clearBackpressure();
+            if ((readableController.desiredSize ?? 0) > 0) setBackpressure(false);
         };
-        if ((readableController.desiredSize ?? 0) <= 0) setBackpressure();
+        if ((readableController.desiredSize ?? 0) <= 0) setBackpressure(true);
 
         const writable = new WritableStream<I>({
             write: async (chunk, controller) => {
@@ -1251,8 +1240,7 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
                     await waitForBackpressure(controller.signal);
                     if (controller.signal.aborted) throw controller.signal.reason;
                     if (transformer.transform) await transformer.transform(chunk, transformController);
-                    else readableController.enqueue(chunk as unknown as O);
-                    if ((readableController.desiredSize ?? 0) <= 0) setBackpressure();
+                    else transformController.enqueue(chunk as unknown as O);
                 } catch (error) {
                     readableController.error(error);
                     throw error;
@@ -1268,7 +1256,7 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
                 readableController.close();
             },
             abort: async (reason) => {
-                clearBackpressure();
+                setBackpressure(false);
                 readableController.error(reason);
             }
         }, writableStrategy);
