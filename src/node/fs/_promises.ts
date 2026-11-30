@@ -19,7 +19,7 @@ import {
     type WriteStream,
     type WriteStreamOptions,
 } from './streams';
-import { createAsyncDir, createEagerAsyncDir, createFileHandle, decodeBuffer, encodePathResult, mkdirRecursive, modeToNumber, parseFlags, pathToString, randomHex, readDirEntries, readFileFromFdSync, readFileFromHandle, removeRecursive, retryOnBusy, splitPathOrFd, timeToUnixMs, toNodeDirentAsync, toNodeStat, toNodeStatFs, toUint8Array, validateOpendirOptions, validateReaddirOptions, validateCopyFileMode, makeAbortError, rmIsDirectoryError, lchmodEnosysError, writeAllHandle, writeAllSync, type Mode, type PathLike, type TimeLike } from './utils';
+import { createAsyncDir, createEagerAsyncDir, createFileHandle, decodeBuffer, encodePathResult, mkdirRecursive, modeToNumber, parseFlags, pathToString, randomHex, readDirEntries, readFileFromFdSync, readFileFromHandle, removeRecursive, retryOnBusy, splitPathOrFd, timePairToUnixMs, toNodeDirentAsync, toNodeStat, toNodeStatFs, toUint8Array, validateOpendirOptions, validateReaddirOptions, validateCopyFileMode, makeAbortError, rmIsDirectoryError, lchmodEnosysError, writeAllHandle, writeAllSync, type Mode, type PathLike, type TimeLike } from './utils';
 
 import type { Buffer as CnoBuffer } from '../buffer';
 import type { Stats, BigIntStats, Dirent, Directory, StatsFs } from './utils';
@@ -360,12 +360,12 @@ export async function lchown(path: PathLike, uid: number, gid: number): Promise<
 
 export async function utimes(path: PathLike, atime: TimeLike, mtime: TimeLike): Promise<void> {
     const pathStr = pathToString(path);
-    await w(asfs.utime(pathStr, timeToUnixMs(atime), timeToUnixMs(mtime)), 'utimes', pathStr);
+    await w(asfs.utime(pathStr, ...timePairToUnixMs(atime, mtime)), 'utimes', pathStr);
 }
 
 export async function lutimes(path: PathLike, atime: TimeLike, mtime: TimeLike): Promise<void> {
     const pathStr = pathToString(path);
-    await w(asfs.lutime(pathStr, timeToUnixMs(atime), timeToUnixMs(mtime)), 'lutimes', pathStr);
+    await w(asfs.lutime(pathStr, ...timePairToUnixMs(atime, mtime)), 'lutimes', pathStr);
 }
 
 // statfs

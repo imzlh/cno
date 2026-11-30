@@ -2,7 +2,7 @@
  * Node.js fs module - sync operations
  */
 
-import { Dir, toUint8Array, normalizeRwArgs, decodeBuffer, encodePathResult, toNodeStat, toNodeStatFs, toNodeDirent, parseFlags, pathToString, splitPathOrFd, removeRecursiveSync, mkdirRecursiveSync, modeToNumber, timeToUnixSeconds, timeToUnixMs, readFileFromFdSync, randomHex, readDirEntriesSync, validateOpendirOptions, validateReaddirOptions, validateFd, validateCopyFileMode, rmIsDirectoryError, lchmodEnosysError, writeAllSync, type Directory, type PathLike, type TimeLike, type Mode } from './utils';
+import { Dir, toUint8Array, normalizeRwArgs, decodeBuffer, encodePathResult, toNodeStat, toNodeStatFs, toNodeDirent, parseFlags, pathToString, splitPathOrFd, removeRecursiveSync, mkdirRecursiveSync, modeToNumber, timeToUnixSeconds, timePairToUnixMs, readFileFromFdSync, randomHex, readDirEntriesSync, validateOpendirOptions, validateReaddirOptions, validateFd, validateCopyFileMode, rmIsDirectoryError, lchmodEnosysError, writeAllSync, type Directory, type PathLike, type TimeLike, type Mode } from './utils';
 import { wrapSync } from './errno-fix';
 import { getTierLimits } from '../_internal/memory';
 import { errorCode } from '../../utils/errno';
@@ -346,7 +346,7 @@ export function lutimesSync(path: PathLike, atime: TimeLike, mtime: TimeLike): v
     // Sync C layer has no lutimes; bridge asyncfs via waitIO.
     const pathStr = pathToString(path);
     wrapSync(
-        () => engine.waitIO(waitIOQuietly(asfs.lutime(pathStr, timeToUnixMs(atime), timeToUnixMs(mtime)))),
+        () => engine.waitIO(waitIOQuietly(asfs.lutime(pathStr, ...timePairToUnixMs(atime, mtime)))),
         'lutimesSync',
         pathStr,
     );

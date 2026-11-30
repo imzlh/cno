@@ -16,6 +16,7 @@ export const asfs = nsasfs;
 export const nativeCrypto = import.meta.use('crypto');
 const algorithm = import.meta.use('algorithm');
 export const text = import.meta.use('text');
+const dateGetTime = Date.prototype.getTime;
 
 // Shared type definitions (used across _promises.ts, callbacks.ts, sync.ts, async.ts)
 
@@ -43,17 +44,22 @@ export function timeToUnixSeconds(time: TimeLike): number {
         // Node maps a negative timestamp to "now".
         return time < 0 ? Date.now() / 1000 : time;
     }
-    if (time instanceof Date) {
-        const ms = time.getTime();
-        if (Number.isFinite(ms)) return ms / 1000;
-    }
+    if (engine.isDate(time)) return Reflect.apply(dateGetTime, time, []) / 1000;
     // Node uses the literal name "time" here regardless of the parameter.
     throw withCode(new TypeError('The "time" argument must be an instance of Date or an Time in seconds.'), 'ERR_INVALID_ARG_TYPE');
 }
 
 /** Milliseconds, for the asyncfs `utime`/`lutime`/`FileHandle.utime` bindings. */
-export function timeToUnixMs(time: TimeLike): number {
-    return timeToUnixSeconds(time) * 1000;
+export function timePairToUnixMs(atime: TimeLike, mtime: TimeLike): [number, number] {
+    const atimeSeconds = timeToUnixSeconds(atime);
+    const mtimeSeconds = timeToUnixSeconds(mtime);
+    const atimeMs = atimeSeconds * 1000;
+    const mtimeMs = mtimeSeconds * 1000;
+    if ((Number.isFinite(atimeSeconds) && !Number.isFinite(atimeMs)) ||
+        (Number.isFinite(mtimeSeconds) && !Number.isFinite(mtimeMs))) {
+        throw new RangeError('atime or mtime is outside the platform timestamp range');
+    }
+    return [atimeMs, mtimeMs];
 }
 
 export function errorFromUnknown(error: unknown): Error {

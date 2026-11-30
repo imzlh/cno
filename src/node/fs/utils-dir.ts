@@ -22,7 +22,7 @@ import {
     normalizeRwArgs,
     prepareWalkRoot,
     text,
-    timeToUnixMs,
+    timePairToUnixMs,
     toNodeDirent,
     toNodeDirentAsync,
     toNodeStat,
@@ -40,7 +40,7 @@ import { fileURLToPath } from '../url';
 import { Buffer } from '../buffer';
 import path from '../path';
 import { arrayBufferBackedBytes, concatChunks } from '../_internal/buffer';
-import { toErrnoException } from '../_internal/errno';
+import { normalizeErrnoError } from '../_internal/errno';
 import { errorCode, matchesErrnoCode } from '../../utils/errno';
 import { wrapSync } from './errno-fix';
 import { sysPath } from './syspath';
@@ -568,7 +568,7 @@ export function createFileHandle(fd: number, handle: CModuleAsyncFS.FileHandle) 
         try {
             return await op();
         } catch (e) {
-            throw toErrnoException(e, syscall);
+            throw normalizeErrnoError(e, syscall);
         }
     }
 
@@ -650,7 +650,7 @@ export function createFileHandle(fd: number, handle: CModuleAsyncFS.FileHandle) 
         async chown(uid: number, gid: number) { await ensureOpen('fchown'); await native('fchown', () => handle.chown(uid, gid)); },
         async utimes(atime: TimeLike, mtime: TimeLike) {
             await ensureOpen('futimes');
-            await native('futimes', () => handle.utime(timeToUnixMs(atime), timeToUnixMs(mtime)));
+            await native('futimes', () => handle.utime(...timePairToUnixMs(atime, mtime)));
         },
         async appendFile(data: string | Uint8Array | ArrayBuffer) {
             // 'writeFile', not 'appendFile' or 'write'.

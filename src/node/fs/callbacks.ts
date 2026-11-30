@@ -2,7 +2,7 @@
  * Node.js fs module - callback-style API
  * All async operations support callback functions
  */
-import { toUint8Array, normalizeRwArgs, decodeBuffer, encodePathResult, toNodeStat, toNodeStatFs, toNodeDirentAsync, parseFlags, pathToString, splitPathOrFd, removeRecursive, retryOnBusy, mkdirRecursive, modeToNumber, timeToUnixSeconds, timeToUnixMs, readFileFromFdSync, readFileFromHandle, randomHex, createAsyncDir, createEagerAsyncDir, readDirEntries, validateOpendirOptions, validateReaddirOptions, validateFd, errorFromUnknown, validateCopyFileMode, makeAbortError, rmIsDirectoryError, lchmodEnosysError, writeAllHandle, writeAllSync, type PathLike, type TimeLike, type Mode, type Stats, type BigIntStats, type StatsFs, type Directory, type Dirent } from './utils';
+import { toUint8Array, normalizeRwArgs, decodeBuffer, encodePathResult, toNodeStat, toNodeStatFs, toNodeDirentAsync, parseFlags, pathToString, splitPathOrFd, removeRecursive, retryOnBusy, mkdirRecursive, modeToNumber, timeToUnixSeconds, timePairToUnixMs, readFileFromFdSync, readFileFromHandle, randomHex, createAsyncDir, createEagerAsyncDir, readDirEntries, validateOpendirOptions, validateReaddirOptions, validateFd, errorFromUnknown, validateCopyFileMode, makeAbortError, rmIsDirectoryError, lchmodEnosysError, writeAllHandle, writeAllSync, type PathLike, type TimeLike, type Mode, type Stats, type BigIntStats, type StatsFs, type Directory, type Dirent } from './utils';
 // `toAsyncFsErrnoException` is `toErrnoException` plus the JS-name -> libuv-name
 // correction for `err.syscall` (readdir -> scandir, utimes -> utime). Aliased so
 // every existing call site gets it; see fs/syscall-names.ts for why it is needed.
@@ -763,8 +763,7 @@ export function utimes(path: PathLike, atime: TimeLike, mtime: TimeLike, callbac
     const pathStr = pathToString(path);
     asfs.utime(
         pathStr,
-        timeToUnixMs(atime),
-        timeToUnixMs(mtime)
+        ...timePairToUnixMs(atime, mtime)
     ).then(() => callback(null), err => callback(toErrnoException(err, 'utimes', pathStr)));
 }
 
@@ -779,8 +778,7 @@ export function lutimes(path: PathLike, atime: TimeLike, mtime: TimeLike, callba
     const pathStr = pathToString(path);
     asfs.lutime(
         pathStr,
-        timeToUnixMs(atime),
-        timeToUnixMs(mtime)
+        ...timePairToUnixMs(atime, mtime)
     ).then(() => callback(null), err => callback(toErrnoException(err, 'lutimes', pathStr)));
 }
 
