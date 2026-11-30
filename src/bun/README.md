@@ -63,6 +63,14 @@ Unknown `bun:*` names fail as runtime builtins and never fall back to npm or
 network resolution. The bare `bun` module, its default export, and
 `globalThis.Bun` share one object per JavaScript context.
 
+Explicit MIME types use Bun 1.4.4's complete case-sensitive 2301-name table
+and canonical aliases. Slices inherit inferred or exact-table types, preserving
+the distinction from custom and case-normalized spellings. Path-extension
+inference remains bounded; file-backed structured clones and size-dependent
+empty-file behavior are not fully aligned. `file-mime-data.ts` retains upstream
+`src/http_types/mime_type_list.txt` at revision
+`38afee6c84fcf48c0edb2466aa4b27d287a59c30`.
+
 ## Examples
 
 ```ts

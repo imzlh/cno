@@ -6,10 +6,11 @@ import {
     toOwnedBytes,
     utf8Decode,
 } from '../utils/bytes';
-import { basename, dirname, join, toFsPath } from '../utils/path';
+import { dirname, join, toFsPath } from '../utils/path';
 import { ensureDirectory } from '../utils/fs-path';
 import { blobBytesOf } from './blob-intrinsics';
 import { isBunBytePath } from './file-path';
+import { EMPTY_CONTENT_TYPE, resolveFileContentType, resolveSliceContentType, type FileContentType } from './file-mime';
 import { fileDescriptorSink, filePathSink, type FileSink as BunFileSink } from './file-sink';
 import { openReadableFile } from './opened-file';
 import { stdioDestination, type StdioFile } from './stdio';
@@ -110,7 +111,6 @@ interface FileSlice {
 
 interface FileOptions {
     type?: string;
-    inferType?: boolean;
 }
 
 /** Internal, realm-stable BunFile brand check for other Bun polyfills. */
@@ -243,83 +243,6 @@ function parseFileOptions(value: unknown): FileOptions {
     return { type: value.type as string | undefined };
 }
 
-function normalizeContentType(value: string | undefined, path: string, inferType = true): string {
-    const type = value === undefined || value === ''
-        ? (inferType ? guessedContentType(path) : (path === '' ? 'application/octet-stream' : ''))
-        : value.toLowerCase();
-    if (!/^[\x20-\x7e]*$/.test(type)) return '';
-    if (!type.includes(';') && BUN_UTF8_TYPES.has(type)) {
-        return `${type};charset=utf-8`;
-    }
-    return type;
-}
-
-const BUN_UTF8_TYPES = new Set([
-    'application/json',
-    'text/css',
-    'text/html',
-    'text/javascript',
-    'text/plain',
-]);
-
-// Bun 1.4.4's inferred MIME values for the common extensions this adapter
-// supports. Keep the exact charset choices here instead of deriving them from
-// the broader explicit-type normalization above.
-const BUN_INFERRED_CONTENT_TYPES: Readonly<Record<string, string>> = Object.freeze(Object.assign(
-    Object.create(null) as Record<string, string>,
-    {
-        avif: 'image/avif',
-        bmp: 'image/x-ms-bmp',
-        cjs: 'text/javascript;charset=utf-8',
-        css: 'text/css;charset=utf-8',
-        csv: 'text/csv',
-        cts: 'text/javascript;charset=utf-8',
-        eot: 'application/vnd.ms-fontobject',
-        gif: 'image/gif',
-        gz: 'application/gzip',
-        htm: 'text/html;charset=utf-8',
-        html: 'text/html;charset=utf-8',
-        ico: 'image/x-icon',
-        jpeg: 'image/jpeg',
-        jpg: 'image/jpeg',
-        js: 'text/javascript;charset=utf-8',
-        json: 'application/json;charset=utf-8',
-        jsx: 'text/javascript;charset=utf-8',
-        map: 'application/json;charset=utf-8',
-        md: 'text/markdown',
-        mjs: 'text/javascript;charset=utf-8',
-        mp3: 'audio/mpeg',
-        mp4: 'video/mp4',
-        mts: 'text/javascript;charset=utf-8',
-        otf: 'font/otf',
-        pdf: 'application/pdf',
-        png: 'image/png',
-        svg: 'image/svg+xml',
-        tar: 'application/x-tar',
-        ts: 'text/javascript;charset=utf-8',
-        tsx: 'text/javascript;charset=utf-8',
-        ttf: 'font/ttf',
-        txt: 'text/plain;charset=utf-8',
-        wasm: 'application/wasm',
-        wav: 'audio/x-wav',
-        webm: 'video/webm',
-        webmanifest: 'application/manifest+json',
-        webp: 'image/webp',
-        woff: 'font/woff',
-        woff2: 'font/woff2',
-        xml: 'application/xml',
-        yaml: 'text/yaml',
-        yml: 'text/yaml',
-        zip: 'application/zip',
-    },
-));
-
-function guessedContentType(path: string): string {
-    const name = basename(path).toLowerCase();
-    const ext = name.lastIndexOf('.') >= 0 ? name.slice(name.lastIndexOf('.') + 1) : '';
-    return BUN_INFERRED_CONTENT_TYPES[ext] ?? 'application/octet-stream';
-}
-
 function toInteger(value: unknown): number {
     const number = Number(value);
     if (Number.isNaN(number) || number === 0) return 0;
@@ -390,17 +313,13 @@ function validateWriteOptions(value: unknown): BunFileWriteOptions {
 /** A lazy filesystem Blob. Path descriptors are owned; fd backings are borrowed. */
 export class BunFile extends Blob implements BunFileLike {
     #backing: FileBacking;
-    #contentType: string;
+    #contentType: FileContentType;
     #slices: readonly FileSlice[];
 
-    constructor(backing: FileBacking, options: FileOptions = {}, slices: readonly FileSlice[] = []) {
+    constructor(backing: FileBacking, contentType: FileContentType, slices: readonly FileSlice[] = []) {
         super([]);
         this.#backing = backing;
-        this.#contentType = normalizeContentType(
-            options.type,
-            backing.kind === 'path' ? backing.path : '',
-            backing.kind === 'path' && (options.inferType ?? true),
-        );
+        this.#contentType = contentType;
         this.#slices = slices;
         fileBackings.set(this, backing);
     }
@@ -422,7 +341,7 @@ export class BunFile extends Blob implements BunFileLike {
     }
 
     get type(): string {
-        return this.#contentType;
+        return this.#contentType.value;
     }
 
     get size(): number {
@@ -487,6 +406,23 @@ export class BunFile extends Blob implements BunFileLike {
 
     #needsSize(): boolean {
         return this.#slices.some(slice => slice.begin < 0 || (slice.end !== undefined && slice.end < 0));
+    }
+
+    #isKnownEmptySlice(): boolean {
+        let maximumSize = Infinity;
+        for (const { begin, end } of this.#slices) {
+            if (end === undefined) {
+                maximumSize = begin < 0 ? Math.min(maximumSize, -begin) : Math.max(maximumSize - begin, 0);
+            } else if (begin < 0) {
+                maximumSize = end < 0
+                    ? Math.max(Math.min(maximumSize, -begin) + end, 0)
+                    : Math.min(maximumSize, -begin, end);
+            } else {
+                maximumSize = Math.max((end < 0 ? maximumSize + end : Math.min(maximumSize, end)) - begin, 0);
+            }
+            if (maximumSize === 0) return true;
+        }
+        return false;
     }
 
     // Cloning and object URLs need a synchronous snapshot, not an empty base Blob.
@@ -769,6 +705,7 @@ export class BunFile extends Blob implements BunFileLike {
         if (!fileBackings.has(this)) {
             return Reflect.apply(blobSlice, this, arguments) as BunFile;
         }
+        if (this.#isKnownEmptySlice()) return new BunFile(this.#backing, EMPTY_CONTENT_TYPE, this.#slices);
         let begin: number | undefined;
         let end: number | undefined;
         let contentType: string | undefined;
@@ -794,7 +731,7 @@ export class BunFile extends Blob implements BunFileLike {
         }
         return new BunFile(
             this.#backing,
-            { type: contentType === undefined ? this.type : contentType, inferType: false },
+            resolveSliceContentType(this.#contentType, contentType),
             [...this.#slices, { begin: toInteger(begin ?? 0), end: end === undefined ? undefined : toInteger(end) }],
         );
     }
@@ -815,7 +752,7 @@ export class BunFile extends Blob implements BunFileLike {
         } catch {
             exists = false;
         }
-        return { path: this.#backing.path, exists, contentType: this.#contentType, stream: () => this.stream() };
+        return { path: this.#backing.path, exists, contentType: this.#contentType.value, stream: () => this.stream() };
     }
 
     async write(data: BunFileWriteInput, options?: { highWaterMark?: number }): Promise<number> {
@@ -1121,7 +1058,7 @@ export function file(
     const parsed = parseFileOptions(options);
     if (typeof path === 'number') {
         validateFd(path);
-        return new BunFile({ kind: 'fd', fd: path }, parsed);
+        return new BunFile({ kind: 'fd', fd: path }, resolveFileContentType(undefined, parsed.type));
     }
     if (isBunBytePath(path)) {
         const bytes = toArrayBufferBytes(path);
@@ -1142,7 +1079,9 @@ export function file(
                 'ERR_INVALID_ARG_VALUE',
             );
         }
-        return new BunFile({ kind: 'path', path: engine.decodeString(bytes) }, parsed);
+        const localPath = engine.decodeString(bytes);
+        return new BunFile({ kind: 'path', path: localPath }, resolveFileContentType(localPath, parsed.type));
     }
-    return new BunFile({ kind: 'path', path: pathFromValue(path) }, parsed);
+    const localPath = pathFromValue(path);
+    return new BunFile({ kind: 'path', path: localPath }, resolveFileContentType(localPath, parsed.type));
 }
