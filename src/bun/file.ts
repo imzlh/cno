@@ -315,6 +315,7 @@ export class BunFile extends Blob implements BunFileLike {
     #backing: FileBacking;
     #contentType: FileContentType;
     #slices: readonly FileSlice[];
+    #descriptorStream: ReadableStream<Uint8Array<ArrayBuffer>> | undefined;
 
     constructor(backing: FileBacking, contentType: FileContentType, slices: readonly FileSlice[] = []) {
         super([]);
@@ -572,7 +573,7 @@ export class BunFile extends Blob implements BunFileLike {
         if (!backing) {
             return Reflect.apply(blobStream, this, arguments) as ReadableStream<Uint8Array<ArrayBuffer>>;
         }
-        if (backing.kind === 'fd') return this.#borrowedStream();
+        if (backing.kind === 'fd') return this.#descriptorStream ??= this.#borrowedStream();
         if (chunkSize !== undefined && chunkSize !== null && typeof chunkSize !== 'number') {
             throw Object.assign(new TypeError('chunkSize must be a number'), { code: 'ERR_INVALID_ARG_TYPE' });
         }
