@@ -147,31 +147,50 @@ Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknow
 
     let reading = false;
     let ended = false;
-    let cleaned = false;
-    /* Node calls iterator.return() when the consumer bails out early (break,
-     * destroy, throw) so generators run their finally blocks and release
-     * handles; without it the source leaks. */
-    const cleanupIterator = () => {
-        if (cleaned) return;
-        cleaned = true;
-        if (typeof iterator.return !== 'function') return;
-        try {
-            const result = iterator.return();
-            if (result && typeof (result as Promise<unknown>).then === 'function') {
-                (result as Promise<unknown>).then(undefined, () => {});
-            }
-        } catch {
-            // Cleanup is best-effort; a throwing return() must not mask the
-            // original destroy reason.
+    let iteratorDone = false;
+    const originalDestroy = readable._destroy;
+    const closeIterator = async (error: Error | null): Promise<void> => {
+        if (iteratorDone) return;
+        if (error && typeof iterator.throw === 'function') {
+            const result = await iterator.throw(error);
+            await result.value;
+            if (result.done) return;
+        }
+        if (typeof iterator.return === 'function') {
+            const result = await iterator.return();
+            await result.value;
         }
     };
 
-    readable._destroy = (error, callback) => {
+    readable._destroy = function destroyFromIterator(error, callback) {
         ended = true;
-        cleanupIterator();
-        callback(error);
+        let called = false;
+        const finish = (destroyError?: Error | null) => {
+            if (called) return;
+            called = true;
+            const originalError = destroyError ?? error ?? null;
+            void closeIterator(originalError).then(
+                () => callback(originalError),
+                cleanupError => {
+                    if (!originalError || originalError === cleanupError) {
+                        callback(cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError)));
+                        return;
+                    }
+                    const error = cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError));
+                    callback(Object.assign(new AggregateError([error, originalError], error.message), { code: (error as Error & { code?: string }).code }));
+                },
+            );
+        };
+        if (typeof originalDestroy === 'function') {
+            try {
+                originalDestroy.call(this, error, finish);
+            } catch (thrown) {
+                finish(thrown instanceof Error ? thrown : new Error(String(thrown)));
+            }
+        } else {
+            finish(error);
+        }
     };
-    readable.once('end', cleanupIterator);
 
     readable._read = async () => {
         if (reading || ended) return;
@@ -180,11 +199,10 @@ Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknow
             const { value, done } = await iterator.next();
             if (done) {
                 ended = true;
-                cleaned = true;
+                iteratorDone = true;
                 readable.push(null);
             } else if (readable.destroyed) {
                 ended = true;
-                cleanupIterator();
             } else {
                 if (value === null) {
                     ended = true;
@@ -194,7 +212,6 @@ Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknow
                 readable.push(value);
             }
         } catch (err) {
-            cleaned = true;
             readable.destroy(err instanceof Error ? err : new Error(String(err)));
         } finally {
             reading = false;
@@ -369,10 +386,10 @@ Readable.prototype[Symbol.asyncIterator] = function asyncIterator(this: Readable
                     // destroy(error) has only queued its 'error' event. The
                     // iterator already reports that error through its rejected
                     // next() result, but the deferred event still needs a
-                    // listener or EventEmitter will throw it a second time.
+                    // listener. _destroy may await asynchronous cleanup, so
+                    // removing it on the next tick can race the error event.
                     const consumeDeferredError = () => {};
                     readable.once('error', consumeDeferredError);
-                    deferTick(() => readable.off('error', consumeDeferredError));
                     return Promise.reject(error);
                 }
                 return Promise.resolve({ done: true, value: undefined });
