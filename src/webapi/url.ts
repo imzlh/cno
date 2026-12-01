@@ -32,9 +32,6 @@ const denoCustomInspect = Symbol.for('Deno.customInspect');
 
 const isWindowsDriveLetter = (str: string | undefined): str is string =>
     typeof str === 'string' && /^[a-zA-Z][:|]$/.test(str);
-
-
-
 // Single-pass replace over code points (the `u` flag makes a surrogate pair
 // match as one, and a lone surrogate still hits the FFFD fallback).
 const percentEncode = (str: string, encodeSet: RegExp): string =>
@@ -192,14 +189,10 @@ class URLSearchParams implements URLSearchParams {
         }
     }
 
-    #notifyUpdate(): void {
-        this.#updateCallback?.();
-    }
-
     append(name: string, value: string): void {
         requireArguments('URLSearchParams.append', arguments.length, 2);
         this.#params.push([String(name), String(value)]);
-        this.#notifyUpdate();
+        this.#updateCallback?.();
     }
 
     delete(name: string, value?: string): void {
@@ -215,7 +208,7 @@ class URLSearchParams implements URLSearchParams {
             this.#params = this.#params.filter(([k]) => k !== nameStr);
         }
 
-        this.#notifyUpdate();
+        this.#updateCallback?.();
     }
 
     get(name: string): string | null {
@@ -269,7 +262,7 @@ class URLSearchParams implements URLSearchParams {
             this.#params.push([nameStr, valueStr]);
         }
 
-        this.#notifyUpdate();
+        this.#updateCallback?.();
     }
 
     sort(): void {
@@ -278,7 +271,7 @@ class URLSearchParams implements URLSearchParams {
             if (a[0] > b[0]) return 1;
             return 0;
         });
-        this.#notifyUpdate();
+        this.#updateCallback?.();
     }
 
     toString(): string {
@@ -324,7 +317,6 @@ class URLSearchParams implements URLSearchParams {
             callback.call(thisArg, value, key, this);
         }
     }
-
 
     [Symbol.iterator](): URLSearchParamsIterator<[string, string]> {
         return this.entries();
@@ -895,7 +887,7 @@ class URL implements globalThis.URL {
     static revokeObjectURL(url: string): void {
         unregisterObjectURL(url);
     }
-    
+
     get [Symbol.toStringTag]() {
         return 'URL';
     }

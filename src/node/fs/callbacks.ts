@@ -538,13 +538,12 @@ export function glob(
         options = undefined;
     }
     assertCallback(callback);
-    const callbackFn = callback as (error: NodeJS.ErrnoException | null, matches: string[] | GlobResult[]) => void;
     const globOptions = options as GlobOptions | undefined;
     validateGlobOptions(globOptions);
     validateGlobPatterns(pattern);
     globPaths(pattern, globOptions).then(
-        matches => callbackFn(null, matches),
-        error => callbackFn(toErrnoException(error, 'glob'), []),
+        matches => callback(null, matches),
+        error => callback(toErrnoException(error, 'glob'), []),
     );
 }
 
