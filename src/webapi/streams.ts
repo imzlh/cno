@@ -1366,7 +1366,7 @@ export class TextEncoderStream implements globalThis.TextEncoderStream {
         // the character, so a trailing high surrogate is held for the next chunk.
         let pendingHigh = '';
 
-        const readable = new ReadableStream<Uint8Array<ArrayBuffer>>({
+        this.readable = new ReadableStream<Uint8Array<ArrayBuffer>>({
             start(c) {
                 controller = c as ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
             },
@@ -1376,7 +1376,6 @@ export class TextEncoderStream implements globalThis.TextEncoderStream {
                 return writable._controller._abort(reason);
             }
         });
-        this.readable = readable;
 
         const writable = new WritableStream<string>({
             write(chunk) {
@@ -1426,7 +1425,7 @@ export class TextDecoderStream implements globalThis.TextDecoderStream {
         this.fatal = this.decoder.fatal;
         this.ignoreBOM = this.decoder.ignoreBOM;
 
-        const readable = new ReadableStream<string>({
+        this.readable = new ReadableStream<string>({
             start: (c) => {
                 this.controller = c as ReadableStreamDefaultController<string>;
             },
@@ -1436,7 +1435,6 @@ export class TextDecoderStream implements globalThis.TextDecoderStream {
                 return writable._controller._abort(reason);
             }
         });
-        this.readable = readable;
 
         const writable = new WritableStream<AllowSharedBufferSource>({
             write: (chunk) => {
