@@ -88,6 +88,7 @@ class SubprocessImpl {
     #exitCode: number | null = null;
     #signalCode: BunSignal | null = null;
     #finished = false;
+    #killed = false;
     #stdio: [null, null, null] = [null, null, null];
 
     constructor(native: CModuleProcess.ChildProcess, options: ParsedSpawnOptions) {
@@ -207,7 +208,7 @@ class SubprocessImpl {
     get exited(): Promise<number> { return this.#exited; }
     get exitCode(): number | null { return this.#exitCode; }
     get signalCode(): BunSignal | null { return this.#signalCode; }
-    get killed(): boolean { return this.#finished; }
+    get killed(): boolean { return this.#killed; }
     get connected(): boolean { return false; }
 
     kill(signal?: BunSignal): void {
@@ -217,6 +218,7 @@ class SubprocessImpl {
             return;
         }
         this.#native.kill(toNativeSignal(signal));
+        this.#killed = true;
     }
 
     ref(): void {
