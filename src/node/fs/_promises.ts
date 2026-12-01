@@ -81,6 +81,10 @@ async function readFileWithFlag(path: string, flag: string | number): Promise<Ui
     }
 }
 
+function removeRecursiveWithRetries(path: string, { maxRetries, retryDelay }: { maxRetries?: number; retryDelay?: number } = {}): Promise<void> {
+    return retryOnBusy(() => w(removeRecursive(path), 'rm', path), maxRetries, retryDelay);
+}
+
 /**
  * Collect an Iterable/AsyncIterable (including a Readable stream) of string/
  * Buffer chunks into one buffer. Returns null when `data` is not one. A string
@@ -196,12 +200,7 @@ export async function rmdir(path: PathLike, options?: { recursive?: boolean; max
     const pathStr = pathToString(path);
 
     if (options?.recursive) {
-        // Was unwrapped and unretried: Node gives ENOENT and labels this `rm`.
-        await retryOnBusy(
-            () => w(removeRecursive(pathStr), 'rm', pathStr),
-            options.maxRetries,
-            options.retryDelay,
-        );
+        await removeRecursiveWithRetries(pathStr, options);
     } else {
         await w(asfs.rmdir(pathStr), 'rmdir', pathStr);
     }
@@ -220,11 +219,7 @@ export async function rm(path: PathLike, options?: { force?: boolean; recursive?
     // Symlink-to-dir is not a directory for rm — always unlink the link.
     if (stats.isDirectory && !stats.isSymbolicLink) {
         if (!options?.recursive) throw rmIsDirectoryError(pathStr);
-        await retryOnBusy(
-            () => w(removeRecursive(pathStr), 'rm', pathStr),
-            options.maxRetries,
-            options.retryDelay,
-        );
+        await removeRecursiveWithRetries(pathStr, options);
     } else {
         await w(asfs.unlink(pathStr), 'rm', pathStr);
     }

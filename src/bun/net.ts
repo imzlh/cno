@@ -357,7 +357,6 @@ class BunSocketImpl implements BunSocket {
     }
 
     static dispose(socket: BunSocketImpl): void {
-        void socket.#conn;
         socket.end();
     }
 
@@ -738,7 +737,6 @@ class BunSocketListenerImpl implements BunSocketListener {
     }
 
     static dispose(listener: BunSocketListenerImpl): void {
-        void listener.#hostListener;
         listener.stop();
     }
 

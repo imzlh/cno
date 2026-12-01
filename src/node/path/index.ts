@@ -2,30 +2,17 @@ import { posixPathApi, win32PathApi } from './_shared';
 
 const os = import.meta.use('os');
 
-const posixCompat = posixPathApi;
-const win32Compat = win32PathApi;
 const platformPath = os.platform === 'windows' || os.platform === 'win32'
-    ? win32Compat
-    : posixCompat;
+    ? win32PathApi
+    : posixPathApi;
 
-export const sep = platformPath.sep;
-export const delimiter = platformPath.delimiter;
-export const _makeLong = platformPath._makeLong;
-export const basename = platformPath.basename;
-export const dirname = platformPath.dirname;
-export const extname = platformPath.extname;
-export const format = platformPath.format;
-export const isAbsolute = platformPath.isAbsolute;
-export const join = platformPath.join;
-export const matchesGlob = platformPath.matchesGlob;
-export const normalize = platformPath.normalize;
-export const parse = platformPath.parse;
-export const relative = platformPath.relative;
-export const resolve = platformPath.resolve;
-export const toNamespacedPath = platformPath.toNamespacedPath;
+export const {
+    sep, delimiter, _makeLong, basename, dirname, extname, format, isAbsolute, join,
+    matchesGlob, normalize, parse, relative, resolve, toNamespacedPath,
+} = platformPath;
 
-export const posix = posixCompat;
-export const win32 = win32Compat;
+export const posix = posixPathApi;
+export const win32 = win32PathApi;
 
 // Node exports the platform flavour object itself (with .posix/.win32 already
 // cross-linked on it), so `path === path.win32` holds on Windows. Rebuilding a

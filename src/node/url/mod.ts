@@ -8,7 +8,9 @@
 
 import { Buffer } from '../buffer';
 import path from '../path';
+import { decode as punyDecode, encode as punyEncode } from '../punycode/mod';
 import { getCtsBridge } from '../_internal/cts-bridge';
+import { describeReceivedCompat } from '../_internal/errors';
 
 export const URLSearchParams = globalThis.URLSearchParams;
 // The webapi boot installs URLPattern through the shared lazy accessor; normal
@@ -43,6 +45,25 @@ type UrlObject = Partial<Omit<UrlWithStringQuery, 'query'>> & {
     query?: string | Record<string, unknown> | null;
 };
 
+interface UrlFormatOptions {
+    auth?: boolean;
+    fragment?: boolean;
+    search?: boolean;
+    unicode?: boolean;
+}
+
+interface HttpOptions {
+    protocol?: string;
+    hostname?: string;
+    hash?: string;
+    search?: string;
+    pathname?: string;
+    path?: string;
+    href?: string;
+    port?: number;
+    auth?: string;
+}
+
 const SLASHED_PROTOCOLS = new Set(['http:', 'https:', 'ftp:', 'gopher:', 'file:', 'ws:', 'wss:']);
 const HOSTLESS_PROTOCOLS = new Set(['javascript:']);
 const UNSAFE_AUTH = /[/?#]/g;
@@ -50,12 +71,9 @@ const UNSAFE_AUTH = /[/?#]/g;
 function stringifyQuery(query: Record<string, unknown>): string {
     const pairs: string[] = [];
     for (const [key, value] of Object.entries(query)) {
-        if (Array.isArray(value)) {
-            for (const item of value) {
-                pairs.push(`${encodeURIComponent(key)}=${encodeURIComponent(stringifyQueryPrimitive(item))}`);
-            }
-        } else {
-            pairs.push(`${encodeURIComponent(key)}=${encodeURIComponent(stringifyQueryPrimitive(value))}`);
+        const values = Array.isArray(value) ? value : [value];
+        for (const item of values) {
+            pairs.push(`${encodeURIComponent(key)}=${encodeURIComponent(stringifyQueryPrimitive(item))}`);
         }
     }
     return pairs.join('&');
@@ -354,12 +372,7 @@ export function parse(urlStr: string, parseQueryString = false, slashesDenoteHos
     return result;
 }
 
-function formatWhatwgUrl(url: URL, options?: {
-    auth?: boolean;
-    fragment?: boolean;
-    search?: boolean;
-    unicode?: boolean;
-}): string {
+function formatWhatwgUrl(url: URL, options?: UrlFormatOptions): string {
     let href = url.href;
 
     if (options?.auth === false && (url.username || url.password)) {
@@ -388,12 +401,7 @@ function formatWhatwgUrl(url: URL, options?: {
     return href;
 }
 
-export function format(url: string | URL | UrlObject, options?: {
-    auth?: boolean;
-    fragment?: boolean;
-    search?: boolean;
-    unicode?: boolean;
-}): string {
+export function format(url: string | URL | UrlObject, options?: UrlFormatOptions): string {
     if (typeof url === 'string') {
         return formatWhatwgUrl(new URL(url), options);
     }
@@ -506,137 +514,14 @@ export function resolveObject(from: string, to: string | Url): string | Url {
     return parse(resolve(from, relative), false, true);
 }
 
-// Punycode (RFC 3492), enough for Node-compatible domain helpers.
-
-const PC_BASE = 36;
-const PC_TMIN = 1;
-const PC_TMAX = 26;
-const PC_SKEW = 38;
-const PC_DAMP = 700;
-const PC_INITIAL_BIAS = 72;
-const PC_INITIAL_N = 128;
-const PC_DELIMITER = '-';
-
-function punyAdapt(delta: number, numPoints: number, firstTime: boolean): number {
-    delta = firstTime ? Math.floor(delta / PC_DAMP) : delta >> 1;
-    delta += Math.floor(delta / numPoints);
-
-    let k = 0;
-    while (delta > ((PC_BASE - PC_TMIN) * PC_TMAX) >> 1) {
-        delta = Math.floor(delta / (PC_BASE - PC_TMIN));
-        k += PC_BASE;
-    }
-
-    return k + Math.floor(((PC_BASE - PC_TMIN + 1) * delta) / (delta + PC_SKEW));
-}
-
-function digitToBasic(digit: number): string {
-    return String.fromCharCode(digit + 22 + 75 * Number(digit < 26));
-}
-
-function basicToDigit(code: number): number {
-    if (code >= 48 && code <= 57) return code - 22;
-    if (code >= 65 && code <= 90) return code - 65;
-    if (code >= 97 && code <= 122) return code - 97;
-    return PC_BASE;
-}
-
-function punyEncode(input: string): string {
-    const codePoints = Array.from(input, ch => ch.codePointAt(0)).filter((code): code is number => code !== undefined);
-    const output: string[] = [];
-    let n = PC_INITIAL_N;
-    let delta = 0;
-    let bias = PC_INITIAL_BIAS;
-
-    for (const cp of codePoints) {
-        if (cp < 0x80) output.push(String.fromCharCode(cp));
-    }
-
-    const basicLength = output.length;
-    let handled = basicLength;
-    if (basicLength > 0) output.push(PC_DELIMITER);
-
-    while (handled < codePoints.length) {
-        let m = Infinity;
-        for (const cp of codePoints) {
-            if (cp >= n && cp < m) m = cp;
-        }
-
-        delta += (m - n) * (handled + 1);
-        n = m;
-
-        for (const cp of codePoints) {
-            if (cp < n) {
-                delta++;
-                continue;
-            }
-            if (cp !== n) continue;
-
-            let q = delta;
-            for (let k = PC_BASE; ; k += PC_BASE) {
-                const t = k <= bias ? PC_TMIN : k >= bias + PC_TMAX ? PC_TMAX : k - bias;
-                if (q < t) break;
-                output.push(digitToBasic(t + ((q - t) % (PC_BASE - t))));
-                q = Math.floor((q - t) / (PC_BASE - t));
-            }
-            output.push(digitToBasic(q));
-            bias = punyAdapt(delta, handled + 1, handled === basicLength);
-            delta = 0;
-            handled++;
-        }
-
-        delta++;
-        n++;
-    }
-
-    return output.join('');
-}
-
-function punyDecode(input: string): string {
-    const output: number[] = [];
-    const delimiter = input.lastIndexOf(PC_DELIMITER);
-    let index = 0;
-
-    if (delimiter !== -1) {
-        for (let i = 0; i < delimiter; i++) {
-            const cp = input.charCodeAt(i);
-            if (cp >= 0x80) throw new RangeError('Illegal input');
-            output.push(cp);
-        }
-        index = delimiter + 1;
-    }
-
-    let n = PC_INITIAL_N;
-    let i = 0;
-    let bias = PC_INITIAL_BIAS;
-
-    while (index < input.length) {
-        const oldi = i;
-        let w = 1;
-
-        for (let k = PC_BASE; ; k += PC_BASE) {
-            if (index >= input.length) throw new RangeError('Bad input');
-            const digit = basicToDigit(input.charCodeAt(index++));
-            if (digit >= PC_BASE) throw new RangeError('Bad input');
-            i += digit * w;
-            const t = k <= bias ? PC_TMIN : k >= bias + PC_TMAX ? PC_TMAX : k - bias;
-            if (digit < t) break;
-            w *= PC_BASE - t;
-        }
-
-        const outLen = output.length + 1;
-        bias = punyAdapt(i - oldi, outLen, oldi === 0);
-        n += Math.floor(i / outLen);
-        i %= outLen;
-        output.splice(i, 0, n);
-        i++;
-    }
-
-    return String.fromCodePoint(...output);
-}
-
 function splitDomain(domain: string): string[] {
     return domain.split(/[.\u3002\uff0e\uff61]/);
+}
+
+function stripDomainSuffix(input: string): string {
+    input = input.replace(/[\t\n\r]/g, '');
+    const stop = input.search(/[#/?\\]/);
+    return stop === -1 ? input : input.slice(0, stop);
 }
 
 // UTS-46 with UseSTD3ASCIIRules=false: only controls, space, DEL and the
@@ -663,7 +548,11 @@ function decodeALabel(label: string): string | null {
     }
     if (decoded === '' || DISALLOWED_ULABEL.test(decoded)) return null;
     // A valid A-label must re-encode to itself.
-    if (`xn--${punyEncode(decoded)}`.toLowerCase() !== label.toLowerCase()) return null;
+    try {
+        if (`xn--${punyEncode(decoded)}`.toLowerCase() !== label.toLowerCase()) return null;
+    } catch {
+        return null;
+    }
     return decoded;
 }
 
@@ -698,13 +587,10 @@ export function domainToASCII(domain: string): string {
 
     // The URL host parser strips tab/LF/CR and stops at a path/query/fragment
     // delimiter, so `a/b` yields `a` rather than failing outright.
-    input = input.replace(/[\t\n\r]/g, '');
-    const stop = input.search(/[#/?\\]/);
-    if (stop !== -1) input = input.slice(0, stop);
+    input = stripDomainSuffix(input);
     if (input === '') return '';
 
-    // Every callee is non-throwing (punyDecode's catch lives in decodeALabel),
-    // so failures flow through the `invalid` flag instead of an exception.
+    // Failures flow through the invalid flag instead of escaping.
     const labels = splitDomain(input);
     let invalid = false;
     const converted = labels.map(label => {
@@ -719,8 +605,12 @@ export function domainToASCII(domain: string): string {
             invalid = true;
             return '';
         }
-        const ascii = `xn--${punyEncode(label)}`;
-        if (ascii.length <= 63) return ascii.toLowerCase();
+        try {
+            const ascii = `xn--${punyEncode(label)}`;
+            if (ascii.length <= 63) return ascii.toLowerCase();
+        } catch {
+            // Invalid Unicode labels are rejected below.
+        }
         invalid = true;
         return '';
     });
@@ -731,9 +621,7 @@ export function domainToUnicode(domain: string): string {
     let input = String(domain);
     if (input === '') return '';
 
-    input = input.replace(/[\t\n\r]/g, '');
-    const stop = input.search(/[#/?\\]/);
-    if (stop !== -1) input = input.slice(0, stop);
+    input = stripDomainSuffix(input);
     if (input === '') return '';
 
     const converted: string[] = [];
@@ -765,24 +653,10 @@ function urlError(message: string, code: string): TypeError & { code: string } {
     return Object.assign(new TypeError(message), { code });
 }
 
-// Node's ERR_INVALID_ARG_TYPE "Received …" suffix, for the common cases.
-function describeReceived(value: unknown): string {
-    if (value === null) return 'null';
-    if (value === undefined) return 'undefined';
-    const type = typeof value;
-    if (type === 'string') return `type string ('${value as string}')`;
-    if (type === 'number' || type === 'boolean' || type === 'bigint' || type === 'symbol') {
-        return `type ${type} (${String(value)})`;
-    }
-    if (type === 'function') return `function ${(value as () => void).name}`;
-    const name = Object.getPrototypeOf(value) === null ? null : (value as object).constructor?.name;
-    return name ? `an instance of ${name}` : '[Object: null prototype] {}';
-}
-
 function invalidPathType(value: unknown, allowUrl: boolean): TypeError & { code: string } {
     const expected = allowUrl ? 'string or an instance of URL' : 'string';
     return urlError(
-        `The "path" argument must be of type ${expected}. Received ${describeReceived(value)}`,
+        `The "path" argument must be of type ${expected}. Received ${describeReceivedCompat(value)}`,
         'ERR_INVALID_ARG_TYPE',
     );
 }
@@ -995,17 +869,7 @@ export function pathToFileURL(filepath: string, options?: FileURLPathOptions): U
     return new URL(`file://${encodeFilePath(resolved)}`);
 }
 
-export function urlToHttpOptions(url: URL): {
-    protocol?: string;
-    hostname?: string;
-    hash?: string;
-    search?: string;
-    pathname?: string;
-    path?: string;
-    href?: string;
-    port?: number;
-    auth?: string;
-} {
+export function urlToHttpOptions(url: URL): HttpOptions {
     if (!isUrl(url)) {
         throw new TypeError('The "url" argument must be an instance of URL');
     }
@@ -1018,17 +882,7 @@ export function urlToHttpOptions(url: URL): {
         ? url.hostname.slice(1, -1)
         : url.hostname;
 
-    const options: {
-        protocol?: string;
-        hostname?: string;
-        hash?: string;
-        search?: string;
-        pathname?: string;
-        path?: string;
-        href?: string;
-        port?: number;
-        auth?: string;
-    } = {
+    const options: HttpOptions = {
         // Null prototype, like Node: these options objects are routinely built
         // from untrusted URLs and then probed with `opts.foo`, so an inherited
         // Object.prototype member must never answer for a missing option.

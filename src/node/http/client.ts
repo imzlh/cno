@@ -3,8 +3,7 @@
  */
 
 import {
-    applyRequestCommonOptions,
-    applyClientHeaders,
+    initializeClientRequest,
     type ClientHooks,
     type ClientRequestOptions,
     type ClientRequestState,
@@ -18,9 +17,7 @@ import {
     endRequest,
     expectsContinue,
     initClientRequestState,
-    mergeUrlOptions,
     normalizeClientRequestArgs,
-    normalizeRequestOptions,
     releaseRequestTransport,
     setRequestTimeout,
     startContinueHandshake,
@@ -28,9 +25,6 @@ import {
     formatClientRequestHeader,
 } from '../_internal/http-client';
 import {
-    anyClientChannelActive,
-    instrumentClientRequest,
-    onClientRequestCreated,
     onClientRequestStart,
 } from '../diagnostics_channel/builtins';
 import { EventEmitter } from '../events';
@@ -133,40 +127,15 @@ function initClientRequest(self: ClientRequestImpl, url: string | URL | ClientRe
     self._socketAssigned = false;
     self._response = null;
 
-    self._options = typeof url === 'string' || url instanceof URL
-        ? mergeUrlOptions<ClientRequestArgs>(url)
-        : normalizeRequestOptions(url);
-
-    // Validate the method as the caller wrote it: node reports the raw string in
-    // the error message, not an upper-cased one.
-    if (self._options.method !== undefined) validateRequestMethod(self._options.method);
-    self.method = self._options.method?.toUpperCase() || 'GET';
-    self.path = self._options.path || '/';
-    validateRequestPath(self.path);
-    self.host = self._options.hostname || self._options.host || 'localhost';
-    self.protocol = self._options.protocol || 'http:';
-    self.agent = self._options.agent ?? self._options._defaultAgent ?? globalAgent;
-
-    applyClientHeaders(self, self._options.headers);
-
-    applyRequestCommonOptions(self);
-    // Node: keepAlive agent → shouldKeepAlive true (Connection added at serialize).
-    // agent:false / keepAlive off → shouldKeepAlive false.
-    const agentKeepAlive = !!(
-        self.agent &&
-        typeof self.agent === 'object' &&
-        self.agent.options.keepAlive
+    initializeClientRequest(
+        self,
+        url,
+        options => options.protocol || 'http:',
+        options => options.agent ?? options._defaultAgent ?? globalAgent,
+        agent => !!(agent && typeof agent === 'object' && agent.options.keepAlive),
+        validateRequestMethod,
+        validateRequestPath,
     );
-    self.shouldKeepAlive = agentKeepAlive;
-
-    // Node publishes http.client.request.created at the very end of the
-    // ClientRequest constructor, and installs nothing when unsubscribed.
-    if (anyClientChannelActive()) {
-        instrumentClientRequest(self);
-        if (onClientRequestCreated.hasSubscribers) {
-            onClientRequestCreated.publish({ request: self });
-        }
-    }
 
     // Expect: 100-continue only works if the head reaches the server before the
     // body exists, so node flushes it here rather than at end().

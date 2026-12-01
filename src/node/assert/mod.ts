@@ -659,7 +659,11 @@ export async function doesNotReject(block: (() => Promise<unknown>) | Promise<un
     }
 }
 
-export function match(string: string, regexp: RegExp, message?: string | Error): void {
+function validateMatchArguments(
+    string: unknown,
+    regexp: RegExp,
+    operator: 'match' | 'doesNotMatch',
+): asserts string is string {
     // Node's shapes, measured on v24.18.0: a bad `string` is an AssertionError,
     // but a bad or missing `regexp` is a TypeError/ERR_INVALID_ARG_TYPE.
     if (typeof string !== 'string') {
@@ -667,7 +671,7 @@ export function match(string: string, regexp: RegExp, message?: string | Error):
             actual: string,
             expected: 'string',
             message: `The "string" argument must be of type string. Received ${describeValue(string)}`,
-            operator: 'match',
+            operator,
             generatedMessage: false
         });
     }
@@ -676,6 +680,10 @@ export function match(string: string, regexp: RegExp, message?: string | Error):
             `The "regexp" argument must be an instance of RegExp. Received ${describeValue(regexp)}`,
         );
     }
+}
+
+export function match(string: string, regexp: RegExp, message?: string | Error): void {
+    validateMatchArguments(string, regexp, 'match');
     if (!regexp.test(string)) {
         throw new AssertionError({
             actual: string,
@@ -689,20 +697,7 @@ export function match(string: string, regexp: RegExp, message?: string | Error):
 }
 
 export function doesNotMatch(string: string, regexp: RegExp, message?: string | Error): void {
-    if (typeof string !== 'string') {
-        throw new AssertionError({
-            actual: string,
-            expected: 'string',
-            message: `The "string" argument must be of type string. Received ${describeValue(string)}`,
-            operator: 'doesNotMatch',
-            generatedMessage: false
-        });
-    }
-    if (!(regexp instanceof RegExp)) {
-        throw invalidArgType(
-            `The "regexp" argument must be an instance of RegExp. Received ${describeValue(regexp)}`,
-        );
-    }
+    validateMatchArguments(string, regexp, 'doesNotMatch');
     if (regexp.test(string)) {
         throw new AssertionError({
             actual: string,

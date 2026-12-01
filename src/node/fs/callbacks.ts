@@ -40,15 +40,18 @@ function numberOr(value: unknown, fallback: number): number {
     return typeof value === 'number' ? value : fallback;
 }
 
+function removeRecursiveWithRetries(path: string, maxRetries?: number, retryDelay?: number): Promise<void> {
+    return retryOnBusy(
+        () => removeRecursive(path).catch(err => { throw toErrnoException(err, 'rm', path); }),
+        maxRetries,
+        retryDelay,
+    );
+}
+
 function assertCallback(callback: unknown): asserts callback is (...args: unknown[]) => void {
     if (typeof callback !== 'function') {
         throw new TypeError('The "callback" argument must be of type function');
     }
-}
-
-function runFsCallback(callback: unknown, fn: () => void): void {
-    assertCallback(callback);
-    queueMicrotask(fn);
 }
 
 function runSyncFsCallback(callback: unknown, syscall: string, operation: () => void): void {
@@ -385,11 +388,7 @@ export function rmdir(path: PathLike, options?: unknown, callback?: unknown): vo
 
     if (option.recursive) {
         // Node labels the recursive form `rm`, and honours maxRetries/retryDelay.
-        retryOnBusy(
-            () => removeRecursive(pathStr).catch(err => { throw toErrnoException(err, 'rm', pathStr); }),
-            option.maxRetries,
-            option.retryDelay,
-        ).then(() => callback(null), err => callback(err));
+        removeRecursiveWithRetries(pathStr, option.maxRetries, option.retryDelay).then(() => callback(null), err => callback(err));
     } else {
         asfs.rmdir(pathStr).then(() => callback(null), err => callback(toErrnoException(err, 'rmdir', pathStr)));
     }
@@ -412,11 +411,7 @@ export function rm(path: PathLike, options?: unknown, callback?: unknown): void 
             // Symlink-to-dir is not a directory for rm — always unlink the link.
             if (stats.isDirectory && !stats.isSymbolicLink) {
                 if (option.recursive) {
-                    retryOnBusy(
-                        () => removeRecursive(pathStr).catch(err => { throw toErrnoException(err, 'rm', pathStr); }),
-                        option.maxRetries,
-                        option.retryDelay,
-                    ).then(() => callback(null), err => callback(err));
+                    removeRecursiveWithRetries(pathStr, option.maxRetries, option.retryDelay).then(() => callback(null), err => callback(err));
                 } else {
                     callback(rmIsDirectoryError(pathStr));
                 }
@@ -726,7 +721,8 @@ export function lchmod(path: PathLike, mode: Mode, callback: NoParamCallback): v
     // Linux has no lchmod; Node throws ENOSYS on symlinks.
     const pathStr = pathToString(path);
     const parsedMode = modeToNumber(mode);
-    runFsCallback(callback, () => {
+    assertCallback(callback);
+    queueMicrotask(() => {
         let failure: NodeJS.ErrnoException | null = null;
         try {
             const st = fs.lstat(pathStr);

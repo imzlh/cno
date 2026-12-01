@@ -32,6 +32,19 @@ export function describeReceived(actual: unknown): string {
     return `type ${t}`;
 }
 
+export function describeReceivedCompat(value: unknown): string {
+    if (value === null) return 'null';
+    if (value === undefined) return 'undefined';
+    const type = typeof value;
+    if (type === 'string') return `type string ('${value as string}')`;
+    if (type === 'number' || type === 'boolean' || type === 'bigint' || type === 'symbol') {
+        return `type ${type} (${String(value)})`;
+    }
+    if (type === 'function') return `function ${(value as () => void).name}`;
+    const name = Object.getPrototypeOf(value) === null ? null : (value as object).constructor?.name;
+    return name ? `an instance of ${name}` : '[Object: null prototype] {}';
+}
+
 export function describeReceivedInstance(value: unknown): string {
     if (value === null) return 'null';
     if (value === undefined) return 'undefined';

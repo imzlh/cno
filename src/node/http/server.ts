@@ -39,7 +39,6 @@ import { flattenPrototype } from '../_internal/prototype';
 import { STATUS_CODES } from './constants';
 export type { IncomingHttpHeaders, OutgoingHttpHeader, OutgoingHttpHeaders, IncomingMessage, OutgoingMessage, ServerResponse, ListenOptions, Server, RequestListener } from './types';
 
-const http = import.meta.use('http');
 const engine = import.meta.use('engine');
 const { createServer: createHttpServer } = (import.meta.use('evbus')?.get('cno.node', 'httpInternals') ?? {}) as IOpaque;
 
@@ -58,24 +57,6 @@ function toBodyChunkBytes(chunk: unknown, encodeString: (value: string) => Uint8
     if (ArrayBuffer.isView(chunk)) return viewToUint8Array(chunk);
     if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
     throw new TypeError('The "chunk" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer');
-}
-
-function normalizeEndArgs(
-    chunk: unknown,
-    encodingOrCb?: BufferEncoding | (() => void),
-    cb?: () => void
-): { chunk: unknown; callback?: () => void } {
-    if (typeof chunk === 'function') {
-        // @ts-ignore - Function cast
-        return { chunk: undefined, callback: chunk };
-    }
-    if (typeof encodingOrCb === 'function') {
-        return { chunk, callback: encodingOrCb };
-    }
-    if (typeof cb === 'function') {
-        return { chunk, callback: cb };
-    }
-    return { chunk };
 }
 
 function createAttachedSocketQuietly(
@@ -112,8 +93,7 @@ export function createServerRequestObjects(
     timeout?: number,
     timeoutCallback?: () => void,
 ): { incoming: IncomingMessageImpl; response: ServerResponseImpl } {
-    const incoming = new IncomingMessageImpl(null);
-    incoming.socket = socket;
+    const incoming = new IncomingMessageImpl(socket);
     if (timeout !== undefined) incoming.setTimeout(timeout, timeoutCallback);
 
     const response = new ServerResponseImpl();
@@ -145,25 +125,21 @@ export interface IncomingMessageImplConstructor {
     prototype: IncomingMessageImpl;
 }
 
-function initIncomingMessage(self: IncomingMessageImpl, socket: MessageSocket | null): void {
-    Readable.call(self);
-    self.socket = socket;
-    self.httpVersion = '1.1';
-    self.httpVersionMajor = 1;
-    self.httpVersionMinor = 1;
-    self.complete = false;
-    self.headers = {};
-    self.headersDistinct = {};
-    self.rawHeaders = [];
-    self.trailers = {};
-    self.trailersDistinct = {};
-    self.rawTrailers = [];
-    self.aborted = false;
-}
-
 export const IncomingMessageImpl: IncomingMessageImplConstructor = function IncomingMessageImpl(this: IncomingMessageImpl | undefined, socket: MessageSocket | null) {
     const target: IncomingMessageImpl = this ?? Object.create(IncomingMessageImpl.prototype);
-    initIncomingMessage(target, socket);
+    Readable.call(target);
+    target.socket = socket;
+    target.httpVersion = '1.1';
+    target.httpVersionMajor = 1;
+    target.httpVersionMinor = 1;
+    target.complete = false;
+    target.headers = {};
+    target.headersDistinct = {};
+    target.rawHeaders = [];
+    target.trailers = {};
+    target.trailersDistinct = {};
+    target.rawTrailers = [];
+    target.aborted = false;
     return target;
 } as IncomingMessageImplConstructor;
 
@@ -230,27 +206,23 @@ export interface OutgoingMessageImplConstructor {
     prototype: OutgoingMessageImpl;
 }
 
-function initOutgoingMessage(self: OutgoingMessageImpl): void {
-    Writable.call(self);
-    self.socket = null;
-    self.writableEnded = false;
-    self.writableFinished = false;
-    self.headersSent = false;
-    self.sendDate = true;
-    self.finished = false;
-    self.chunkedEncoding = false;
-    // Node OutgoingMessage defaults shouldKeepAlive true (client flips off without keepAlive).
-    self.shouldKeepAlive = true;
-    self.useChunkedEncodingByDefault = true;
-
-    self._headers = {};
-    self._headerNames = new Map();
-    self._trailers = {};
-}
-
 export const OutgoingMessageImpl: OutgoingMessageImplConstructor = function OutgoingMessageImpl(this: OutgoingMessageImpl | undefined) {
     const target: OutgoingMessageImpl = this ?? Object.create(OutgoingMessageImpl.prototype);
-    initOutgoingMessage(target);
+    Writable.call(target);
+    target.socket = null;
+    target.writableEnded = false;
+    target.writableFinished = false;
+    target.headersSent = false;
+    target.sendDate = true;
+    target.finished = false;
+    target.chunkedEncoding = false;
+    // Node OutgoingMessage defaults shouldKeepAlive true (client flips off without keepAlive).
+    target.shouldKeepAlive = true;
+    target.useChunkedEncodingByDefault = true;
+
+    target._headers = {};
+    target._headerNames = new Map();
+    target._trailers = {};
     return target;
 } as OutgoingMessageImplConstructor;
 
@@ -422,18 +394,6 @@ export interface ServerResponseImplConstructor {
     prototype: ServerResponseImpl;
 }
 
-function initServerResponse(self: ServerResponseImpl): void {
-    OutgoingMessageImpl.call(self);
-    self.statusCode = 200;
-    // Node starts with undefined; empty means "fill from STATUS_CODES on send".
-    self.statusMessage = '';
-    self.strictContentLength = false;
-    self.req = null;
-
-    self._ended = false;
-    self._socketCloseListener = null;
-}
-
 function statusMessageFor(code: number, explicit?: string): string {
     if (explicit) return explicit;
     return STATUS_CODES[code] ?? 'unknown';
@@ -441,7 +401,15 @@ function statusMessageFor(code: number, explicit?: string): string {
 
 export const ServerResponseImpl: ServerResponseImplConstructor = function ServerResponseImpl(this: ServerResponseImpl | undefined) {
     const target: ServerResponseImpl = this ?? Object.create(ServerResponseImpl.prototype);
-    initServerResponse(target);
+    OutgoingMessageImpl.call(target);
+    target.statusCode = 200;
+    // Node starts with undefined; empty means "fill from STATUS_CODES on send".
+    target.statusMessage = '';
+    target.strictContentLength = false;
+    target.req = null;
+
+    target._ended = false;
+    target._socketCloseListener = null;
     return target;
 } as ServerResponseImplConstructor;
 
@@ -560,9 +528,9 @@ ServerResponseImpl.prototype.write = function write(
 };
 
 ServerResponseImpl.prototype.end = function end(this: ServerResponseImpl, chunk?: unknown, encodingOrCb?: BufferEncoding | (() => void), cb?: () => void): ServerResponseImpl {
-    const normalized = normalizeEndArgs(chunk, encodingOrCb, cb);
-    const callback = normalized.callback;
-    chunk = normalized.chunk;
+    const callback = typeof chunk === 'function'
+        ? chunk as () => void
+        : typeof encodingOrCb === 'function' ? encodingOrCb : typeof cb === 'function' ? cb : undefined;
 
     if (this._ended) {
         callback?.();

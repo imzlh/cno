@@ -7,7 +7,6 @@ import { errMsg } from '../../utils/error';
 const udp = import.meta.use('udp');
 const os = import.meta.use('os');
 const sock = import.meta.use('socket');
-const engine = import.meta.use('engine');
 
 import { EventEmitter } from '../events';
 import { Buffer } from '../buffer';
@@ -27,7 +26,6 @@ import {
     validatePort,
     validateSocketType,
     validateString,
-    viewToBytes,
 } from '../util/dgram-validate';
 
 /*
@@ -111,8 +109,9 @@ export interface SocketOptions {
 /**
  * Decorate a native bind/connect failure with the address metadata Node exposes.
  */
-function bindConnectError(err: unknown, code: string, syscall: string, detail: { address: string; port?: number }): NodeJS.ErrnoException {
+function bindConnectError(err: unknown, syscall: string, detail: { address: string; port?: number }): NodeJS.ErrnoException {
     const out = toErrnoException(err, syscall);
+    const code = out.code ?? 'UNKNOWN';
     // Non-native failures (e.g. ERR_SOCKET_DGRAM_NOT_RUNNING) keep their own message.
     const shaped = typeof Reflect.get(out, 'errno') === 'number' ? errnoError(code, syscall, detail) : out;
     Reflect.set(shaped, 'address', detail.address);
@@ -415,7 +414,7 @@ Socket.prototype._doBind = async function _doBind(this: Socket, portOrOptions?: 
         try {
             handle.bind({ ip: address, port }, flags);
         } catch (err) {
-            throw bindConnectError(err, toErrnoException(err, 'bind').code ?? 'UNKNOWN', 'bind', { address, port });
+            throw bindConnectError(err, 'bind', { address, port });
         }
         this._binding = false;
         this._bound = true;
@@ -643,7 +642,7 @@ Socket.prototype._doConnect = async function _doConnect(this: Socket, port: numb
         try {
             handle.connect({ ip: addr, port });
         } catch (err) {
-            throw bindConnectError(err, toErrnoException(err, 'connect').code ?? 'UNKNOWN', 'connect', { address: addr, port });
+            throw bindConnectError(err, 'connect', { address: addr, port });
         }
         this._connecting = false;
         this._connected = true;

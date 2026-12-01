@@ -307,11 +307,7 @@ function formatPrimitive(fn: (s: string, t: string) => string, value: unknown, c
     if (typeof value === 'bigint') return formatBigInt(fn, value, ctx.numericSeparator);
     if (typeof value === 'boolean') return fn(`${value}`, 'boolean');
     if (typeof value === 'undefined') return fn('undefined', 'undefined');
-    return fn(symbolToString(value as symbol), 'symbol');
-}
-
-function symbolToString(sym: symbol): string {
-    return Symbol.prototype.toString.call(sym);
+    return fn(Symbol.prototype.toString.call(value as symbol), 'symbol');
 }
 
 // ---------------------------------------------------------------------------
@@ -513,41 +509,24 @@ function formatTypedArray(ctx: Ctx, value: ArrayLike<unknown> & object, recurseT
     return output;
 }
 
-function formatSet(ctx: Ctx, value: Set<unknown>, recurseTimes: number): string[] {
-    const length = Reflect.apply(setSizeGetter, value, []) as number;
+function formatCollection(ctx: Ctx, value: object, recurseTimes: number, isMap: boolean): string[] {
+    const length = Reflect.apply(isMap ? mapSizeGetter : setSizeGetter, value, []) as number;
     const maxLength = ctx.maxArrayLength === null ? length : Math.min(ctx.maxArrayLength, length);
     const remaining = length - maxLength;
     const output: string[] = [];
     ctx.indentationLvl += 2;
     let i = 0;
-    // Call the intrinsic directly: a null-prototype Set has no `values` method.
-    const it = Reflect.apply(setValues, value, []) as Iterator<unknown>;
+    // Null-prototype collections have no iterator methods of their own.
+    const it = Reflect.apply(isMap ? mapEntries : setValues, value, []) as Iterator<unknown>;
     for (;;) {
         const step = it.next();
         if (step.done === true || i >= maxLength) break;
-        output.push(formatValue(ctx, step.value, recurseTimes));
-        i++;
-    }
-    if (remaining > 0) output.push(`... ${remaining} more item${remaining > 1 ? 's' : ''}`);
-    ctx.indentationLvl -= 2;
-    return output;
-}
-
-function formatMap(ctx: Ctx, value: Map<unknown, unknown>, recurseTimes: number): string[] {
-    const length = Reflect.apply(mapSizeGetter, value, []) as number;
-    const maxLength = ctx.maxArrayLength === null ? length : Math.min(ctx.maxArrayLength, length);
-    const remaining = length - maxLength;
-    const output: string[] = [];
-    ctx.indentationLvl += 2;
-    let i = 0;
-    // Call the intrinsic directly: a null-prototype Map has no `entries` method.
-    const it = Reflect.apply(mapEntries, value, []) as Iterator<[unknown, unknown]>;
-    for (;;) {
-        const step = it.next();
-        if (step.done === true || i >= maxLength) break;
-        const k = step.value[0];
-        const v = step.value[1];
-        output.push(`${formatValue(ctx, k, recurseTimes)} => ${formatValue(ctx, v, recurseTimes)}`);
+        if (isMap) {
+            const entry = step.value as [unknown, unknown];
+            output.push(`${formatValue(ctx, entry[0], recurseTimes)} => ${formatValue(ctx, entry[1], recurseTimes)}`);
+        } else {
+            output.push(formatValue(ctx, step.value, recurseTimes));
+        }
         i++;
     }
     if (remaining > 0) output.push(`... ${remaining} more item${remaining > 1 ? 's' : ''}`);
@@ -826,7 +805,7 @@ function formatProperty(
     if (type === kArrayType) return str;
 
     if (typeof key === 'symbol') {
-        name = ctx.stylize(symbolToString(key).replace(/\n/g, '\\n'), 'symbol');
+        name = ctx.stylize(Symbol.prototype.toString.call(key).replace(/\n/g, '\\n'), 'symbol');
     } else if (key === '__proto__') {
         name = "['__proto__']";
     } else if (keyStrRegExp.test(String(key))) {
@@ -990,7 +969,6 @@ function reduceToSingleString(
 // ---------------------------------------------------------------------------
 
 function getKeys(value: object, showHidden: boolean): (string | symbol)[] {
-    let keys: (string | symbol)[];
     // `getOwnPropertySymbols` fires the `ownKeys` trap, so it has to be guarded too —
     // it used to sit outside the `try` below and let a hostile Proxy escape.
     let symbols: symbol[];
@@ -999,30 +977,37 @@ function getKeys(value: object, showHidden: boolean): (string | symbol)[] {
     } catch {
         symbols = [];
     }
-    if (showHidden) {
+    const keys: (string | symbol)[] = getOwnStringKeys(value, showHidden);
+    keys.push(...getOwnSymbols(value, showHidden, symbols));
+    return keys;
+}
+
+function getOwnStringKeys(value: object, showHidden: boolean): string[] {
+    try {
+        return showHidden ? Object.getOwnPropertyNames(value) : Object.keys(value);
+    } catch {
+        return [];
+    }
+}
+
+function getOwnSymbols(value: object, showHidden = false, ownSymbols?: symbol[]): symbol[] {
+    if (ownSymbols === undefined) {
         try {
-            keys = Object.getOwnPropertyNames(value);
+            ownSymbols = Object.getOwnPropertySymbols(value);
         } catch {
-            keys = [];
+            return [];
         }
-        if (symbols.length !== 0) keys.push(...symbols);
-    } else {
+    }
+    if (showHidden) return ownSymbols;
+    const keys: symbol[] = [];
+    for (const sym of ownSymbols) {
+        let desc: PropertyDescriptor | undefined;
         try {
-            keys = Object.keys(value);
+            desc = Object.getOwnPropertyDescriptor(value, sym);
         } catch {
-            keys = [];
+            continue;
         }
-        if (symbols.length !== 0) {
-            for (const sym of symbols) {
-                let desc: PropertyDescriptor | undefined;
-                try {
-                    desc = Object.getOwnPropertyDescriptor(value, sym);
-                } catch {
-                    continue;
-                }
-                if (desc !== undefined && desc.enumerable) keys.push(sym);
-            }
-        }
+        if (desc?.enumerable) keys.push(sym);
     }
     return keys;
 }
@@ -1175,16 +1160,16 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
             const size = Reflect.apply(mapSizeGetter, value, []) as number;
             const prefix = getPrefix(constructor, tag, 'Map', `(${size})`);
             keys = getKeys(value, ctx.showHidden);
-            const bound = value as Map<unknown, unknown>;
-            formatter = ((c: Ctx, _v: object, r: number) => formatMap(c, bound, r)) as Formatter;
+            const bound = value;
+            formatter = ((c: Ctx, _v: object, r: number) => formatCollection(c, bound, r, true)) as Formatter;
             if (size === 0 && keys.length === 0) return `${prefix}{}`;
             braces = [`${prefix}{`, '}'];
         } else if (isSetObject(value)) {
             const size = Reflect.apply(setSizeGetter, value, []) as number;
             const prefix = getPrefix(constructor, tag, 'Set', `(${size})`);
             keys = getKeys(value, ctx.showHidden);
-            const bound = value as Set<unknown>;
-            formatter = ((c: Ctx, _v: object, r: number) => formatSet(c, bound, r)) as Formatter;
+            const bound = value;
+            formatter = ((c: Ctx, _v: object, r: number) => formatCollection(c, bound, r, false)) as Formatter;
             if (size === 0 && keys.length === 0) return `${prefix}{}`;
             braces = [`${prefix}{`, '}'];
         } else if (
@@ -1596,34 +1581,14 @@ function isMapObject(value: object): boolean {
 /** Own properties of an array-like that are not integer indices. */
 function getOwnNonIndexProperties(value: unknown[], showHidden: boolean): (string | symbol)[] {
     const out: (string | symbol)[] = [];
-    // Both enumerations below route through a Proxy's `ownKeys` trap.
-    let names: string[];
-    try {
-        names = showHidden ? Object.getOwnPropertyNames(value) : Object.keys(value);
-    } catch {
-        names = [];
-    }
+    const names = getOwnStringKeys(value, showHidden);
     for (const key of names) {
         // `length` is a non-enumerable own property; Node shows it as [length] under showHidden.
         if (key === 'length' && !showHidden) continue;
         if (isIntegerIndexKey(key)) continue;
         out.push(key);
     }
-    let symbols: symbol[];
-    try {
-        symbols = Object.getOwnPropertySymbols(value);
-    } catch {
-        symbols = [];
-    }
-    for (const sym of symbols) {
-        let desc: PropertyDescriptor | undefined;
-        try {
-            desc = Object.getOwnPropertyDescriptor(value, sym);
-        } catch {
-            continue;
-        }
-        if (showHidden || (desc !== undefined && desc.enumerable)) out.push(sym);
-    }
+    out.push(...getOwnSymbols(value, showHidden));
     return out;
 }
 

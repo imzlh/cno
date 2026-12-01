@@ -158,12 +158,8 @@ function applyOffsets(code: string, lineOffset?: number, columnOffset?: number):
     return lines + columns + code;
 }
 
-function compileOnly(code: string, filename: string): unknown {
-    return engine.eval(code, filename, COMPILE_FLAGS);
-}
-
 function produceBytecode(code: string, filename: string): Buffer {
-    return Buffer.from(engine.serialize(compileOnly(code, filename)));
+    return Buffer.from(engine.serialize(engine.eval(code, filename, COMPILE_FLAGS)));
 }
 
 interface ContextState {

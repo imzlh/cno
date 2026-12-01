@@ -7,14 +7,12 @@
 import { EventEmitter } from '../events';
 import { StringDecoder } from '../string_decoder';
 import { Buffer } from '../buffer';
-const os = import.meta.use('os');
-export { flattenPrototype } from '../_internal/prototype';
+import { deferTick } from '../_internal/defer-tick';
 import type {
     BaseStreamState,
     DestroyHookHost,
     DestroyStateLike,
     Duplex,
-    NextTickHost,
     PipeTrackedWritable,
     Readable,
     ReadableOptions,
@@ -24,6 +22,11 @@ import type {
     Writable,
     WritableState,
 } from './types';
+
+export { flattenPrototype } from '../_internal/prototype';
+export { deferTick };
+
+const os = import.meta.use('os');
 
 export function isAsyncIterable(value: Iterable<unknown> | AsyncIterable<unknown>): value is AsyncIterable<unknown> {
     return value !== null && value !== undefined
@@ -77,19 +80,6 @@ export function createDestroyedError(): Error & { code: string } {
 
 export function asError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
-}
-
-/* Node runs destroy/error/close emissions on the next tick so that
- * `stream.destroy(err)` never throws at the call site before the caller has had
- * a chance to attach its 'error' listener. `process` is resolved lazily: this
- * module is loaded by ../process/streams, so a static import would form a cycle. */
-export function deferTick(callback: () => void): void {
-    const host = (globalThis as { process?: NextTickHost }).process;
-    if (host && typeof host.nextTick === 'function') {
-        host.nextTick(callback);
-        return;
-    }
-    queueMicrotask(callback);
 }
 
 /* Shared tail of every destroy() override: invoke the user's `_destroy()` hook

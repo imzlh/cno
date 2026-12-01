@@ -8,11 +8,13 @@
 
 import type { EventEmitter } from '../events';
 import { normalizeErrnoError } from '../_internal/errno';
+import { deferTick } from '../_internal/defer-tick';
 import { errnoDescription, errnoName, errorCode, hasErrno, isErrorValue } from '../../utils/errno';
 export { flattenPrototype } from '../_internal/prototype';
 import type { Server, Socket, TcpNetConnectOpts } from './types';
 
 export { closeQuietly } from '../_internal/close';
+export { deferTick };
 
 const os = import.meta.use('os');
 const nativeDns = import.meta.use('dns');
@@ -97,20 +99,6 @@ export function toListenError(raw: unknown, address: string, port?: number): Err
 export function destroyWithReadError(socket: Socket, raw: unknown): void {
     if (socket._destroyed) return;
     socket.destroy(normalizeErrnoError(raw, 'read'));
-}
-
-// Node defers listen events to the next tick so `server.listen(p);
-// server.on('listening'|'error', h)` still observes them. `process` is resolved
-// lazily to avoid an import cycle.
-type NextTickHost = { nextTick?: (callback: () => void, ...args: unknown[]) => void };
-
-export function deferTick(callback: () => void): void {
-    const host = (globalThis as { process?: NextTickHost }).process;
-    if (host && typeof host.nextTick === 'function') {
-        host.nextTick(callback);
-        return;
-    }
-    queueMicrotask(callback);
 }
 
 // Emitting a listen failure inline makes the standard EADDRINUSE retry throw

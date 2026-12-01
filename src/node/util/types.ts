@@ -36,18 +36,6 @@ function hasSharedArrayBufferSlot(value: unknown): value is SharedArrayBuffer {
     try { Reflect.apply(sharedArrayBufferByteLengthGetter, value, []); return true; } catch { return false; }
 }
 
-/**
- * Reading Symbol.toStringTag runs a proxy `get` trap, which throws for a revoked
- * proxy. A type predicate must answer, not throw, so failures read as "no tag".
- */
-function toStringTag(value: object): unknown {
-    try {
-        return Reflect.get(value, Symbol.toStringTag);
-    } catch {
-        return undefined;
-    }
-}
-
 export function isAnyArrayBuffer(value: unknown): value is ArrayBuffer | SharedArrayBuffer { return engine.isArrayBuffer(value) || hasSharedArrayBufferSlot(value); }
 
 export function isArrayBuffer(value: unknown): value is ArrayBuffer { return engine.isArrayBuffer(value); }

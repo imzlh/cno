@@ -1,6 +1,7 @@
 import {
     arrayBufferBackedBytes,
     arrayBufferViewBytes,
+    concatChunks,
     nativeLittleEndian,
     sanitizeSurrogates,
     toOwnedBytes,
@@ -260,21 +261,6 @@ function normalizeRange(start: number | undefined, end: number | undefined, leng
     return { start: begin, end: Math.max(begin, finish) };
 }
 
-function closeQuietly(handle: CModuleAsyncFS.FileHandle | undefined): Promise<void> {
-    if (!handle) return Promise.resolve();
-    return handle.close().catch(() => {});
-}
-
-function concatenate(chunks: Uint8Array<ArrayBuffer>[], length: number): Uint8Array<ArrayBuffer> {
-    const output = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-        output.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return output;
-}
-
 function toArrayBufferBytes(value: ArrayBufferView | ArrayBufferLike): Uint8Array<ArrayBuffer> {
     return toOwnedBytes(arrayBufferIsView(value) ? arrayBufferViewBytes(value) : new Uint8Array(value));
 }
@@ -348,7 +334,7 @@ export class BunFile extends Blob implements BunFileLike {
     get size(): number {
         try {
             const stat = this.#statSync();
-            if (this.#backing.kind === 'fd' && !stat.isFile && !this.#hasSlices()) return Infinity;
+            if (this.#backing.kind === 'fd' && !stat.isFile && this.#slices.length === 0) return Infinity;
             const range = this.#resolveRange(stat.size);
             return range.end - range.start;
         } catch {
@@ -390,10 +376,6 @@ export class BunFile extends Blob implements BunFileLike {
         return this.#backing.kind === 'path'
             ? fs.stat(this.#backing.path)
             : fs.fstat(this.#backing.fd);
-    }
-
-    #hasSlices(): boolean {
-        return this.#slices.length > 0;
     }
 
     #resolveRange(size: number): FileRange {
@@ -467,7 +449,6 @@ export class BunFile extends Blob implements BunFileLike {
             const range = this.#resolveRange(sizeKnown ? stat.size : actualSize ?? Infinity);
             const chunks: Uint8Array<ArrayBuffer>[] = [];
             let position = positional ? range.start : 0;
-            let length = 0;
             while (position < range.end) {
                 const buffer = new Uint8Array(Math.min(BUN_FILE_CHUNK_SIZE, range.end - position));
                 const count = positional ? fs.pread(fd, buffer, position) : fs.read(fd, buffer);
@@ -475,12 +456,10 @@ export class BunFile extends Blob implements BunFileLike {
                 const skip = Math.min(count, Math.max(0, range.start - position));
                 position += count;
                 if (skip < count) {
-                    const chunk = buffer.slice(skip, count);
-                    chunks.push(chunk);
-                    length += chunk.byteLength;
+                    chunks.push(buffer.slice(skip, count));
                 }
             }
-            return concatenate(chunks, length);
+            return concatChunks(chunks);
         } finally {
             fs.close(fd);
         }
@@ -511,22 +490,20 @@ export class BunFile extends Blob implements BunFileLike {
             chunks.push(chunk);
             length += count;
         }
-        return concatenate(chunks, length);
+        return concatChunks(chunks);
     }
 
     async bytes(): Promise<Uint8Array<ArrayBuffer>> {
         if (this.#backing.kind === 'fd') return this.#readBorrowedSync(this.#backing.fd);
         const reader = this.stream().getReader();
         const chunks: Uint8Array<ArrayBuffer>[] = [];
-        let length = 0;
         try {
             while (true) {
                 const chunk = await reader.read();
                 if (chunk.done) break;
                 chunks.push(chunk.value);
-                length += chunk.value.byteLength;
             }
-            return concatenate(chunks, length);
+            return concatChunks(chunks);
         } catch (error) {
             await reader.cancel(error).catch(() => {});
             throw error;
@@ -822,8 +799,7 @@ async function inputBytes(value: unknown): Promise<Uint8Array<ArrayBuffer>> {
     if (typeof value === 'string') {
         return arrayBufferBackedBytes(engine.encodeString(sanitizeSurrogates(value)));
     }
-    if (arrayBufferIsView(value)) return toArrayBufferBytes(value);
-    if (isArrayBufferLike(value)) return toArrayBufferBytes(value);
+    if (arrayBufferIsView(value) || isArrayBufferLike(value)) return toArrayBufferBytes(value);
     if (arrayIsArray(value)) {
         if (engine.isProxy(value)) {
             return arrayBufferBackedBytes(engine.encodeString(sanitizeSurrogates(stringifyWriteInput(value))));
@@ -843,7 +819,7 @@ async function inputBytes(value: unknown): Promise<Uint8Array<ArrayBuffer>> {
             }
             if (bytes.byteLength > 0) chunks.push(bytes);
         }
-        return arrayBufferBackedBytes(algorithm.bytesConcat(chunks));
+        return concatChunks(chunks);
     }
     if (isReadableStream(value)) {
         throw new TypeError('Bun.write: ReadableStream input is not supported by this runtime');
@@ -946,7 +922,7 @@ async function writeStream(
         reader.releaseLock();
         if (stage) {
             const stagePath = stage.path;
-            await closeQuietly(stage);
+            await stage.close().catch(() => {});
             if (stagePath !== undefined) await asyncfs.unlink(stagePath).catch(() => {});
         }
     }

@@ -1,5 +1,6 @@
 import { appendPathPart, isAbsolutePath, join, resolvePath } from '../../utils/path';
 import { isWindows } from '../../utils/platform';
+import { getEnv } from '../../utils/env';
 import type { WhichOptions } from 'bun';
 
 const fs = import.meta.use('fs');
@@ -10,14 +11,6 @@ export type { WhichOptions };
 function toStringValue(value: unknown): string {
     if (typeof value === 'symbol') throw new TypeError('Cannot convert a symbol to a string');
     return String(value);
-}
-
-function getEnv(name: string): string | undefined {
-    try {
-        return os.getenv(name) ?? undefined;
-    } catch {
-        return undefined;
-    }
 }
 
 function currentDirectory(): string {

@@ -204,7 +204,6 @@ export class WASI {
 
     private _u32(ptr: number): number { return this._memoryView().getUint32(ptr, true); }
     private _wu32(ptr: number, v: number): void { this._memoryView().setUint32(ptr, v, true); }
-    private _u8(ptr: number): number { return this._memoryView().getUint8(ptr); }
     private _bytes(ptr: number, len: number): Uint8Array {
         return new Uint8Array(this._memoryBuffer(), ptr, len);
     }

@@ -5,6 +5,7 @@ import { inspect, formatNumberNoColor, formatBigIntNoColor, hasBuiltInToString }
 import type { InspectOptions } from './inspect';
 import { errnoDescription, isErrorValue, systemErrorMap, systemErrorName } from '../../utils/errno';
 import { sanitizeSurrogates } from '../../utils/bytes';
+import { getEnv } from '../../utils/env';
 
 /**
  * Node.js util module
@@ -18,14 +19,6 @@ export { types };
 
 type AnyCallable = { bivarianceHack(...args: unknown[]): unknown }['bivarianceHack'];
 type InheritableFunction = AnyCallable & { prototype: object };
-
-function readEnv(name: string): string | undefined {
-    try {
-        return os.getenv(name) ?? undefined;
-    } catch {
-        return undefined;
-    }
-}
 
 // Type checks
 
@@ -323,7 +316,7 @@ export function styleText(format: string | string[], text: string, options?: { v
 }
 
 export function debuglog(section: string, callback?: (fn: (...args: unknown[]) => void) => void): (...args: unknown[]) => void {
-    const raw = readEnv('NODE_DEBUG') ?? readEnv('DEBUG');
+    const raw = getEnv('NODE_DEBUG') ?? getEnv('DEBUG');
     if (!raw) return () => {};
     
     const enabled = raw.split(/[,\s]+/).some(part => part && (part === '*' || part.toLowerCase() === section.toLowerCase()));

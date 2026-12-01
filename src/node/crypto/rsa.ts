@@ -1,5 +1,5 @@
 import { Buffer } from '../buffer';
-import type { BinaryInput, KeyInput, KeyWithOptions } from './types';
+import type { KeyInput } from './types';
 import { toBuffer, readAsymmetricCipherArgs } from './helpers';
 
 /** RSA-OAEP encrypt/decrypt and the RSA-PSS one-shot wrappers. */

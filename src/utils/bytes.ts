@@ -66,6 +66,32 @@ export function toOwnedBytes(bytes: globalThis.Uint8Array): globalThis.Uint8Arra
     return out;
 }
 
+/** Expand valid `%XX` escapes in an already UTF-8 encoded byte sequence. */
+export function percentDecodeBytes(bytes: globalThis.Uint8Array): globalThis.Uint8Array<ArrayBuffer> {
+    const out = new globalThis.Uint8Array<ArrayBuffer>(new ArrayBuffer(bytes.byteLength));
+    let length = 0;
+    for (let index = 0; index < bytes.byteLength;) {
+        if (bytes[index] === 0x25 && index + 2 < bytes.byteLength) {
+            const highValue = hexValue(bytes[index + 1]!);
+            const lowValue = hexValue(bytes[index + 2]!);
+            if (highValue >= 0 && lowValue >= 0) {
+                out[length++] = (highValue << 4) | lowValue;
+                index += 3;
+                continue;
+            }
+        }
+        out[length++] = bytes[index++]!;
+    }
+    return length === out.length ? out : out.slice(0, length);
+}
+
+function hexValue(byte: number): number {
+    if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
+    if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10;
+    if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10;
+    return -1;
+}
+
 export function arrayBufferBackedBytes(bytes: globalThis.Uint8Array): globalThis.Uint8Array<ArrayBuffer> {
     const { buffer, byteOffset, byteLength } = byteView(bytes);
     if (engine.isArrayBuffer(buffer)) {

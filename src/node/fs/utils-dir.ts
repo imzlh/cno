@@ -21,7 +21,6 @@ import {
     needsResolve,
     normalizeRwArgs,
     prepareWalkRoot,
-    text,
     timePairToUnixMs,
     toNodeDirent,
     toNodeDirentAsync,
@@ -58,7 +57,6 @@ export function readDirEntriesSync(
     const out: DirEntryWithParent[] = [];
     const pending: string[] = [prefix];
     const root = prepareWalkRoot(pathStr);
-    const needsSysDir = walkNeedsSysDir;
 
     while (pending.length > 0) {
         const rel = pending.shift() as string;

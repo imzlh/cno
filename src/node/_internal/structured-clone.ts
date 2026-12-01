@@ -652,7 +652,7 @@ function encodeForPipe(value: unknown, seen: Map<object, unknown>): unknown {
     }
 
     throwIfNonSerializable(value);
-    const out = Array.isArray(value) ? new Array(value.length) : {};
+    const out = {};
     seen.set(value, out);
     copyEnumerableProperties(value, out, seen, encodeForPipe);
     return out;

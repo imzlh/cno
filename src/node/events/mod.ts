@@ -14,7 +14,6 @@ type EventMap<T> = Record<keyof T, EventArgs>;
 type DefaultEventMap = Record<EventName, EventArgs>;
 type EventName = string | symbol;
 type AnyListener = { bivarianceHack(...args: EventArgs): unknown }['bivarianceHack'];
-type Listener<T extends EventMap<T>, E extends EventName> = AnyListener;
 // Node stores a bare function for one listener and an array (carrying `.warned`)
 // for two or more. Once-listeners are stored as a wrapper exposing `.listener`.
 type OnceWrapper = AnyListener & { listener: AnyListener; fired?: boolean };
@@ -165,13 +164,13 @@ export interface EventEmitter<T extends EventMap<T> = DefaultEventMap> {
     _captureRejections: boolean;
     _emittingError?: boolean;
     ensureState(): void;
-    addListener<E extends EventName>(eventName: E, listener: Listener<T, E>): this;
-    on<E extends EventName>(eventName: E, listener: Listener<T, E>): this;
-    once<E extends EventName>(eventName: E, listener: Listener<T, E>): this;
-    prependListener<E extends EventName>(eventName: E, listener: Listener<T, E>): this;
-    prependOnceListener<E extends EventName>(eventName: E, listener: Listener<T, E>): this;
-    removeListener<E extends EventName>(eventName: E, listener: Listener<T, E>): this;
-    off<E extends EventName>(eventName: E, listener: Listener<T, E>): this;
+    addListener<E extends EventName>(eventName: E, listener: AnyListener): this;
+    on<E extends EventName>(eventName: E, listener: AnyListener): this;
+    once<E extends EventName>(eventName: E, listener: AnyListener): this;
+    prependListener<E extends EventName>(eventName: E, listener: AnyListener): this;
+    prependOnceListener<E extends EventName>(eventName: E, listener: AnyListener): this;
+    removeListener<E extends EventName>(eventName: E, listener: AnyListener): this;
+    off<E extends EventName>(eventName: E, listener: AnyListener): this;
     removeAllListeners(eventName?: EventName): this;
     emit<E extends EventName>(eventName: E, ...args: EventArgs): boolean;
     eventNames(): EventName[];
@@ -382,20 +381,6 @@ function isEventTarget(value: unknown): value is EventTarget {
     return typeof EventTarget === 'function' && value instanceof EventTarget;
 }
 
-function eventTargetBucket(target: EventTarget, name: EventName): EventTargetListenerEntry[] {
-    let events = eventTargetListeners.get(target);
-    if (!events) {
-        events = new Map();
-        eventTargetListeners.set(target, events);
-    }
-    let listeners = events.get(name);
-    if (!listeners) {
-        listeners = [];
-        events.set(name, listeners);
-    }
-    return listeners;
-}
-
 function captureOption(options?: boolean | AddEventListenerOptions | EventListenerOptions): boolean {
     return typeof options === 'boolean' ? options : !!options?.capture;
 }
@@ -448,7 +433,16 @@ function trackEventTargetListener(
     const signal = typeof options === 'object' ? options?.signal : undefined;
     if (signal?.aborted) return;
     const capture = captureOption(options);
-    const bucket = eventTargetBucket(target, name);
+    let events = eventTargetListeners.get(target);
+    if (!events) {
+        events = new Map();
+        eventTargetListeners.set(target, events);
+    }
+    let bucket = events.get(name);
+    if (!bucket) {
+        bucket = [];
+        events.set(name, bucket);
+    }
     if (bucket.some((entry) => entry.listener === listener && entry.capture === capture)) return;
     const entry: EventTargetListenerEntry = { listener, capture, signal };
     bucket.push(entry);
@@ -461,19 +455,16 @@ function trackEventTargetListener(
 // The hooks are ours to install; the polyfill only reads them after it loads.
 Reflect.set(globalThis, '__cnoTrackEventTargetListener', trackEventTargetListener);
 Reflect.set(globalThis, '__cnoUntrackEventTargetListener', removeTrackedEventTargetListener);
-Reflect.set(globalThis, '__cnoPatchEventTargetTracking', () => {});
 
 EventEmitter.prototype.ensureState = function ensureState(): void {
     ensureEventEmitterState(this);
 };
 
-EventEmitter.prototype.addListener = function addListener(eventName: EventName, listener: AnyListener): EventEmitter {
-    return this.on(eventName, listener);
-};
-
 EventEmitter.prototype.on = function on(eventName: EventName, listener: AnyListener): EventEmitter {
     return addListenerTo(this, eventName, listener, false, false);
 };
+
+EventEmitter.prototype.addListener = EventEmitter.prototype.on;
 
 EventEmitter.prototype.once = function once(eventName: EventName, listener: AnyListener): EventEmitter {
     return addListenerTo(this, eventName, listener, true, false);
@@ -921,10 +912,6 @@ export const EventEmitterAsyncResource: EventEmitterAsyncResourceConstructor = f
 
 Object.setPrototypeOf(EventEmitterAsyncResource, EventEmitter);
 EventEmitterAsyncResource.prototype = Object.create(EventEmitter.prototype);
-
-EventEmitterAsyncResource.prototype.emit = function emit(eventName: EventName, ...args: EventArgs): boolean {
-    return EventEmitter.prototype.emit.call(this, eventName, ...args);
-};
 
 Object.defineProperty(EventEmitterAsyncResource.prototype, 'constructor', {
     value: EventEmitterAsyncResource,

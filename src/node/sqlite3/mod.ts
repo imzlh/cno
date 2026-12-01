@@ -144,8 +144,9 @@ function splitEachArgs(args: unknown[]): { params?: unknown; rowCallback?: RowCa
     return { params, rowCallback, completeCallback };
 }
 
-function normalizeBindParams(sql: string, params?: unknown): unknown | undefined {
-    if (params === undefined || !isBindObject(params)) return params;
+function normalizeBindParams(sql: string, params?: unknown): BindParams | undefined {
+    if (params === undefined) return undefined;
+    if (!isBindObject(params)) return toSqliteParams(params);
     const normalized: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(params)) {
         if (/^[:@$]/.test(key)) {
@@ -160,27 +161,22 @@ function normalizeBindParams(sql: string, params?: unknown): unknown | undefined
             normalized[key] = value;
         }
     }
-    return normalized;
+    return toSqliteParams(normalized);
 }
 
 function bindStmt(stmt: Sqlite3Stmt, params?: unknown, sql = ''): void {
-    params = normalizeBindParams(sql, params);
-    if (params === undefined) {
-        stmt.bind();
-        return;
-    }
-    stmt.bind(toSqliteParams(params));
+    const values = normalizeBindParams(sql, params);
+    values === undefined ? stmt.bind() : stmt.bind(values);
 }
 
 function runStmt(stmt: Sqlite3Stmt, params?: unknown, sql = ''): void {
-    params = normalizeBindParams(sql, params);
-    if (params === undefined) stmt.run();
-    else stmt.run(toSqliteParams(params));
+    const values = normalizeBindParams(sql, params);
+    values === undefined ? stmt.run() : stmt.run(values);
 }
 
 function allStmt(stmt: Sqlite3Stmt, params?: unknown, sql = ''): SqliteRow[] {
-    params = normalizeBindParams(sql, params);
-    return params === undefined ? stmt.all() : stmt.all(toSqliteParams(params));
+    const values = normalizeBindParams(sql, params);
+    return values === undefined ? stmt.all() : stmt.all(values);
 }
 
 function mapRows(rows: SqliteRow[]): Record<string, unknown> {

@@ -183,18 +183,16 @@ class Immediate implements NodeJS.Immediate {
     #id = 0;
     #active = true;
     #refed = true;
-    #resource: NativeQueueResource;
 
     _destroyed = false;
 
     constructor(handle: TimerCallback, args: unknown[] = []) {
         this.handle = handle;
-        this.#resource = _createNativeQueueResource('Immediate', handle, {
+        _createNativeQueueResource('Immediate', handle, {
             resource: this,
             clearNative: timer.clearImmediate,
             onCancel: () => this.#markDestroyed(),
             onStart: resource => {
-                this.#resource = resource;
                 this.#id = timer.setImmediate(() => {
                     this.#markDestroyed();
                     resource.invoke(this, args);

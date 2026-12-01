@@ -3,27 +3,10 @@
  */
 
 import { withCode } from './errors';
+export { arrayBufferBackedBytes, concatChunks, toOwnedBytes } from '../../utils/bytes';
 
 const algorithm = import.meta.use('algorithm');
 const engine = import.meta.use('engine');
-
-export function toOwnedBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
-    const buffer = new ArrayBuffer(bytes.byteLength);
-    const out = new Uint8Array(buffer);
-    out.set(bytes);
-    return out;
-}
-
-export function arrayBufferBackedBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
-    if (bytes.buffer instanceof ArrayBuffer) {
-        return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    }
-    return toOwnedBytes(bytes);
-}
-
-export function concatChunks(chunks: Uint8Array[]): Uint8Array<ArrayBuffer> {
-    return arrayBufferBackedBytes(algorithm.bytesConcat(chunks));
-}
 
 export function describeEncoding(encoding: unknown): string {
     if (encoding === null) return 'null';

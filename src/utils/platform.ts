@@ -1,12 +1,6 @@
-const os = import.meta.use('os');
+import { getEnv } from './env';
 
-function getEnv(name: string): string | null {
-    try {
-        return os.getenv(name) ?? null;
-    } catch {
-        return null;
-    }
-}
+const os = import.meta.use('os');
 
 /** `os.platform` is CMAKE_SYSTEM_NAME lowercased; Node spells Windows 'win32'. */
 export const platform = os.platform;

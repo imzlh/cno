@@ -14,6 +14,11 @@ import {
     normalizeHeaderRecord,
     setupResponseParser,
 } from './network-debug';
+import {
+    anyClientChannelActive,
+    instrumentClientRequest,
+    onClientRequestCreated,
+} from '../diagnostics_channel/builtins';
 
 const dns = import.meta.use('dns');
 const engine = import.meta.use('engine');
@@ -114,6 +119,47 @@ export interface ClientRequestState<TTransport extends ClientTransport = ClientT
     once<E extends string | symbol>(event: E, listener: ClientEventListener): this;
     on<E extends string | symbol>(event: E, listener: ClientEventListener): this;
     off<E extends string | symbol>(event: E, listener: ClientEventListener): this;
+}
+
+export function initializeClientRequest<
+    TOptions extends ClientRequestOptions,
+    TAgent,
+    TRequest extends ClientRequestState & {
+        _options: TOptions;
+        agent: TAgent;
+        shouldKeepAlive: boolean;
+    },
+>(
+    request: TRequest,
+    url: string | URL | TOptions,
+    protocol: (options: TOptions) => string,
+    resolveAgent: (options: TOptions) => TAgent,
+    agentKeepsAlive: (agent: TAgent) => boolean,
+    validateMethod: (method: string) => void,
+    validatePath: (path: string) => void,
+): void {
+    const options = request._options = typeof url === 'string' || url instanceof URL
+        ? mergeUrlOptions<TOptions>(url)
+        : normalizeRequestOptions(url);
+
+    if (options.method !== undefined) validateMethod(options.method);
+    request.method = options.method?.toUpperCase() || 'GET';
+    request.path = options.path || '/';
+    validatePath(request.path);
+    request.host = options.hostname || options.host || 'localhost';
+    request.protocol = protocol(options);
+    request.agent = resolveAgent(options);
+
+    applyClientHeaders(request, options.headers);
+    applyRequestCommonOptions(request);
+    request.shouldKeepAlive = agentKeepsAlive(request.agent);
+
+    if (anyClientChannelActive()) {
+        instrumentClientRequest(request);
+        if (onClientRequestCreated.hasSubscribers) {
+            onClientRequestCreated.publish({ request });
+        }
+    }
 }
 
 export interface ClientHooks<TRequest extends ClientRequestState = ClientRequestState> {

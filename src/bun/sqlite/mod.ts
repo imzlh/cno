@@ -489,16 +489,9 @@ function plainRow(row: SqliteRow, safeIntegers: boolean, rowPrototype?: object):
     if (Array.isArray(row)) return row.map(value => convertInteger(value, safeIntegers));
     if (!row || typeof row !== 'object') return row;
 
-    const result: Record<string, unknown> = {};
-    for (const key of Object.keys(row)) {
-        Object.defineProperty(result, key, {
-            value: convertInteger(row[key], safeIntegers),
-            writable: true,
-            enumerable: true,
-            configurable: true,
-        });
-    }
-    if (rowPrototype) Object.setPrototypeOf(result, rowPrototype);
+    const result: Record<string, unknown> = Object.create(null);
+    for (const key of Object.keys(row)) result[key] = convertInteger(row[key], safeIntegers);
+    Object.setPrototypeOf(result, rowPrototype ?? Object.prototype);
     return result;
 }
 

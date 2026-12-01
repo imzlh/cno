@@ -33,7 +33,7 @@ function normalizeEncoding(encoding?: unknown): string | undefined {
         case 'hex': return 'hex';
         case 'ascii': return 'ascii';
     }
-    const low = ('' + encoding).toLowerCase();
+    const low = encoding.toLowerCase();
     if (low === encoding) return undefined;
     return normalizeEncoding(low);
 }
@@ -69,19 +69,14 @@ function base64ByteLength(str: string): number {
 
 // ── Encode a string to bytes for a given encoding ───────────────────────────
 
-// engine.encodeString returns a bare `0` on failure, which would make the write
-// a silent no-op; callers expect bytes or an ERR_STRING_TOO_LONG throw.
-function engineEncode(str: string): Uint8Array {
-    const bytes = engine.encodeString(str);
+// QuickJS emits WTF-8 for lone surrogates; Buffer must encode U+FFFD. A failed
+// engine encoding returns `0`, which Buffer must report as ERR_STRING_TOO_LONG.
+function utf8Encode(str: string): Uint8Array {
+    const bytes = engine.encodeString(sanitizeSurrogates(str));
     if (!(bytes instanceof Uint8Array)) {
         throw withCode(new RangeError('Invalid string length'), 'ERR_STRING_TOO_LONG');
     }
     return bytes;
-}
-
-// QuickJS emits WTF-8 for lone surrogates; Buffer must encode U+FFFD.
-function utf8Encode(str: string): Uint8Array {
-    return engineEncode(sanitizeSurrogates(str));
 }
 
 function stringToBytes(str: string, encoding: string): Uint8Array {
@@ -284,12 +279,11 @@ function requireBigInt(value: unknown): void {
 }
 
 /** Validate the 1..6 `byteLength` argument of the variable-width read/writes. */
-function checkVarByteLength(byteLength: unknown): number {
+function checkVarByteLength(byteLength: unknown): void {
     if (typeof byteLength !== 'number') invalidArgType('byteLength', 'number', byteLength);
     if (byteLength < 1 || byteLength > 6 || Math.floor(byteLength) !== byteLength) {
         boundsError(byteLength, 6, 'byteLength');
     }
-    return byteLength;
 }
 
 function checkBounds(buf: Buffer, offset: number, byteLength: number): void {
@@ -429,12 +423,10 @@ export class Buffer extends Uint8Array {
             if (type === 'Buffer' && Array.isArray(data)) return fromArrayLike(data);
         }
 
-        const objectValue = Object(value);
-
         // `valueOf` is consulted BEFORE the array-like `length` path (Node's
         // order); `new String('ab')` has both, and only the valueOf result is a
         // string. Taken only when it is a different string or object.
-        const valueOf = Reflect.get(objectValue, 'valueOf');
+        const valueOf = Reflect.get(value, 'valueOf');
         if (typeof valueOf === 'function') {
             const prim: unknown = valueOf.call(value);
             if (prim != null && prim !== value && (typeof prim === 'string' || typeof prim === 'object')) {
@@ -443,16 +435,16 @@ export class Buffer extends Uint8Array {
         }
 
         // Iterable / array-like
-        const lengthProp = Reflect.get(objectValue, 'length');
-        if (typeof lengthProp === 'number' || Symbol.iterator in objectValue) {
-            return fromArrayLike(objectValue as ArrayLike<number> | Iterable<number>);
+        const lengthProp = Reflect.get(value, 'length');
+        if (typeof lengthProp === 'number' || Symbol.iterator in value) {
+            return fromArrayLike(value as ArrayLike<number> | Iterable<number>);
         }
         // A non-numeric `length` yields an empty Buffer rather than falling
         // through to the toPrimitive path.
-        if ('length' in objectValue) return new Buffer(0);
+        if ('length' in value) return new Buffer(0);
 
         // Only reached when there is no usable valueOf and no length.
-        const toPrim = Reflect.get(objectValue, Symbol.toPrimitive);
+        const toPrim = Reflect.get(value, Symbol.toPrimitive);
         if (typeof toPrim === 'function') {
             const r = toPrim.call(value, 'string');
             if (typeof r === 'string') return fromString(r, typeof encodingOrOffset === 'string' ? encodingOrOffset : undefined);
@@ -538,7 +530,7 @@ export class Buffer extends Uint8Array {
         // Otherwise subarray surfaces as an opaque "not a function".
         if (!(a instanceof Uint8Array)) invalidArgInstance('buf1', 'Buffer or Uint8Array', a);
         if (!(b instanceof Uint8Array)) invalidArgInstance('buf2', 'Buffer or Uint8Array', b);
-        return compareBytes(a, 0, a.length, b, 0, b.length);
+        return algorithm.bytesCompare(a, b);
     }
 
     // ── Conversion ──────────────────────────────────────────────────────────
@@ -614,7 +606,10 @@ export class Buffer extends Uint8Array {
         if (targetEnd > target.length || sourceEnd > this.length) {
             throw new RangeError('Index out of range');
         }
-        return compareBytes(this, sourceStart, sourceEnd, target, targetStart, targetEnd);
+        return algorithm.bytesCompare(
+            this.subarray(sourceStart, sourceEnd),
+            target.subarray(targetStart, targetEnd),
+        );
     }
 
     // ── Copy / slice ────────────────────────────────────────────────────────
@@ -1033,15 +1028,11 @@ function fromString(string: string, encoding?: string): Buffer {
 }
 
 function fromArrayLike(arrayLike: ArrayLike<number> | Iterable<number>): Buffer {
-    const arr = Array.isArray(arrayLike) || isArrayLike(arrayLike)
+    const arr = typeof arrayLike === 'object' && arrayLike !== null && 'length' in arrayLike
         ? arrayLike
         : Array.from(arrayLike as Iterable<number>);
     const bytes = algorithm.bytesFromArrayLike(arr);
     return new Buffer(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
-}
-
-function isArrayLike(value: ArrayLike<number> | Iterable<number>): value is ArrayLike<number> {
-    return typeof value === 'object' && value !== null && 'length' in value;
 }
 
 // ── Comparison / search helpers ─────────────────────────────────────────────
@@ -1067,13 +1058,6 @@ function liveList(list: readonly Uint8Array[]): readonly Uint8Array[] {
         }
     }
     return list;
-}
-
-function compareBytes(
-    a: Uint8Array, aStart: number, aEnd: number,
-    b: Uint8Array, bStart: number, bEnd: number
-): -1 | 0 | 1 {
-    return algorithm.bytesCompare(a.subarray(aStart, aEnd), b.subarray(bStart, bEnd));
 }
 
 function bidirectionalIndexOf(

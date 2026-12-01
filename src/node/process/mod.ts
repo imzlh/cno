@@ -21,7 +21,6 @@ import path from '../path';
 import {
     nativeSignalFromNumber,
     nodeNativeSignalNumber,
-    probeProcess,
     probeProcessSignalPermission,
     unknownSignalError,
 } from '../_internal/signals';
@@ -106,7 +105,7 @@ function normalizeKillPid(pid: unknown): number {
     if (typeof pid === 'string') {
         if (pid === '') return 0;
         if (/^[+-]?\d+$/.test(pid)) return Number(pid);
-    } else if (typeof pid === 'number' && Number.isInteger(pid) && Number.isFinite(pid)) {
+    } else if (typeof pid === 'number' && Number.isInteger(pid)) {
         return pid;
     }
     throw codeError(new TypeError(
@@ -172,13 +171,9 @@ function shouldRefIpcForProcessEvent(event: string | symbol): boolean {
     return event === 'message' || event === 'disconnect';
 }
 
-function hasIpcRefListener(emitter: EventEmitter): boolean {
-    return emitter.listenerCount('message') > 0 || emitter.listenerCount('disconnect') > 0;
-}
-
 function syncIpcRef(emitter: EventEmitter): void {
     if (!_ipcChannel) return;
-    if (hasIpcRefListener(emitter)) _ipcChannel.ref();
+    if (emitter.listenerCount('message') > 0 || emitter.listenerCount('disconnect') > 0) _ipcChannel.ref();
     else _ipcChannel.unref();
 }
 
@@ -199,12 +194,6 @@ function setEnvQuietly(key: string, value: string): void {
         os.setenv(key, value);
     } catch {
     }
-}
-
-function invalidDefineProperty(message: string): TypeError {
-    const e = new TypeError(message) as TypeError & { code?: string };
-    e.code = 'ERR_INVALID_OBJECT_DEFINE_PROPERTY';
-    return e;
 }
 
 const envProxy = new Proxy(envTarget, {
@@ -249,14 +238,14 @@ const envProxy = new Proxy(envTarget, {
     defineProperty(_target, key: string | symbol, desc: PropertyDescriptor): boolean {
         const name = envToString(key);
         if ('get' in desc || 'set' in desc) {
-            throw invalidDefineProperty(
+            throw codeError(new TypeError(
                 "'process.env' does not accept an accessor(getter/setter) descriptor",
-            );
+            ), 'ERR_INVALID_OBJECT_DEFINE_PROPERTY');
         }
         if (desc.configurable !== true || desc.writable !== true || desc.enumerable !== true) {
-            throw invalidDefineProperty(
+            throw codeError(new TypeError(
                 "'process.env' only accepts a configurable, writable, and enumerable data descriptor",
-            );
+            ), 'ERR_INVALID_OBJECT_DEFINE_PROPERTY');
         }
         setEnvQuietly(name, envToString(desc.value));
         return true;
@@ -296,12 +285,11 @@ class ProcessEventEmitter extends EventEmitter {
             // Keep native and EventEmitter once listeners in sync.
             const onceListener = () => {
                 removeSignalListener(event, onceListener);
-                super.off(event, wrappedListener);
+                super.off(event, onceListener);
                 listener();
             };
-            const wrappedListener = onceListener;
             addSignalListener(event, onceListener);
-            return super.once(event, wrappedListener);
+            return super.once(event, onceListener);
         }
         const result = super.once(event, listener);
         if (shouldRefIpcForProcessEvent(event)) syncIpcRef(this);
@@ -345,15 +333,11 @@ class ProcessEventEmitter extends EventEmitter {
 const PROCESS_EE_SLOT = Symbol.for('cno.node.process.emitter');
 const PROCESS_DEFAULT_SINGLETON = Symbol.for('cno.node.process.default');
 
-function getExistingProcessDefault(): NodeJS.Process & Record<string, unknown> | null {
-    const existing = Reflect.get(globalThis, PROCESS_DEFAULT_SINGLETON);
-    if (existing && (typeof existing === 'object' || typeof existing === 'function')) {
-        return existing as NodeJS.Process & Record<string, unknown>;
-    }
-    return null;
-}
-
-const existingProcessDefault = getExistingProcessDefault();
+const slottedProcessDefault = Reflect.get(globalThis, PROCESS_DEFAULT_SINGLETON);
+const existingProcessDefault = slottedProcessDefault &&
+    (typeof slottedProcessDefault === 'object' || typeof slottedProcessDefault === 'function')
+    ? slottedProcessDefault as NodeJS.Process & Record<string, unknown>
+    : null;
 
 function isEmitterLike(value: unknown): value is EventEmitter {
     if (!value || typeof value !== 'object') return false;
@@ -438,16 +422,11 @@ function markUncaughtCaptureFailure(error: unknown): void {
     uncaughtCaptureFailures.add(error);
 }
 
-function runAdditionalUncaughtCaptureCallbacks(error: unknown): boolean {
+function dispatchUncaughtCapture(error: unknown): boolean {
     const callbacks = uncaughtCaptureState.callbacks;
     for (let i = callbacks.length - 1; i >= 0; i--) {
         if (Reflect.apply(callbacks[i], undefined, [error]) === true) return true;
     }
-    return false;
-}
-
-function dispatchUncaughtCapture(error: unknown): boolean {
-    if (runAdditionalUncaughtCaptureCallbacks(error)) return true;
     if (!uncaughtCaptureState.callback) return false;
     Reflect.apply(uncaughtCaptureState.callback, undefined, [error]);
     return true;
@@ -676,18 +655,6 @@ function normalizeExitCodeValue(value: unknown): number | undefined {
         throw new TypeError('The "code" argument must be an integer');
     }
     return n;
-}
-
-function createProcessWarning(
-    warning: string | Error,
-    options?: ProcessWarningOptions,
-): ProcessWarning {
-    const detailOptions = typeof options === 'string' ? { type: options } : options ?? {};
-    const out: ProcessWarning = warning instanceof Error ? warning : new Error(String(warning));
-    out.name = detailOptions.type ?? (out.name === 'Error' ? 'Warning' : out.name);
-    if (detailOptions.code !== undefined) out.code = detailOptions.code;
-    if (detailOptions.detail !== undefined) out.detail = detailOptions.detail;
-    return out;
 }
 
 const uname = os.uname();
@@ -1003,8 +970,7 @@ function buildJavascriptHeap(): Record<string, unknown> {
     };
 }
 
-function buildResourceUsageSection(): Record<string, unknown> {
-    const ru = resourceUsage();
+function buildResourceUsageSection(ru: NodeJS.ResourceUsage): Record<string, unknown> {
     const mem = os.memoryUsage();
     const free = mem['os.free'] ?? 0;
     const total = mem['os.total'] ?? 0;
@@ -1033,14 +999,6 @@ function buildResourceUsageSection(): Record<string, unknown> {
             writes: ru.fsWrite,
         },
     };
-}
-
-function buildLibuvHandles(): Array<Record<string, unknown>> {
-    return [
-        { type: 'tty', is_active: true, is_referenced: true, address: 'stdin' },
-        { type: 'tty', is_active: true, is_referenced: true, address: 'stdout' },
-        { type: 'tty', is_active: true, is_referenced: true, address: 'stderr' },
-    ];
 }
 
 function buildProcessReport(err?: Error, filename: string | null = null): Record<string, unknown> {
@@ -1111,7 +1069,7 @@ function buildProcessReport(err?: Error, filename: string | null = null): Record
         javascriptStack: buildJavascriptStack(err),
         javascriptHeap: buildJavascriptHeap(),
         nativeStack: [] as unknown[],
-        resourceUsage: buildResourceUsageSection(),
+        resourceUsage: buildResourceUsageSection(ru),
         uvthreadResourceUsage: {
             userCpuSeconds,
             kernelCpuSeconds,
@@ -1120,7 +1078,11 @@ function buildProcessReport(err?: Error, filename: string | null = null): Record
             kernelCpuConsumptionPercent: kernelCpuSeconds * 100,
             fsActivity: { reads: ru.fsRead, writes: ru.fsWrite },
         },
-        libuv: buildLibuvHandles(),
+        libuv: [
+            { type: 'tty', is_active: true, is_referenced: true, address: 'stdin' },
+            { type: 'tty', is_active: true, is_referenced: true, address: 'stdout' },
+            { type: 'tty', is_active: true, is_referenced: true, address: 'stderr' },
+        ],
         workers: [] as unknown[],
         environmentVariables: reportState.excludeEnv ? {} : collectEnvForReport(),
         userLimits: {
@@ -1143,7 +1105,7 @@ function resolveReportFilename(file?: string): { path: string; name: string } {
     const configuredDir = reportState.directory || '';
     const configuredName = reportState.filename || '';
 
-    if (file && typeof file === 'string' && file.length > 0) {
+    if (file) {
         if (isAbsolutePath(file)) {
             return { path: file, name: basename(file) || file };
         }
@@ -1229,7 +1191,11 @@ function formatWarning(warning: ProcessWarning): string {
 }
 
 export function emitWarning(warning: string | Error, options?: ProcessWarningOptions): void {
-    const normalized = createProcessWarning(warning, options);
+    const detailOptions = typeof options === 'string' ? { type: options } : options ?? {};
+    const normalized: ProcessWarning = warning instanceof Error ? warning : new Error(String(warning));
+    normalized.name = detailOptions.type ?? (normalized.name === 'Error' ? 'Warning' : normalized.name);
+    if (detailOptions.code !== undefined) normalized.code = detailOptions.code;
+    if (detailOptions.detail !== undefined) normalized.detail = detailOptions.detail;
     nextTick(() => {
         processEE.emit('warning', normalized);
         if (normalized.name === 'DeprecationWarning' && noDeprecation) return;
@@ -1237,21 +1203,10 @@ export function emitWarning(warning: string | Error, options?: ProcessWarningOpt
     });
 }
 
-function getuidImpl(): number {
-    return os.userInfo.userId;
-}
-
-function getgidImpl(): number {
-    return os.userInfo.groupId;
-}
-
-function geteuidImpl(): number {
-    return os.userInfo.userId;
-}
-
-function getegidImpl(): number {
-    return os.userInfo.groupId;
-}
+const getuidImpl = () => os.userInfo.userId;
+const getgidImpl = () => os.userInfo.groupId;
+const geteuidImpl = () => os.userInfo.userId;
+const getegidImpl = () => os.userInfo.groupId;
 
 function unsupported(name: string): never {
     throw new Error(`${name} is not supported`);
@@ -1815,10 +1770,7 @@ export function send(message: unknown, sendHandleOrCallback?: unknown, optionsOr
         const err = Object.assign(new Error('IPC channel is not established'), {
             code: 'ERR_IPC_CHANNEL_CLOSED',
         });
-        if (cb) {
-            queueMicrotask(() => cb(err));
-            return false;
-        }
+        if (cb) queueMicrotask(() => cb(err));
         return false;
     }
 

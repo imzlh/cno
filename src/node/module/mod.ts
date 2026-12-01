@@ -162,15 +162,7 @@ function makeRequire(parentPath: string): NodeJS.Require {
 }
 
 export function createRequireFromURL(url: string | URL): NodeJS.Require {
-    if (url instanceof URL) {
-        return createRequire(fileURLToPath(url));
-    }
-    // Already a filesystem path (no scheme)
-    if (!url.includes('://')) {
-        return createRequire(url);
-    }
-    // Has a scheme — convert via fileURLToPath which handles file:/npm:/jsr: etc.
-    return createRequire(fileURLToPath(url));
+    return createRequire(url instanceof URL || url.includes('://') ? fileURLToPath(url) : url);
 }
 
 function requireFromCwd(): NodeJS.Require {

@@ -13,6 +13,8 @@ type DigestState = {
     copy(): DigestState;
 };
 
+type DigestStateBase = Pick<DigestState, 'update' | 'digest'>;
+
 const streamingHashFactories: Record<string, () => DigestState> = {
     md5: crypto.createMd5,
     ripemd160: crypto.createRipemd160,
@@ -40,30 +42,29 @@ export function bufferedDigest(fn: (data: Uint8Array) => ArrayBuffer, seed: Uint
     };
 }
 
-class HashImpl extends Transform implements Hash {
-    private readonly state: DigestState;
-    private finalized = false;
+class DigestTransform<State extends DigestStateBase> extends Transform {
+    protected readonly state: State;
+    protected finalized = false;
 
-    constructor(state: DigestState, options?: TransformOptions) {
+    constructor(state: State, options?: TransformOptions) {
         super(options);
         this.state = state;
     }
 
-    update(input: BinaryInput, encoding?: string): Hash {
+    update(input: BinaryInput, encoding?: string): this {
         if (this.finalized) throw createDigestAlreadyCalledError();
         this.state.update(toBuffer(input, encoding));
         return this;
     }
 
     digest(encoding?: string): Uint8Array | string {
-        if (this.finalized) throw createDigestAlreadyCalledError();
+        if (this.finalized) return this.digestAfterFinalized(encoding);
         this.finalized = true;
         return encodeOutput(this.state.digest(), encoding);
     }
 
-    copy(options?: TransformOptions): Hash {
-        if (this.finalized) throw createDigestAlreadyCalledError();
-        return new HashImpl(this.state.copy(), options);
+    protected digestAfterFinalized(_encoding?: string): Uint8Array | string {
+        throw createDigestAlreadyCalledError();
     }
 
     _transform(chunk: unknown, encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
@@ -81,6 +82,13 @@ class HashImpl extends Transform implements Hash {
         } catch (error) {
             callback(asError(error));
         }
+    }
+}
+
+class HashImpl extends DigestTransform<DigestState> implements Hash {
+    copy(options?: TransformOptions): Hash {
+        if (this.finalized) throw createDigestAlreadyCalledError();
+        return new HashImpl(this.state.copy(), options);
     }
 }
 
@@ -144,44 +152,10 @@ type HmacState = {
     digest(): ArrayBuffer;
 };
 
-class HmacImpl extends Transform implements Hmac {
-    private readonly state: HmacState;
-    private finalized = false;
-
-    constructor(state: HmacState, options?: TransformOptions) {
-        super(options);
-        this.state = state;
-    }
-
-    update(input: BinaryInput, encoding?: string): Hmac {
-        if (this.finalized) throw createDigestAlreadyCalledError();
-        this.state.update(toBuffer(input, encoding));
-        return this;
-    }
-
-    // Node's Hmac (unlike Hash) does not throw on digest-after-digest; it
-    // returns empty output, because OpenSSL frees the context on first final.
-    digest(encoding?: string): Uint8Array | string {
-        if (this.finalized) return encodeOutput(new ArrayBuffer(0), encoding);
-        this.finalized = true;
-        return encodeOutput(this.state.digest(), encoding);
-    }
-
-    _transform(chunk: unknown, encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
-        try {
-            this.update(chunk as BinaryInput, encoding);
-            callback();
-        } catch (error) {
-            callback(asError(error));
-        }
-    }
-
-    _flush(callback: (error?: Error | null, data?: unknown) => void): void {
-        try {
-            callback(null, this.digest());
-        } catch (error) {
-            callback(asError(error));
-        }
+class HmacImpl extends DigestTransform<HmacState> implements Hmac {
+    // Node's Hmac (unlike Hash) returns empty output on digest-after-digest.
+    protected digestAfterFinalized(encoding?: string): Uint8Array | string {
+        return encodeOutput(new ArrayBuffer(0), encoding);
     }
 }
 

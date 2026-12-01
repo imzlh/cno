@@ -15,8 +15,7 @@ import {
 } from '../tls';
 import type { TlsServerOptions, PeerCertificate } from '../tls';
 import {
-    applyRequestCommonOptions,
-    applyClientHeaders,
+    initializeClientRequest,
     type AgentLike,
     type ClientHooks,
     type ClientRequestState,
@@ -29,9 +28,7 @@ import {
     emitRequestClose,
     endRequest,
     initClientRequestState,
-    mergeUrlOptions,
     normalizeClientRequestArgs,
-    normalizeRequestOptions,
     releaseRequestTransport,
     setRequestTimeout,
     writeRequest,
@@ -61,9 +58,6 @@ import { arrayBufferBackedBytes } from '../_internal/buffer';
 import { dispatchServerRequest } from '../_internal/server-request-runtime';
 import { createServerRequestParser, type ParsedServerRequest } from '../_internal/server-request-parser';
 import {
-    anyClientChannelActive,
-    instrumentClientRequest,
-    onClientRequestCreated,
     onClientRequestStart,
     onServerRequestStart,
     onServerResponseCreated,
@@ -569,36 +563,15 @@ function initHttpsClientRequest(self: HttpsClientRequest, url: string | URL | Re
     OutgoingMessageImpl.call(self);
     initClientRequestState(self, cb);
 
-    self._options = typeof url === 'string' || url instanceof URL
-        ? mergeUrlOptions<RequestOptions>(url)
-        : normalizeRequestOptions(url);
-
-    if (self._options.method !== undefined) validateRequestMethod(self._options.method);
-    self.method = self._options.method?.toUpperCase() || 'GET';
-    self.path = self._options.path || '/';
-    validateRequestPath(self.path);
-    self.host = self._options.hostname || self._options.host || 'localhost';
-    self.protocol = 'https:';
-    self.agent = self._options.agent ?? globalAgent;
-
-    applyClientHeaders(self, self._options.headers);
-
-    applyRequestCommonOptions(self);
-    const agentKeepAlive = !!(
-        self.agent &&
-        typeof self.agent === 'object' &&
-        self.agent.options?.keepAlive
+    initializeClientRequest(
+        self,
+        url,
+        () => 'https:',
+        options => options.agent ?? globalAgent,
+        agent => !!(agent && typeof agent === 'object' && agent.options?.keepAlive),
+        validateRequestMethod,
+        validateRequestPath,
     );
-    self.shouldKeepAlive = agentKeepAlive;
-
-    // Node's https.request returns a plain http.ClientRequest, so the same four
-    // http.client.* channels apply to https unchanged.
-    if (anyClientChannelActive()) {
-        instrumentClientRequest(self);
-        if (onClientRequestCreated.hasSubscribers) {
-            onClientRequestCreated.publish({ request: self });
-        }
-    }
 }
 
 const HttpsClientRequest: HttpsClientRequestConstructor = function HttpsClientRequest(

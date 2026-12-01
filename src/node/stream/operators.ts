@@ -179,10 +179,10 @@ function mapOperator(
     validateInteger(highWaterMark, 'options.highWaterMark', 0);
 
     highWaterMark += concurrency;
+    const stream = this;
 
-    return (async function* map(this: StreamLike) {
+    return (async function* map() {
         const signal = AbortSignal.any([options?.signal].filter(Boolean) as AbortSignal[]);
-        const stream = this;
         const queue: unknown[] = [];
         const signalOpt = { signal };
 
@@ -281,7 +281,7 @@ function mapOperator(
                 pending.resume = null;
             }
         }
-    }).call(this);
+    })();
 }
 
 /* ---------------------------------------------- filter / flatMap / take --- */
@@ -301,7 +301,7 @@ function flatMapOperator(this: StreamLike, fn: AnyFn, options?: OperatorOptions)
         for await (const val of values) {
             yield* (val as Iterable<unknown>);
         }
-    }).call(this);
+    })();
 }
 
 function takeOperator(this: StreamLike, count: unknown, options?: OperatorOptions): AsyncGenerator<unknown> {
@@ -802,21 +802,18 @@ export function installStreamOperators(deps: OperatorDeps): void {
 
     const installed: Record<string, AnyFn> = {};
 
-    for (const [name, op] of Object.entries(streamReturning)) {
-        installed[name] = function fn(this: StreamLike, ...args: unknown[]): unknown {
-            if (new.target) throw ERR_ILLEGAL_CONSTRUCTOR();
-            return deps.readableFrom(op.apply(this, args) as AsyncIterable<unknown>);
-        } as AnyFn;
-        Object.defineProperty(installed[name], 'name', { value: name, configurable: true });
+    function installSet(operators: Record<string, AnyFn>, wrap: (value: unknown) => unknown): void {
+        for (const [name, op] of Object.entries(operators)) {
+            installed[name] = function fn(this: StreamLike, ...args: unknown[]): unknown {
+                if (new.target) throw ERR_ILLEGAL_CONSTRUCTOR();
+                return wrap(op.apply(this, args));
+            } as AnyFn;
+            Object.defineProperty(installed[name], 'name', { value: name, configurable: true });
+        }
     }
 
-    for (const [name, op] of Object.entries(promiseReturning)) {
-        installed[name] = function fn(this: StreamLike, ...args: unknown[]): unknown {
-            if (new.target) throw ERR_ILLEGAL_CONSTRUCTOR();
-            return op.apply(this, args);
-        } as AnyFn;
-        Object.defineProperty(installed[name], 'name', { value: name, configurable: true });
-    }
+    installSet(streamReturning, value => deps.readableFrom(value as AsyncIterable<unknown>));
+    installSet(promiseReturning, value => value);
 
     installed.iterator = function iterator(
         this: StreamLike,

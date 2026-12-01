@@ -165,40 +165,25 @@ export function isAddressAnswer(answer: CModuleDNS.DNSAnswer): answer is CModule
     return (answer.type === dns.A || answer.type === dns.AAAA) && 'address' in answer;
 }
 
-function isCnameAnswer(answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.CNameAnswer {
-    return answer.type === dns.CNAME;
+function isAnswerType<T extends CModuleDNS.DNSAnswer['type']>(
+    answer: CModuleDNS.DNSAnswer,
+    type: T,
+): answer is Extract<CModuleDNS.DNSAnswer, { type: T }> {
+    return answer.type === type;
 }
 
-function isCaaAnswer(answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.CaaAnswer {
-    return answer.type === dns.CAA;
+function answersOfType<T extends CModuleDNS.DNSAnswer['type']>(
+    answers: readonly CModuleDNS.DNSAnswer[],
+    type: T,
+): Extract<CModuleDNS.DNSAnswer, { type: T }>[] {
+    return answers.filter((answer): answer is Extract<CModuleDNS.DNSAnswer, { type: T }> => isAnswerType(answer, type));
 }
 
-function isMxAnswer(answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.MxAnswer {
-    return answer.type === dns.MX;
-}
-
-function isNaptrAnswer(answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.NaptrAnswer {
-    return answer.type === dns.NAPTR;
-}
-
-function isNsAnswer(answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.NsAnswer {
-    return answer.type === dns.NS;
-}
-
-function isPtrAnswer(answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.PtrAnswer {
-    return answer.type === dns.PTR;
-}
-
-function isSoaAnswer(answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.SoaAnswer {
-    return answer.type === dns.SOA;
-}
-
-function isSrvAnswer(answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.SrvAnswer {
-    return answer.type === dns.SRV;
-}
-
-export function isTxtAnswer(answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.TxtAnswer {
-    return answer.type === dns.TXT;
+function firstAnswerOfType<T extends CModuleDNS.DNSAnswer['type']>(
+    answers: readonly CModuleDNS.DNSAnswer[],
+    type: T,
+): Extract<CModuleDNS.DNSAnswer, { type: T }> | undefined {
+    return answers.find((answer): answer is Extract<CModuleDNS.DNSAnswer, { type: T }> => isAnswerType(answer, type));
 }
 
 function invalidArgType(message: string): TypeError & { code: string } {
@@ -705,18 +690,18 @@ function shapeAnyAnswers(answers: readonly CModuleDNS.DNSAnswer[]): NodeAnyRecor
     for (const answer of answers) {
         if (isAddressAnswer(answer) && answer.type === dns.A) records.push({ type: 'A', address: answer.address, ttl: answer.ttl });
         else if (isAddressAnswer(answer) && answer.type === dns.AAAA) records.push({ type: 'AAAA', address: answer.address, ttl: answer.ttl });
-        else if (isCaaAnswer(answer)) records.push({ type: 'CAA', ...caaRecord(answer) });
-        else if (isCnameAnswer(answer)) records.push({ type: 'CNAME', value: answer.cname });
-        else if (isMxAnswer(answer)) records.push({ type: 'MX', priority: answer.priority, exchange: answer.exchange });
-        else if (isNaptrAnswer(answer)) records.push({
+        else if (isAnswerType(answer, dns.CAA)) records.push({ type: 'CAA', ...caaRecord(answer) });
+        else if (isAnswerType(answer, dns.CNAME)) records.push({ type: 'CNAME', value: answer.cname });
+        else if (isAnswerType(answer, dns.MX)) records.push({ type: 'MX', priority: answer.priority, exchange: answer.exchange });
+        else if (isAnswerType(answer, dns.NAPTR)) records.push({
             type: 'NAPTR', flags: answer.flags, service: answer.services, regexp: answer.regexp,
             replacement: answer.replacement, order: answer.order, preference: answer.preference,
         });
-        else if (isNsAnswer(answer)) records.push({ type: 'NS', value: answer.ns });
-        else if (isPtrAnswer(answer)) records.push({ type: 'PTR', value: answer.ptr });
-        else if (isSoaAnswer(answer)) records.push({ type: 'SOA', ...soaRecord(answer) });
-        else if (isSrvAnswer(answer)) records.push({ type: 'SRV', ...srvRecord(answer) });
-        else if (isTxtAnswer(answer)) records.push({ type: 'TXT', entries: txtEntries(answer) });
+        else if (isAnswerType(answer, dns.NS)) records.push({ type: 'NS', value: answer.ns });
+        else if (isAnswerType(answer, dns.PTR)) records.push({ type: 'PTR', value: answer.ptr });
+        else if (isAnswerType(answer, dns.SOA)) records.push({ type: 'SOA', ...soaRecord(answer) });
+        else if (isAnswerType(answer, dns.SRV)) records.push({ type: 'SRV', ...srvRecord(answer) });
+        else if (isAnswerType(answer, dns.TXT)) records.push({ type: 'TXT', entries: txtEntries(answer) });
     }
     return records;
 }
@@ -738,21 +723,21 @@ export function shapeAnswers(rrtype: Rrtype, answers: readonly CModuleDNS.DNSAns
 export function shapeAnswers(rrtype: Rrtype, answers: readonly CModuleDNS.DNSAnswer[]): ShapedDnsAnswers {
     if (rrtype === 'A') return answers.filter(isAddressAnswer).filter(answer => answer.type === dns.A).map(answer => answer.address);
     if (rrtype === 'AAAA') return answers.filter(isAddressAnswer).filter(answer => answer.type === dns.AAAA).map(answer => answer.address);
-    if (rrtype === 'CNAME') return answers.filter(isCnameAnswer).map(answer => answer.cname);
-    if (rrtype === 'CAA') return answers.filter(isCaaAnswer).map(caaRecord);
-    if (rrtype === 'MX') return answers.filter(isMxAnswer).map(answer => ({ priority: answer.priority, exchange: answer.exchange }));
-    if (rrtype === 'NAPTR') return answers.filter(isNaptrAnswer).map(answer => ({
+    if (rrtype === 'CNAME') return answersOfType(answers, dns.CNAME).map(answer => answer.cname);
+    if (rrtype === 'CAA') return answersOfType(answers, dns.CAA).map(caaRecord);
+    if (rrtype === 'MX') return answersOfType(answers, dns.MX).map(answer => ({ priority: answer.priority, exchange: answer.exchange }));
+    if (rrtype === 'NAPTR') return answersOfType(answers, dns.NAPTR).map(answer => ({
         flags: answer.flags, service: answer.services, regexp: answer.regexp, replacement: answer.replacement,
         order: answer.order, preference: answer.preference,
     }));
-    if (rrtype === 'NS') return answers.filter(isNsAnswer).map(answer => answer.ns);
-    if (rrtype === 'PTR') return answers.filter(isPtrAnswer).map(answer => answer.ptr);
+    if (rrtype === 'NS') return answersOfType(answers, dns.NS).map(answer => answer.ns);
+    if (rrtype === 'PTR') return answersOfType(answers, dns.PTR).map(answer => answer.ptr);
     if (rrtype === 'SOA') {
-        const answer = answers.find(isSoaAnswer);
+        const answer = firstAnswerOfType(answers, dns.SOA);
         return answer ? soaRecord(answer) : null;
     }
-    if (rrtype === 'SRV') return answers.filter(isSrvAnswer).map(srvRecord);
-    if (rrtype === 'TXT') return answers.filter(isTxtAnswer).map(txtEntries);
+    if (rrtype === 'SRV') return answersOfType(answers, dns.SRV).map(srvRecord);
+    if (rrtype === 'TXT') return answersOfType(answers, dns.TXT).map(txtEntries);
     return shapeAnyAnswers(answers);
 }
 
@@ -797,8 +782,6 @@ export function normalizeResolverOptions(options: unknown): NormalizedResolverOp
 export class ResolverQuery {
     private readonly pending = new Set<AbortableDnsQuery>();
     private servers: string[] | undefined;
-    private localAddressV4?: string;
-    private localAddressV6?: string;
     readonly timeout: number;
     readonly tries: number;
     readonly maxTimeout: number;
@@ -820,22 +803,17 @@ export class ResolverQuery {
         this.servers = normalizeServers(servers);
     }
 
-    /**
-     * Records the requested source addresses after Node's validation rules.
-     * cno's resolver cannot bind a source address, so this is parity-only.
-     */
+    /** cno validates Node's options but cannot bind a source address. */
     setLocalAddress(ipv4?: string, ipv6?: string): void {
         if (ipv4 !== undefined) {
             if (typeof ipv4 !== 'string' || !isIPv4(ipv4)) {
                 throw invalidIpAddress(`Invalid IP address: ${String(ipv4)}`);
             }
-            this.localAddressV4 = ipv4;
         }
         if (ipv6 !== undefined) {
             if (typeof ipv6 !== 'string' || !isIPv6(ipv6)) {
                 throw invalidIpAddress(`Invalid IP address: ${String(ipv6)}`);
             }
-            this.localAddressV6 = ipv6;
         }
     }
 

@@ -126,10 +126,6 @@ function isRecord(value: unknown): value is Record<PropertyKey, unknown> {
     return value !== null && typeof value === 'object';
 }
 
-function asWorkerStdio(stream: PassThrough): WorkerStdio {
-    return stream as unknown as WorkerStdio;
-}
-
 /** A byte cap of 0 means "unlimited" in cts (TIER_MEM_LIMIT.high), so compare as +Infinity. */
 function capAsComparable(value: unknown): number {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return Infinity;
@@ -366,10 +362,6 @@ function closePort(port: MessagePort, preserveQueuedMessages: boolean): void {
         if (otherPort[otherPortSymbol] === port) otherPort[otherPortSymbol] = null;
         closePort(otherPort, false);
     }
-}
-
-function closePortAfterEof(port: MessagePort): void {
-    closePort(port, true);
 }
 
 function updatePipeRef(port: MessagePort): void {
@@ -626,8 +618,8 @@ export class Worker extends EventEmitter {
             __node_envData: Array.from(envDataMap.entries()),
             __node_readyToken: this._readyToken,
         }, transfers);
-        if (options?.stdout) this._stdout = asWorkerStdio(new PassThrough());
-        if (options?.stderr) this._stderr = asWorkerStdio(new PassThrough());
+        if (options?.stdout) this._stdout = new PassThrough() as unknown as WorkerStdio;
+        if (options?.stderr) this._stderr = new PassThrough() as unknown as WorkerStdio;
         this._port = wrapMessagePipe(this._native.messagePipe);
         this._native.messagePipe.onclose = () => queueMicrotask(() => this._onPipeEof(0));
         this._port.on('message', (data: unknown) => {
@@ -685,7 +677,7 @@ export class Worker extends EventEmitter {
         this._native.messagePipe.onmessage = undefined;
         this._native.messagePipe.onmessageerror = undefined;
         this._native.messagePipe.onclose = undefined;
-        closePortAfterEof(this._port);
+        closePort(this._port, true);
         this._resolveJoin?.();
         this._resolveJoin = null;
         if (this._exited) return;

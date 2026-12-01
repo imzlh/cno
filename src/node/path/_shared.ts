@@ -216,11 +216,6 @@ function win32ParseRootEnd(path: string): number {
     return 0;
 }
 
-function splitSegments(path: string, windows: boolean): string[] {
-    if (!path) return [];
-    return windows ? path.split(/\\+/) : path.split(/\/+/);
-}
-
 function normalizePosix(path: string): string {
     if (path.length === 0) return '.';
 
@@ -739,20 +734,7 @@ function resolveImpl(paths: string[], windows: boolean): string {
     }
 
     // Normalize only the tail segments (a leading `\\` would be misread as UNC).
-    const segments: string[] = [];
-    for (const segment of splitSegments(resolvedTail, true)) {
-        if (!segment || segment === '.') continue;
-        if (segment === '..') {
-            if (segments.length > 0 && segments[segments.length - 1] !== '..') {
-                segments.pop();
-                continue;
-            }
-            if (!resolvedAbsolute) segments.push('..');
-            continue;
-        }
-        segments.push(segment);
-    }
-    const normalizedTail = segments.join('\\');
+    const normalizedTail = normalizeString(resolvedTail, !resolvedAbsolute, '\\', isWin32SepCode);
 
     if (resolvedAbsolute) return `${resolvedDevice}\\${normalizedTail}`;
     return `${resolvedDevice}${normalizedTail}` || '.';
