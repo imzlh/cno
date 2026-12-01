@@ -202,21 +202,22 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         this.#closedCallbacks = [];
     }
 
-    async #start(): Promise<void> {
-        if (this.#started) return;
+    #start(): Promise<void> {
+        if (this.#started) return Promise.resolve();
         if (this.#startPromise) return this.#startPromise;
 
-        this.#startPromise = (async () => {
-            try {
-                await this.#source?.start?.(this);
+        const startResult = this.#source?.start?.(this);
+        this.#startPromise = Promise.resolve(startResult).then(
+            () => {
                 this.#started = true;
                 this.#callPullIfNeeded();
-            } catch (error) {
+            },
+            error => {
                 this.error(error);
-            } finally {
-                this.#startPromise = null;
-            }
-        })();
+            },
+        ).finally(() => {
+            this.#startPromise = null;
+        });
         return this.#startPromise;
     }
 
@@ -385,6 +386,10 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         this.#disturbed = true;
         this.#pendingReads.push({ resolve, reject });
         this.#read();
+    }
+
+    _throwIfErrored(): void {
+        if (this.#state === 'errored') throw this.#storedError;
     }
 
     _releasePendingReads(error: TypeError): void {
@@ -821,7 +826,7 @@ class ReadableStreamDefaultReader<R = unknown> implements globalThis.ReadableStr
 
 // WritableStream State Machine
 class WritableStreamController<W = unknown> implements globalThis.WritableStreamDefaultController {
-    #state: 'writable' | 'closing' | 'closed' | 'errored' = 'writable';
+    #state: 'writable' | 'closing' | 'closed' | 'erroring' | 'errored' = 'writable';
     #sink: UnderlyingSink<W>;
     #sizeAlgorithm: (chunk: W) => number;
     #highWaterMark: number;
@@ -831,26 +836,36 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
     #closedCallbacks: Array<{ resolve: () => void; reject: (reason?: unknown) => void }> = [];
     #readyCallbacks: Array<{ resolve: () => void; reject: (reason?: unknown) => void }> = [];
     #startPromise: Promise<void>;
+    #started = false;
+    #inFlight: 'write' | 'close' | null = null;
+    #closeRequested = false;
     #operation: Promise<void> = Promise.resolve();
     #abortPromise: Promise<void> | null = null;
+    #abortRequest: {
+        reason: unknown;
+        wasAlreadyErroring: boolean;
+        resolve: () => void;
+        reject: (reason?: unknown) => void;
+    } | null = null;
+    #onError: ((reason: unknown) => void) | null = null;
 
     constructor(sink: UnderlyingSink<W>, strategy: QueuingStrategy<W>) {
         this.#sink = sink;
         this.#sizeAlgorithm = extractSizeAlgorithm(strategy);
         this.#highWaterMark = extractHighWaterMark(strategy, 1);
 
-        let startResult: void | PromiseLike<void>;
-        try {
-            startResult = sink.start?.(this);
-            this.#startPromise = Promise.resolve(startResult).then(() => undefined).catch(error => {
+        const startResult = sink.start?.(this);
+        this.#startPromise = Promise.resolve(startResult).then(
+            () => {
+                this.#started = true;
+                this.#finishErroring();
+            },
+            error => {
+                this.#started = true;
                 this.error(error);
-                throw error;
-            });
-        } catch (error) {
-            this.error(error);
-            this.#startPromise = Promise.reject(error);
-        }
-        void this.#startPromise.catch(() => {});
+                this.#finishErroring();
+            },
+        );
     }
 
     get signal(): AbortSignal {
@@ -858,20 +873,55 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
     }
 
     error(e?: unknown): void {
-        if (this.#state === 'closed' || this.#state === 'errored') return;
+        if (this.#state === 'closed' || this.#state === 'erroring' || this.#state === 'errored') return;
 
-        this.#state = 'errored';
+        this.#state = 'erroring';
         this.#storedError = e;
-
-        for (const cb of this.#closedCallbacks) {
-            queueMicrotask(() => cb.reject(e));
-        }
-        this.#closedCallbacks = [];
+        this.#onError?.(e);
 
         for (const cb of this.#readyCallbacks) {
             queueMicrotask(() => cb.reject(e));
         }
         this.#readyCallbacks = [];
+        this.#finishErroring();
+    }
+
+    #finishErroring(): void {
+        if (this.#state !== 'erroring' || !this.#started || this.#inFlight) return;
+        this.#state = 'errored';
+        const abort = this.#abortRequest;
+        const rejectClosed = () => {
+            this.#abortRequest = null;
+            for (const cb of this.#closedCallbacks) cb.reject(this.#storedError);
+            this.#closedCallbacks = [];
+        };
+        if (!abort) {
+            rejectClosed();
+            return;
+        }
+        if (abort.wasAlreadyErroring) {
+            abort.reject(this.#storedError);
+            rejectClosed();
+            return;
+        }
+        let result: void | PromiseLike<void>;
+        try {
+            result = this.#sink.abort?.(abort.reason);
+        } catch (error) {
+            abort.reject(error);
+            rejectClosed();
+            return;
+        }
+        Promise.resolve(result).then(
+            () => {
+                abort.resolve();
+                rejectClosed();
+            },
+            error => {
+                abort.reject(error);
+                rejectClosed();
+            },
+        );
     }
 
     #getDesiredSize(): number {
@@ -879,7 +929,7 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
     }
 
     _throwIfErrored(): void {
-        if (this.#state === 'errored') throw this.#storedError;
+        if (this.#state === 'erroring' || this.#state === 'errored') throw this.#storedError;
     }
 
     async #write(chunk: W): Promise<void> {
@@ -904,11 +954,15 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
             if (this.#state === 'closed') {
                 throw new TypeError('Stream is not writable');
             }
+            this.#inFlight = 'write';
             try {
                 await this.#sink.write?.(chunk, this);
             } catch (error) {
                 this.error(error);
                 throw error;
+            } finally {
+                this.#inFlight = null;
+                this.#finishErroring();
             }
         });
         this.#operation = operation.catch(() => {});
@@ -920,21 +974,35 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
     }
 
     async #close(): Promise<void> {
-        // Unlike `write`, an errored stream reports an invalid-state TypeError here
-        // rather than the stored reason — verified against Node.
-        if (this.#state !== 'writable') {
+        // A fully errored stream rejects close with TypeError; an erroring one
+        // queues it until the active start/write finishes, preserving that error.
+        if (this.#closeRequested || (this.#state !== 'writable' && this.#state !== 'erroring')) {
             throw new TypeError('Stream is not writable');
         }
 
-        this.#state = 'closing';
+        this.#closeRequested = true;
+        if (this.#state === 'writable') this.#state = 'closing';
         const operation = this.#operation.then(async () => {
             await this.#startPromise;
             this._throwIfErrored();
-            await this.#sink.close?.();
-            this._throwIfErrored();
-            this.#state = 'closed';
-            for (const cb of this.#closedCallbacks) cb.resolve();
-            this.#closedCallbacks = [];
+            this.#inFlight = 'close';
+            try {
+                await this.#sink.close?.();
+                this.#state = 'closed';
+                this.#storedError = undefined;
+                this.#abortRequest?.resolve();
+                this.#abortRequest = null;
+                for (const cb of this.#closedCallbacks) cb.resolve();
+                this.#closedCallbacks = [];
+            } catch (error) {
+                this.#abortRequest?.reject(error);
+                this.#abortRequest = null;
+                this.error(error);
+                throw error;
+            } finally {
+                this.#inFlight = null;
+                this.#finishErroring();
+            }
         }).catch(error => {
             this.error(error);
             throw error;
@@ -944,27 +1012,27 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
     }
 
     async #abort(reason?: unknown): Promise<void> {
-        if (this.#abortPromise) return this.#abortPromise;
         if (this.#state === 'closed') return;
         if (this.#state === 'errored') return;
+        if (this.#abortPromise) return this.#abortPromise;
 
+        const abort = Promise.withResolvers<void>();
+        this.#abortPromise = abort.promise;
         this.#abortController.abort(reason);
-        this.#state = 'errored';
-        this.#storedError = reason;
-        for (const cb of this.#closedCallbacks) cb.reject(reason);
-        this.#closedCallbacks = [];
-        for (const cb of this.#readyCallbacks) cb.reject(reason);
-        this.#readyCallbacks = [];
-
-        this.#abortPromise = (async () => {
-            await this.#operation.catch(() => {});
-            await this.#sink.abort?.(reason);
-        })();
+        const state = this._state;
+        if (state === 'closed' || state === 'errored') {
+            abort.resolve();
+            return this.#abortPromise;
+        }
+        const wasAlreadyErroring = state === 'erroring';
+        this.#abortRequest = { reason, wasAlreadyErroring, resolve: abort.resolve, reject: abort.reject };
+        if (!wasAlreadyErroring) this.error(reason);
+        this.#finishErroring();
         return this.#abortPromise;
     }
 
     #updateReady(): void {
-        if (this.#getDesiredSize() > 0) {
+        if (this.#state === 'writable' && this.#getDesiredSize() > 0) {
             for (const cb of this.#readyCallbacks) {
                 cb.resolve();
             }
@@ -973,7 +1041,7 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
     }
 
     #addReadyCallback(resolve: () => void, reject: (reason?: unknown) => void): void {
-        if (this.#state === 'errored') {
+        if (this.#state === 'erroring' || this.#state === 'errored') {
             queueMicrotask(() => reject(this.#storedError));
         } else if (this.#state !== 'writable') {
             resolve();
@@ -982,6 +1050,10 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
         } else {
             this.#readyCallbacks.push({ resolve, reject });
         }
+    }
+
+    _setErrorCallback(callback: ((reason: unknown) => void) | null): void {
+        this.#onError = callback;
     }
 
     #addClosedCallback(resolve: () => void, reject: (reason?: unknown) => void): void {
@@ -1065,6 +1137,11 @@ class WritableStreamDefaultWriter<W = unknown> implements globalThis.WritableStr
         this.#closedReject = closed.reject;
         void closed.promise.catch(() => {});
         stream._controller._addClosedCallback(closed.resolve, closed.reject);
+        stream._controller._setErrorCallback(reason => {
+            this.#readyReject(reason);
+            this.#readyPromise = Promise.reject(reason);
+            void this.#readyPromise.catch(() => {});
+        });
     }
 
     get closed(): Promise<void> {
@@ -1074,7 +1151,7 @@ class WritableStreamDefaultWriter<W = unknown> implements globalThis.WritableStr
     get desiredSize(): number | null {
         if (!this.#stream) throw new TypeError('Writer is released');
         const state = this.#stream._controller._state;
-        if (state === 'errored' || state === 'closed') return null;
+        if (state === 'erroring' || state === 'errored' || state === 'closed') return null;
         return state === 'closing' ? 0 : this.#stream._controller._getDesiredSize();
     }
 
@@ -1107,6 +1184,7 @@ class WritableStreamDefaultWriter<W = unknown> implements globalThis.WritableStr
         this.#closedPromise = closed;
 
         this.#stream._releaseLock();
+        this.#stream._controller._setErrorCallback(null);
         this.#stream = null;
     }
 
@@ -1139,13 +1217,10 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
         writableStrategy: QueuingStrategy<I> = {},
         readableStrategy: QueuingStrategy<O> = {}
     ) {
-        // ReadableStream invokes source.start() synchronously before its first
-        // await, so this is assigned before the constructor reads it below.
         let readableController!: ReadableStreamController<O>;
         let transformController: TransformStreamDefaultController<O>;
         let writableRef: WritableStream<I>;
-        let startError: unknown;
-        let started = false;
+        const start = Promise.withResolvers<void>();
         let backpressured = false;
         let backpressureChange = Promise.withResolvers<void>();
 
@@ -1182,36 +1257,7 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
         this.readable = new ReadableStream<O>({
             start(c) {
                 readableController = c as ReadableStreamController<O>;
-                transformController = {
-                    get desiredSize() { return readableController.desiredSize; },
-                    enqueue(chunk?: O) {
-                        readableController.enqueue(chunk as O);
-                        if (!readableController._hasPendingReads && (readableController.desiredSize ?? 0) <= 0) {
-                            setBackpressure(true);
-                        }
-                    },
-                    error(reason?: unknown) {
-                        setBackpressure(false);
-                        readableController.error(reason);
-                        writableRef?._controller.error(reason);
-                    },
-                    // Spec: terminate closes the readable AND errors the writable,
-                    // so a later write() rejects instead of being silently accepted.
-                    terminate() {
-                        setBackpressure(false);
-                        readableController.close();
-                        writableRef?._controller.error(new TypeError('Stream is terminated'));
-                    },
-                };
-                started = true;
-                // ReadableStream swallows a start() rejection into its own error
-                // state; the TransformStream constructor must rethrow it instead.
-                try {
-                    return transformer.start?.(transformController);
-                } catch (error) {
-                    startError = error;
-                    throw error;
-                }
+                return start.promise;
             },
             pull() {
                 setBackpressure(false);
@@ -1232,15 +1278,18 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
         if ((readableController.desiredSize ?? 0) <= 0) setBackpressure(true);
 
         const writable = new WritableStream<I>({
+            start() {
+                return start.promise;
+            },
             write: async (chunk, controller) => {
                 // No `transform` means the identity transform — the chunk must be
                 // enqueued, not dropped. And a throwing transform has to error the
                 // *readable* too: erroring only the writable leaves every consumer
                 // waiting on a read that can never settle.
+                await waitForBackpressure(controller.signal);
+                writableRef._controller._throwIfErrored();
+                if (controller.signal.aborted) throw controller.signal.reason;
                 try {
-                    await waitForBackpressure(controller.signal);
-                    writableRef._controller._throwIfErrored();
-                    if (controller.signal.aborted) throw controller.signal.reason;
                     if (transformer.transform) await transformer.transform(chunk, transformController);
                     else transformController.enqueue(chunk as unknown as O);
                 } catch (error) {
@@ -1259,13 +1308,33 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
             },
             abort: async (reason) => {
                 setBackpressure(false);
+                readableController._throwIfErrored();
                 readableController.error(reason);
             }
         }, writableStrategy);
         this.writable = writable as globalThis.WritableStream<I>;
 
         writableRef = writable;
-        if (started && startError !== undefined) throw startError;
+        transformController = {
+            get desiredSize() { return readableController.desiredSize; },
+            enqueue(chunk?: O) {
+                readableController.enqueue(chunk as O);
+                if (!readableController._hasPendingReads && (readableController.desiredSize ?? 0) <= 0) {
+                    setBackpressure(true);
+                }
+            },
+            error(reason?: unknown) {
+                setBackpressure(false);
+                readableController.error(reason);
+                writableRef._controller.error(reason);
+            },
+            terminate() {
+                setBackpressure(false);
+                readableController.close();
+                writableRef._controller.error(new TypeError('Stream is terminated'));
+            },
+        };
+        start.resolve(transformer.start?.(transformController));
     }
 }
 
