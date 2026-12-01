@@ -28,10 +28,7 @@ function normalizeEncoding(encoding?: unknown): string | undefined {
         case 'utf8': case 'utf-8': return 'utf8';
         case 'ucs2': case 'ucs-2': case 'utf16le': case 'utf-16le': return 'utf16le';
         case 'latin1': case 'binary': return 'latin1';
-        case 'base64': return 'base64';
-        case 'base64url': return 'base64url';
-        case 'hex': return 'hex';
-        case 'ascii': return 'ascii';
+        case 'base64': case 'base64url': case 'hex': case 'ascii': return encoding;
     }
     const low = encoding.toLowerCase();
     if (low === encoding) return undefined;
@@ -108,7 +105,6 @@ function bytesToString(bytes: Uint8Array, encoding: string): string {
 
 function byteLengthOf(str: string, encoding: string): number {
     switch (encoding) {
-        case 'utf8': return utf8Encode(str).length;
         case 'ascii': case 'latin1': return str.length;
         case 'utf16le': return str.length * 2;
         case 'hex': return str.length >>> 1;
