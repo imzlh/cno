@@ -147,19 +147,29 @@ Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknow
 
     let reading = false;
     let ended = false;
-    let iteratorDone = false;
+    let iteratorState: 'open' | 'closing' | 'closed' = 'open';
+    let iteratorClosePromise: Promise<void> | undefined;
     const originalDestroy = readable._destroy;
-    const closeIterator = async (error: Error | null): Promise<void> => {
-        if (iteratorDone) return;
-        if (error && typeof iterator.throw === 'function') {
-            const result = await iterator.throw(error);
-            await result.value;
-            if (result.done) return;
-        }
-        if (typeof iterator.return === 'function') {
-            const result = await iterator.return();
-            await result.value;
-        }
+    const closeIterator = (error: Error | null): Promise<void> => {
+        if (iteratorState === 'closed') return Promise.resolve();
+        if (iteratorClosePromise) return iteratorClosePromise;
+        iteratorState = 'closing';
+        iteratorClosePromise = (async () => {
+            try {
+                if (error && typeof iterator.throw === 'function') {
+                    const result = await iterator.throw(error);
+                    await result.value;
+                    if (result.done) return;
+                }
+                if (typeof iterator.return === 'function') {
+                    const result = await iterator.return();
+                    await result.value;
+                }
+            } finally {
+                iteratorState = 'closed';
+            }
+        })();
+        return iteratorClosePromise;
     };
 
     readable._destroy = function destroyFromIterator(error, callback) {
@@ -199,7 +209,7 @@ Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknow
             const { value, done } = await iterator.next();
             if (done) {
                 ended = true;
-                iteratorDone = true;
+                if (iteratorState === 'open') iteratorState = 'closed';
                 readable.push(null);
             } else if (readable.destroyed) {
                 ended = true;
