@@ -649,6 +649,23 @@ export function toNodeDirentAsync(
     return new Dirent(entryName, direntType(ent), parentPath);
 }
 
+export function formatDirEntries(
+    entries: DirEntryWithParent[],
+    path: PathLike,
+    options: Parameters<typeof encodePathResult>[1],
+    withFileTypes: boolean | undefined,
+    parentPathEncoding: 'buffer' | 'binary' = 'buffer',
+): Array<string | Buffer> | Dirent<string | Buffer>[] {
+    if (!withFileTypes) return entries.map(entry => encodePathResult(entry.relativePath, options));
+    return entries.map(entry => {
+        const dirent = toNodeDirent(encodePathResult(entry.name, options), entry, entry.parentPath);
+        if (path instanceof Uint8Array) {
+            Reflect.set(dirent, 'parentPath', encodePathResult(entry.parentPath, parentPathEncoding));
+        }
+        return dirent;
+    });
+}
+
 /** Walk gate for a recursive listing; both must exist because they disagree (docs/node-internals.md#fs-walk-gates). */
 export type LinkWalkPolicy = 'follow' | 'strict';
 

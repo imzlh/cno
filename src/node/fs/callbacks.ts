@@ -2,7 +2,7 @@
  * Node.js fs module - callback-style API
  * All async operations support callback functions
  */
-import { toUint8Array, normalizeRwArgs, decodeBuffer, encodePathResult, toNodeStat, toNodeStatFs, toNodeDirentAsync, parseFlags, pathToString, splitPathOrFd, removeRecursive, retryOnBusy, mkdirRecursive, modeToNumber, timeToUnixSeconds, timePairToUnixMs, readFileFromFdSync, readFileFromHandle, randomHex, createAsyncDir, createEagerAsyncDir, readDirEntries, validateOpendirOptions, validateReaddirOptions, validateFd, errorFromUnknown, validateCopyFileMode, makeAbortError, rmIsDirectoryError, lchmodEnosysError, writeAllHandle, writeAllSync, type PathLike, type TimeLike, type Mode, type Stats, type BigIntStats, type StatsFs, type Directory, type Dirent } from './utils';
+import { toUint8Array, normalizeRwArgs, decodeBuffer, encodePathResult, formatDirEntries, toNodeStat, toNodeStatFs, parseFlags, pathToString, splitPathOrFd, removeRecursive, retryOnBusy, mkdirRecursive, modeToNumber, timeToUnixSeconds, timePairToUnixMs, readFileFromFdSync, readFileFromHandle, randomHex, createAsyncDir, createEagerAsyncDir, readDirEntries, validateOpendirOptions, validateReaddirOptions, validateFd, errorFromUnknown, validateCopyFileMode, makeAbortError, rmIsDirectoryError, lchmodEnosysError, writeAllHandle, writeAllSync, type PathLike, type TimeLike, type Mode, type Stats, type BigIntStats, type StatsFs, type Directory, type Dirent } from './utils';
 // `toAsyncFsErrnoException` is `toErrnoException` plus the JS-name -> libuv-name
 // correction for `err.syscall` (readdir -> scandir, utimes -> utime). Aliased so
 // every existing call site gets it; see fs/syscall-names.ts for why it is needed.
@@ -454,22 +454,7 @@ export function readdir(path: PathLike, options?: unknown, callback?: unknown): 
     // 'follow' in both modes: callback readdir descends into junctions and
     // directory symlinks whether or not withFileTypes is set (measured).
     readDirEntries(pathStr, recursive, '', 'follow').then(
-        entries => {
-            callback(null, withFileTypes
-                ? entries.map(entry => {
-                    const dirent = toNodeDirentAsync(
-                        entry,
-                        entry.parentPath,
-                        encodePathResult(entry.name, typeof options === 'string' ? options as BufferEncoding : option.encoding),
-                    );
-                    if (path instanceof Uint8Array) {
-                        Reflect.set(dirent, 'parentPath', encodePathResult(entry.parentPath, 'buffer'));
-                    }
-                    return dirent;
-                })
-                : entries.map(entry => encodePathResult(entry.relativePath, typeof options === 'string' ? options as BufferEncoding : option.encoding))
-            );
-        },
+        entries => callback(null, formatDirEntries(entries, path, typeof options === 'string' ? options as BufferEncoding : option, withFileTypes)),
         err => callback(toErrnoException(err, 'readdir', pathStr))
     );
 }

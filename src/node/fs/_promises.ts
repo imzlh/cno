@@ -19,7 +19,7 @@ import {
     type WriteStream,
     type WriteStreamOptions,
 } from './streams';
-import { createAsyncDir, createEagerAsyncDir, createFileHandle, decodeBuffer, encodePathResult, mkdirRecursive, modeToNumber, parseFlags, pathToString, randomHex, readDirEntries, readFileFromFdSync, readFileFromHandle, removeRecursive, retryOnBusy, splitPathOrFd, timePairToUnixMs, toNodeDirentAsync, toNodeStat, toNodeStatFs, toUint8Array, validateOpendirOptions, validateReaddirOptions, validateCopyFileMode, makeAbortError, rmIsDirectoryError, lchmodEnosysError, writeAllHandle, writeAllSync, type Mode, type PathLike, type TimeLike } from './utils';
+import { createAsyncDir, createEagerAsyncDir, createFileHandle, decodeBuffer, encodePathResult, formatDirEntries, mkdirRecursive, modeToNumber, parseFlags, pathToString, randomHex, readDirEntries, readFileFromFdSync, readFileFromHandle, removeRecursive, retryOnBusy, splitPathOrFd, timePairToUnixMs, toNodeStat, toNodeStatFs, toUint8Array, validateOpendirOptions, validateReaddirOptions, validateCopyFileMode, makeAbortError, rmIsDirectoryError, lchmodEnosysError, writeAllHandle, writeAllSync, type Mode, type PathLike, type TimeLike } from './utils';
 
 import type { Buffer as CnoBuffer } from '../buffer';
 import type { Stats, BigIntStats, Dirent, Directory, StatsFs } from './utils';
@@ -237,16 +237,7 @@ export async function readdir(path: PathLike, options?: { encoding?: BufferEncod
         // and directory symlinks, withFileTypes does not (see
         // docs/node-internals.md#fs-walk-gates).
         const entries = await readDirEntries(pathStr, recursive, '', withFileTypes ? 'strict' : 'follow');
-        if (withFileTypes) {
-            return entries.map(entry => {
-                const dirent = toNodeDirentAsync(entry, entry.parentPath, encodePathResult(entry.name, options));
-                if (path instanceof Uint8Array) {
-                    Reflect.set(dirent, 'parentPath', encodePathResult(entry.parentPath, 'binary'));
-                }
-                return dirent;
-            });
-        }
-        return entries.map(entry => encodePathResult(entry.relativePath, options));
+        return formatDirEntries(entries, path, options, withFileTypes, 'binary');
     } catch (err) {
         throw normalizeErrnoError(err, 'readdir', pathStr);
     }

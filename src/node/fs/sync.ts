@@ -2,7 +2,7 @@
  * Node.js fs module - sync operations
  */
 
-import { Dir, toUint8Array, normalizeRwArgs, decodeBuffer, encodePathResult, toNodeStat, toNodeStatFs, toNodeDirent, parseFlags, pathToString, splitPathOrFd, removeRecursiveSync, mkdirRecursiveSync, modeToNumber, timeToUnixSeconds, timePairToUnixMs, readFileFromFdSync, randomHex, readDirEntriesSync, validateOpendirOptions, validateReaddirOptions, validateFd, validateCopyFileMode, rmIsDirectoryError, lchmodEnosysError, writeAllSync, type Directory, type PathLike, type TimeLike, type Mode } from './utils';
+import { Dir, toUint8Array, normalizeRwArgs, decodeBuffer, encodePathResult, formatDirEntries, toNodeStat, toNodeStatFs, parseFlags, pathToString, splitPathOrFd, removeRecursiveSync, mkdirRecursiveSync, modeToNumber, timeToUnixSeconds, timePairToUnixMs, readFileFromFdSync, randomHex, readDirEntriesSync, validateOpendirOptions, validateReaddirOptions, validateFd, validateCopyFileMode, rmIsDirectoryError, lchmodEnosysError, writeAllSync, type Directory, type PathLike, type TimeLike, type Mode } from './utils';
 import { wrapSync } from './errno-fix';
 import { getTierLimits } from '../_internal/memory';
 import { errorCode } from '../../utils/errno';
@@ -89,30 +89,26 @@ export function existsSync(path: PathLike): boolean {
     return wrapSync(() => fs.exists(pathStr), 'existsSync', pathStr);
 }
 
-export function statSync(path: PathLike, options: { bigint: true; throwIfNoEntry?: boolean }): import('./utils').BigIntStats | undefined;
-export function statSync(path: PathLike, options?: { bigint?: false; throwIfNoEntry?: boolean }): import('./utils').Stats | undefined;
-export function statSync(path: PathLike, options?: { bigint?: boolean; throwIfNoEntry?: boolean }): import('./utils').Stats | import('./utils').BigIntStats | undefined {
+function statSyncImpl(path: PathLike, options: { bigint?: boolean; throwIfNoEntry?: boolean } | undefined, syscall: 'stat' | 'lstat'): import('./utils').Stats | import('./utils').BigIntStats | undefined {
     const pathStr = pathToString(path);
     try {
-        const st = wrapSync(() => fs.stat(pathStr), 'statSync', pathStr);
-        return toNodeStat(st, options);
+        return toNodeStat(wrapSync(() => fs[syscall](pathStr), `${syscall}Sync`, pathStr), options);
     } catch (err) {
         if (options?.throwIfNoEntry === false && errorCode(err) === 'ENOENT') return undefined;
         throw err;
     }
 }
 
+export function statSync(path: PathLike, options: { bigint: true; throwIfNoEntry?: boolean }): import('./utils').BigIntStats | undefined;
+export function statSync(path: PathLike, options?: { bigint?: false; throwIfNoEntry?: boolean }): import('./utils').Stats | undefined;
+export function statSync(path: PathLike, options?: { bigint?: boolean; throwIfNoEntry?: boolean }): import('./utils').Stats | import('./utils').BigIntStats | undefined {
+    return statSyncImpl(path, options, 'stat');
+}
+
 export function lstatSync(path: PathLike, options: { bigint: true; throwIfNoEntry?: boolean }): import('./utils').BigIntStats | undefined;
 export function lstatSync(path: PathLike, options?: { bigint?: false; throwIfNoEntry?: boolean }): import('./utils').Stats | undefined;
 export function lstatSync(path: PathLike, options?: { bigint?: boolean; throwIfNoEntry?: boolean }): import('./utils').Stats | import('./utils').BigIntStats | undefined {
-    const pathStr = pathToString(path);
-    try {
-        const st = wrapSync(() => fs.lstat(pathStr), 'lstatSync', pathStr);
-        return toNodeStat(st, options);
-    } catch (err) {
-        if (options?.throwIfNoEntry === false && errorCode(err) === 'ENOENT') return undefined;
-        throw err;
-    }
+    return statSyncImpl(path, options, 'lstat');
 }
 
 export function fstatSync(fd: number, options: { bigint: true }): import('./utils').BigIntStats;
@@ -187,19 +183,7 @@ export function readdirSync(path: PathLike, options?: { encoding?: BufferEncodin
     // 'follow' both with and without withFileTypes: recursive readdirSync walks
     // junctions and directory symlinks alike (measured against node v24.18.0).
     const entries = wrapSync(() => readDirEntriesSync(pathStr, recursive, '', 'follow'), 'readdirSync', pathStr);
-
-    if (withFileTypes) {
-        return entries.map(entry => {
-            const dirent = toNodeDirent(encodePathResult(entry.name, options), entry, entry.parentPath);
-            if (path instanceof Uint8Array) {
-                Reflect.set(dirent, 'parentPath', encodePathResult(entry.parentPath, 'buffer'));
-            }
-            return dirent;
-        });
-    }
-
-    // recursive string names are root-relative paths (e.g. "sub/f").
-    return entries.map(entry => encodePathResult(entry.relativePath, options));
+    return formatDirEntries(entries, path, options, withFileTypes);
 }
 
 export function opendirSync(path: PathLike, options?: { encoding?: BufferEncoding; bufferSize?: number; recursive?: boolean }): Directory {
