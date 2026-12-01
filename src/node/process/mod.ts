@@ -171,6 +171,10 @@ function shouldRefIpcForProcessEvent(event: string | symbol): boolean {
     return event === 'message' || event === 'disconnect';
 }
 
+function isSignalEvent(event: string | symbol): event is string {
+    return typeof event === 'string' && (event.startsWith('SIG') || event.startsWith('sig'));
+}
+
 function syncIpcRef(emitter: EventEmitter): void {
     if (!_ipcChannel) return;
     if (emitter.listenerCount('message') > 0 || emitter.listenerCount('disconnect') > 0) _ipcChannel.ref();
@@ -272,7 +276,7 @@ class ProcessEventEmitter extends EventEmitter {
     }
 
     override on(event: string | symbol, listener: ProcessListener): this {
-        if (typeof event === 'string' && (event.startsWith('SIG') || event.startsWith('sig'))) {
+        if (isSignalEvent(event)) {
             addSignalListener(event, listener);
         }
         const result = super.on(event, listener);
@@ -281,7 +285,7 @@ class ProcessEventEmitter extends EventEmitter {
     }
 
     override once(event: string | symbol, listener: ProcessListener): this {
-        if (typeof event === 'string' && (event.startsWith('SIG') || event.startsWith('sig'))) {
+        if (isSignalEvent(event)) {
             // Keep native and EventEmitter once listeners in sync.
             const onceListener = () => {
                 removeSignalListener(event, onceListener);
@@ -309,7 +313,7 @@ class ProcessEventEmitter extends EventEmitter {
     }
 
     override off(event: string | symbol, listener: ProcessListener): this {
-        if (typeof event === 'string' && (event.startsWith('SIG') || event.startsWith('sig'))) {
+        if (isSignalEvent(event)) {
             removeSignalListener(event, listener);
         }
         const result = super.off(event, listener);
