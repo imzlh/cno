@@ -1,4 +1,4 @@
-import { Readable, Writable, Duplex } from './mod';
+import { Readable, Writable, Duplex, destroy as destroyStream, isWritable } from './mod';
 import * as nodeBuffer from '../buffer';
 
 const { Buffer } = nodeBuffer;
@@ -124,9 +124,8 @@ export function readableToWeb(readable: Readable): ReadableStream {
 export function writableFromWeb(webStream: WritableStream, options?: { decodeStrings?: boolean; highWaterMark?: number }): Writable {
     const writer = webStream.getWriter();
     let closed = false;
-    let writable!: Writable;
 
-    writable = new Writable({
+    const writable = new Writable({
         highWaterMark: options?.highWaterMark,
         write(chunk: unknown, encoding: BufferEncoding, callback: (error?: Error | null) => void) {
             const data = chunk instanceof Uint8Array ? chunk : (options?.decodeStrings !== false ? Buffer.from(String(chunk), encoding) : chunk);
@@ -140,25 +139,24 @@ export function writableFromWeb(webStream: WritableStream, options?: { decodeStr
                 callback(error);
                 return;
             }
-            let operation: Promise<void>;
-            try {
-                operation = error === null ? writer.close() : writer.abort(error);
-            } catch {
-                callback(error);
-                return;
-            }
-            Promise.resolve(operation).then(() => callback(error), () => callback(error));
+            const operation = error === null ? writer.close() : writer.abort(error);
+            operation.then(() => callback(error), () => callback(error));
         },
     });
 
     void writer.closed.then(
         () => {
             closed = true;
-            if (!writable.writableEnded) writable.destroy();
+            if (!writable.writableEnded) {
+                writable.destroy(Object.assign(new Error('Premature close'), {
+                    code: 'ERR_STREAM_PREMATURE_CLOSE',
+                }));
+            }
         },
         error => {
             closed = true;
-            writable.destroy(asError(error));
+            if (!error && isWritable(writable)) destroyStream(writable);
+            else writable.destroy(error || null);
         },
     );
 
