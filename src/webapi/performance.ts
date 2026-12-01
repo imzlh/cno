@@ -103,13 +103,10 @@ class PerformanceEntry<ET extends PerformanceEntryType> implements globalThis.Pe
 }
 
 class PerformanceMark extends PerformanceEntry<'mark'> implements globalThis.PerformanceMark {
-    public detail: unknown;
-
     constructor(name: string, options?: PerformanceMarkOptions) {
         const startTime = options?.startTime ?? nativePerformanceNow();
         const detail = cloneDetail(options?.detail);
         super(constructorKey, name, 'mark', startTime, 0, detail);
-        this.detail = detail;
     }
 }
 
@@ -909,8 +906,7 @@ Object.defineProperty(PerformanceEntry, 'length', { value: 0, configurable: true
 const performanceInstance = new Performance(constructorKey);
 
 // Preserve native now() function
-const originalNow = nativePerformanceNow;
-Reflect.set(performanceInstance, 'now', originalNow);
+Reflect.set(performanceInstance, 'now', nativePerformanceNow);
 
 // Replace global performance
 Reflect.deleteProperty(globalThis, 'performance');
