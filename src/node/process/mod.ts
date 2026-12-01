@@ -814,7 +814,7 @@ export const config: NodeJS.ProcessConfig = {
     },
     variables: {
         clang: 0,
-        host_arch: os.uname().machine,
+        host_arch: uname.machine,
         node_install_npm: true,
         node_install_waf: false,
         node_prefix: '/usr/local',
@@ -824,7 +824,7 @@ export const config: NodeJS.ProcessConfig = {
         node_use_dtrace: false,
         node_use_etw: false,
         node_use_openssl: true,
-        target_arch: os.uname().machine,
+        target_arch: uname.machine,
         v8_no_strict_aliasing: 0,
         v8_use_snapshot: true,
         visibility: 'default',

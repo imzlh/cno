@@ -177,7 +177,7 @@ function denoListen(opt: ListenRuntimeOptions): Deno.TcpListener | Deno.UnixList
         case undefined:
         case 'tcp':
             const bindHost = normalizeHostname(opt.hostname ?? '0.0.0.0');
-            const isV4 = !isIPv6Hostname(bindHost);
+            const isV4 = !bindHost.includes(':');
             const port = validateListenPort(opt.port, 80);
             const tcp = new stream.TCP(isV4 ? os.AF_INET : os.AF_INET6);
             try {
@@ -687,10 +687,6 @@ function normalizeHostname(hostname: string): string {
     return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
 }
 
-function isIPv6Hostname(hostname: string): boolean {
-    return normalizeHostname(hostname).includes(':');
-}
-
 function abortReason(signal?: AbortSignal): unknown {
     return signal?.reason ?? new DOMException('The operation was aborted', 'AbortError');
 }
@@ -1080,7 +1076,7 @@ const denoNetNs = {
         if (opt.keyFormat && opt.keyFormat !== 'pem')
             throw new TypeError(`Unsupported key format: ${opt.keyFormat}`);
         const bindHost = normalizeHostname(opt.hostname ?? '0.0.0.0');
-        const isV4 = !isIPv6Hostname(bindHost);
+        const isV4 = !bindHost.includes(':');
         const tcp = new stream.TCP(isV4 ? os.AF_INET : os.AF_INET6);
         tcp.bind({
             ip: bindHost,

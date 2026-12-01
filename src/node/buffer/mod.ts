@@ -481,7 +481,7 @@ export class Buffer extends Uint8Array {
                 // Node-style only on the error path.
                 throw concatMemberError(list, e);
             }
-            return new Buffer(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
+            return bufferFromBytes(bytes);
         }
         validateOffset(totalLength, 'length');
 
@@ -1020,6 +1020,10 @@ function fromString(string: string, encoding?: string): Buffer {
         ? assertEncoding(encoding)
         : 'utf8';
     const bytes = stringToBytes(string, e);
+    return bufferFromBytes(bytes);
+}
+
+function bufferFromBytes(bytes: Uint8Array): Buffer {
     return new Buffer(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
 }
 
@@ -1028,7 +1032,7 @@ function fromArrayLike(arrayLike: ArrayLike<number> | Iterable<number>): Buffer 
         ? arrayLike
         : Array.from(arrayLike as Iterable<number>);
     const bytes = algorithm.bytesFromArrayLike(arr);
-    return new Buffer(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
+    return bufferFromBytes(bytes);
 }
 
 // ── Comparison / search helpers ─────────────────────────────────────────────
@@ -1119,7 +1123,7 @@ export function transcode(source: Uint8Array, fromEnc: TranscodeEncoding, toEnc:
         const bytes = to === 'ascii'
             ? algorithm.asciiEncodeReplace(str)
             : algorithm.latin1EncodeReplace(str);
-        return new Buffer(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
+        return bufferFromBytes(bytes);
     }
     return fromString(str, to);
 }

@@ -749,7 +749,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
                     this.failConnection(WebSocketCloseCode.PROTOCOL_ERROR, 'Unexpected continuation frame');
                     return;
                 }
-                this._fragmentBytes = (this._fragmentBytes ?? 0) + frame.payload.length;
+                this._fragmentBytes += frame.payload.length;
                 if (this._fragmentBytes > MAX_BUFFERED_AMOUNT) {
                     this.failConnection(WebSocketCloseCode.MESSAGE_TOO_BIG, 'Message too large');
                     return;
@@ -1193,7 +1193,7 @@ export class WebSocketStream {
             this._closedReject = reject;
         });
         void this.closed.catch(() => {});
-        this.ws = new WebSocket(typeof url === 'string' ? url : url.toString(), options?.protocols);
+        this.ws = new WebSocket(url, options?.protocols);
         this.ws.binaryType = 'arraybuffer';
         this.setupEventHandlers();
     }
