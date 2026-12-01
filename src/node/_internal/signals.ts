@@ -7,12 +7,10 @@ const nativeError = import.meta.use('error');
 const processWithProbe = process as typeof process & { probe(pid: number): void };
 
 const namesByNumber = new Map<number, string>();
-const nativeSignalNumbers = new Set<number>();
 for (const [name, number] of Object.entries(nativeSignals?.signals ?? {})) {
     if (typeof number === 'number' && !namesByNumber.has(number)) {
         namesByNumber.set(number, name);
     }
-    if (typeof number === 'number') nativeSignalNumbers.add(number);
 }
 
 const nodeSignalAliases: Readonly<Record<string, string>> = {
@@ -32,7 +30,7 @@ export function nodeNativeSignalNumber(name: string): CModuleSignals.Signal | un
 
 /** Brand a number only when it is present in this platform's native signal table. */
 export function nativeSignalFromNumber(number: number): CModuleSignals.Signal | undefined {
-    return nativeSignalNumbers.has(number) ? number as CModuleSignals.Signal : undefined;
+    return namesByNumber.has(number) ? number as CModuleSignals.Signal : undefined;
 }
 
 /** Translate a numeric native wait result back to its canonical public name. */
