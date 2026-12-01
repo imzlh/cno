@@ -1156,7 +1156,7 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
             }
             formatter = ((c: Ctx, _v: object, r: number) => formatTypedArray(c, bound as never, r)) as Formatter;
             extrasType = kArrayExtrasType;
-        } else if (isMapObject(value)) {
+        } else if (hasCollectionSlot(value, mapSizeGetter)) {
             const size = Reflect.apply(mapSizeGetter, value, []) as number;
             const prefix = getPrefix(constructor, tag, 'Map', `(${size})`);
             keys = getKeys(value, ctx.showHidden);
@@ -1164,7 +1164,7 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
             formatter = ((c: Ctx, _v: object, r: number) => formatCollection(c, bound, r, true)) as Formatter;
             if (size === 0 && keys.length === 0) return `${prefix}{}`;
             braces = [`${prefix}{`, '}'];
-        } else if (isSetObject(value)) {
+        } else if (hasCollectionSlot(value, setSizeGetter)) {
             const size = Reflect.apply(setSizeGetter, value, []) as number;
             const prefix = getPrefix(constructor, tag, 'Set', `(${size})`);
             keys = getKeys(value, ctx.showHidden);
@@ -1555,23 +1555,14 @@ const setValues = Set.prototype.values;
 const mapEntries = Map.prototype.entries;
 
 /**
- * Slot-based Set/Map probes. `Object.prototype.toString` resolves
- * Symbol.toStringTag through the prototype chain, so a null-prototype Set
- * reports `[object Object]` and would otherwise be printed as a plain object,
- * silently losing every entry.
+ * Slot-based Set/Map probe. `Object.prototype.toString` resolves
+ * Symbol.toStringTag through the prototype chain, so a null-prototype
+ * collection reports `[object Object]` and would otherwise be printed as a
+ * plain object, silently losing every entry.
  */
-function isSetObject(value: object): boolean {
+function hasCollectionSlot(value: object, sizeGetter: () => unknown): boolean {
     try {
-        Reflect.apply(setSizeGetter, value, []);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-function isMapObject(value: object): boolean {
-    try {
-        Reflect.apply(mapSizeGetter, value, []);
+        Reflect.apply(sizeGetter, value, []);
         return true;
     } catch {
         return false;
