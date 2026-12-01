@@ -306,7 +306,8 @@ function assertComparison(
         expected,
         message: keepDetail ? withDetail(custom, actual, expected, operator) : custom,
         operator,
-        generatedMessage: !message
+        generatedMessage: !message,
+        stackStartFn: assertComparison as AssertCallable,
     });
 }
 
@@ -367,7 +368,8 @@ function throwMatcherFailure(actual: unknown, expected: AssertPredicate, message
         expected,
         message: matcherMessage(message),
         operator: 'throws',
-        generatedMessage: !message
+        generatedMessage: !message,
+        stackStartFn: throwMatcherFailure as AssertCallable,
     });
 }
 
