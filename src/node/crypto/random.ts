@@ -262,6 +262,14 @@ function isSupportedPbkdf2Digest(digest: string): boolean {
     }
 }
 
+const PBKDF2_FALLBACK_HASH_LENGTHS: Record<string, number> = {
+    md5: 16,
+    ripemd160: 20,
+    sha1: 20,
+    sha224: 28,
+    sha384: 48,
+};
+
 export function pbkdf2Sync(password: ArrayBuffer | Uint8Array | string, salt: ArrayBuffer | Uint8Array | string, iterations: number, keylen: number, digest: string): Buffer {
     assertDigestArg(digest);
     validatePbkdf2Params(iterations, keylen);
@@ -269,30 +277,15 @@ export function pbkdf2Sync(password: ArrayBuffer | Uint8Array | string, salt: Ar
     const saltBuf = toBuffer(salt);
     let result: ArrayBuffer;
 
-    switch (normalizeHashAlgorithm(digest)) {
-        case 'md5':
-            result = pbkdf2Digest(passwordBuf, saltBuf, iterations, keylen, 'md5', 16);
-            break;
-        case 'ripemd160':
-            result = pbkdf2Digest(passwordBuf, saltBuf, iterations, keylen, 'ripemd160', 20);
-            break;
-        case 'sha1':
-            result = pbkdf2Digest(passwordBuf, saltBuf, iterations, keylen, 'sha1', 20);
-            break;
-        case 'sha224':
-            result = pbkdf2Digest(passwordBuf, saltBuf, iterations, keylen, 'sha224', 28);
-            break;
-        case 'sha256':
-            result = crypto.pbkdf2Sha256(passwordBuf, saltBuf, iterations, keylen);
-            break;
-        case 'sha384':
-            result = pbkdf2Digest(passwordBuf, saltBuf, iterations, keylen, 'sha384', 48);
-            break;
-        case 'sha512':
-            result = crypto.pbkdf2Sha512(passwordBuf, saltBuf, iterations, keylen);
-            break;
-        default:
-            throw invalidDigest(digest);
+    const normalized = normalizeHashAlgorithm(digest);
+    if (normalized === 'sha256') {
+        result = crypto.pbkdf2Sha256(passwordBuf, saltBuf, iterations, keylen);
+    } else if (normalized === 'sha512') {
+        result = crypto.pbkdf2Sha512(passwordBuf, saltBuf, iterations, keylen);
+    } else {
+        const hashLength = PBKDF2_FALLBACK_HASH_LENGTHS[normalized];
+        if (hashLength === undefined) throw invalidDigest(digest);
+        result = pbkdf2Digest(passwordBuf, saltBuf, iterations, keylen, normalized, hashLength);
     }
 
     return Buffer.from(result);
