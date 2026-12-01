@@ -590,31 +590,26 @@ export function domainToASCII(domain: string): string {
     input = stripDomainSuffix(input);
     if (input === '') return '';
 
-    // Failures flow through the invalid flag instead of escaping.
-    const labels = splitDomain(input);
-    let invalid = false;
-    const converted = labels.map(label => {
-        if (label === '') return '';
-        if (/^xn--/i.test(label) && decodeALabel(label) === null) {
-            invalid = true;
-            return '';
-        }
+    const converted: string[] = [];
+    for (const label of splitDomain(input)) {
+        if (/^xn--/i.test(label) && decodeALabel(label) === null) return '';
         if (/^[\x00-\x7F]+$/.test(label)) {
             // Node runs UTS-46 with VerifyDnsLength=false, so a long ASCII label passes.
-            if (validAsciiLabel(label)) return label.toLowerCase();
-            invalid = true;
-            return '';
+            if (!validAsciiLabel(label)) return '';
+            converted.push(label.toLowerCase());
+        } else if (label === '') {
+            converted.push('');
+        } else {
+            try {
+                const ascii = `xn--${punyEncode(label)}`;
+                if (ascii.length > 63) return '';
+                converted.push(ascii.toLowerCase());
+            } catch {
+                return '';
+            }
         }
-        try {
-            const ascii = `xn--${punyEncode(label)}`;
-            if (ascii.length <= 63) return ascii.toLowerCase();
-        } catch {
-            // Invalid Unicode labels are rejected below.
-        }
-        invalid = true;
-        return '';
-    });
-    return invalid ? '' : converted.join('.');
+    }
+    return converted.join('.');
 }
 
 export function domainToUnicode(domain: string): string {
@@ -661,6 +656,13 @@ function invalidPathType(value: unknown, allowUrl: boolean): TypeError & { code:
     );
 }
 
+function parseUrlArgument(value: string | URL): URL {
+    if (typeof value !== 'string' && !isUrl(value)) {
+        throw invalidPathType(value, true);
+    }
+    return typeof value === 'string' ? new URL(value) : value;
+}
+
 function assertFileUrl(value: URL): void {
     if (value.protocol !== 'file:') {
         throw urlError('The URL must be of scheme file', 'ERR_INVALID_URL_SCHEME');
@@ -698,10 +700,6 @@ interface FileURLPathOptions {
 }
 
 export function fileURLToPath(url: string | URL, options?: FileURLPathOptions): string {
-    if (typeof url !== 'string' && !isUrl(url)) {
-        throw invalidPathType(url, true);
-    }
-
     // A Windows drive path parses as scheme "c:" in Node's URL (so: not file:),
     // but cno's URL accepts it as a file: path — reject it explicitly.
     if (typeof url === 'string' && /^[A-Za-z]:[\\/]/.test(url)) {
@@ -712,8 +710,8 @@ export function fileURLToPath(url: string | URL, options?: FileURLPathOptions): 
         throw urlError('Invalid URL', 'ERR_INVALID_URL');
     }
 
+    const parsed = parseUrlArgument(url);
     const raw = typeof url === 'string' ? url : url.href;
-    const parsed = typeof url === 'string' ? new URL(url) : url;
     if (parsed.protocol !== 'file:') {
         if (parsed.protocol === 'npm:' || parsed.protocol === 'jsr:') {
             const localPath = runtimeSpecToLocalPath(raw);
@@ -780,10 +778,7 @@ function hexDigit(value: number): number {
 }
 
 export function fileURLToPathBuffer(url: string | URL, options?: FileURLPathOptions): Buffer {
-    if (typeof url !== 'string' && !isUrl(url)) {
-        throw invalidPathType(url, true);
-    }
-    const parsed = typeof url === 'string' ? new URL(url) : url;
+    const parsed = parseUrlArgument(url);
     assertFileUrl(parsed);
     const windows = options?.windows ?? process.platform === 'win32';
     let pathname = parsed.pathname;
