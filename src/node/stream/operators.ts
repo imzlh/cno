@@ -369,8 +369,10 @@ async function reduceOperator(
     }
     const ac = new AbortController();
     const signal = ac.signal;
+    let onAbort: (() => void) | undefined;
     if (options?.signal) {
-        options.signal.addEventListener('abort', () => ac.abort(), { once: true });
+        onAbort = () => ac.abort();
+        options.signal.addEventListener('abort', onAbort, { once: true });
     }
     try {
         for await (const value of this as AsyncIterable<unknown>) {
@@ -384,6 +386,7 @@ async function reduceOperator(
         }
         if (!hasInitialValue) throw new ReduceAwareErrMissingArgs();
     } finally {
+        if (options?.signal && onAbort) options.signal.removeEventListener('abort', onAbort);
         ac.abort();
     }
     return initialValue;
