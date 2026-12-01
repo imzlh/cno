@@ -878,14 +878,14 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
         return this.#highWaterMark - this.#queueSize;
     }
 
-    #throwIfErrored(): void {
+    _throwIfErrored(): void {
         if (this.#state === 'errored') throw this.#storedError;
     }
 
     async #write(chunk: W): Promise<void> {
         // An errored/aborted stream must reject with its stored reason — a generic
         // TypeError loses the cancel/abort cause the caller is branching on.
-        if (this.#state === 'errored') throw this.#storedError;
+        this._throwIfErrored();
         if (this.#state !== 'writable') {
             throw new TypeError('Stream is not writable');
         }
@@ -900,8 +900,9 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
             // accepted while writable is already queued ahead of the close
             // request, and close() flips the state synchronously — re-checking
             // for 'writable' here silently discarded every un-awaited write.
-            if (this.#state === 'errored' || this.#state === 'closed') {
-                throw this.#storedError ?? new TypeError('Stream is not writable');
+            this._throwIfErrored();
+            if (this.#state === 'closed') {
+                throw new TypeError('Stream is not writable');
             }
             try {
                 await this.#sink.write?.(chunk, this);
@@ -928,9 +929,9 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
         this.#state = 'closing';
         const operation = this.#operation.then(async () => {
             await this.#startPromise;
-            this.#throwIfErrored();
+            this._throwIfErrored();
             await this.#sink.close?.();
-            this.#throwIfErrored();
+            this._throwIfErrored();
             this.#state = 'closed';
             for (const cb of this.#closedCallbacks) cb.resolve();
             this.#closedCallbacks = [];
@@ -1156,11 +1157,11 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
         };
         const waitForBackpressure = (signal: AbortSignal): Promise<void> => {
             if (!backpressured) return Promise.resolve();
-            if (signal.aborted) return Promise.reject(signal.reason);
-            return new Promise<void>((resolve, reject) => {
+            if (signal.aborted) return Promise.resolve();
+            return new Promise<void>((resolve) => {
                 const onAbort = () => {
                     signal.removeEventListener('abort', onAbort);
-                    reject(signal.reason);
+                    resolve();
                 };
                 signal.addEventListener('abort', onAbort, { once: true });
                 backpressureChange.promise.then(() => {
@@ -1238,6 +1239,7 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
                 // waiting on a read that can never settle.
                 try {
                     await waitForBackpressure(controller.signal);
+                    writableRef._controller._throwIfErrored();
                     if (controller.signal.aborted) throw controller.signal.reason;
                     if (transformer.transform) await transformer.transform(chunk, transformController);
                     else transformController.enqueue(chunk as unknown as O);
