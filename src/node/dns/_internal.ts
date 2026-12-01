@@ -779,19 +779,14 @@ export function normalizeResolverOptions(options: unknown): NormalizedResolverOp
     };
 }
 
-export class ResolverQuery {
+export class ResolverBase {
     private readonly pending = new Set<AbortableDnsQuery>();
     private servers: string[] | undefined;
-    readonly timeout: number;
-    readonly tries: number;
-    readonly maxTimeout: number;
+    private readonly options: NormalizedResolverOptions;
 
-    constructor(servers: readonly string[] | undefined, options?: ResolverOptions) {
-        this.servers = servers && [...servers];
-        const normalized = normalizeResolverOptions(options);
-        this.timeout = normalized.timeout;
-        this.tries = normalized.tries;
-        this.maxTimeout = normalized.maxTimeout;
+    constructor(options?: ResolverOptions) {
+        this.servers = snapshotDefaultServers();
+        this.options = normalizeResolverOptions(options);
     }
 
     getServers(): string[] {
@@ -799,7 +794,7 @@ export class ResolverQuery {
         return [...this.servers];
     }
 
-    setServers(servers: unknown): void {
+    setServers(servers: string[]): void {
         this.servers = normalizeServers(servers);
     }
 
@@ -817,19 +812,16 @@ export class ResolverQuery {
         }
     }
 
-    query(hostname: string, rrtype: Rrtype): AbortableDnsQuery {
-        const request = queryDns(hostname, rrtype, this.getServers(), {
-            timeout: this.timeout,
-            tries: this.tries,
-            maxTimeout: this.maxTimeout,
-        });
+    protected readonly source: QuerySource = (hostname, rrtype) => {
+        this.servers ??= readSystemServers();
+        const request = queryDns(hostname, rrtype, this.servers, this.options);
         this.pending.add(request);
         request.then(
             () => this.pending.delete(request),
             () => this.pending.delete(request),
         );
         return request;
-    }
+    };
 
     cancel(): void {
         for (const request of this.pending) request.abort();

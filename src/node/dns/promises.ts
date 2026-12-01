@@ -11,14 +11,12 @@ import {
     type NodeSrvRecord,
     type DnsResultMap,
     type QuerySource,
-    type ResolverOptions,
     type Rrtype,
-    ResolverQuery,
+    ResolverBase,
     createDnsError,
     getAddressFamily,
     getDefaultResultOrder,
     getDefaultServers,
-    snapshotDefaultServers,
     normalizeLookupError,
     normalizeLookupOptions,
     normalizeLookupServiceError,
@@ -190,63 +188,38 @@ export function lookupService(address: string, port: number): Promise<{ hostname
     });
 }
 
-export class Resolver {
-    private readonly resolver: ResolverQuery;
-
-    constructor(options?: ResolverOptions) {
-        this.resolver = new ResolverQuery(snapshotDefaultServers(), options);
-    }
-
-    cancel(): void {
-        this.resolver.cancel();
-    }
-
-    getServers(): string[] {
-        return this.resolver.getServers();
-    }
-
-    setServers(servers: string[]): void {
-        this.resolver.setServers(servers);
-    }
-
-    /** Parity-only; see the note on dns.Resolver#setLocalAddress. */
-    setLocalAddress(ipv4?: string, ipv6?: string): void {
-        this.resolver.setLocalAddress(ipv4, ipv6);
-    }
-
-    private query = (hostname: string, rrtype: Rrtype): Promise<CModuleDNS.DNSAnswer[]> => this.resolver.query(hostname, rrtype);
-
+export class Resolver extends ResolverBase {
     resolve(hostname: string, rrtype = 'A'): Promise<unknown> {
-        return typed(hostname, validateRrtype(rrtype), this.query);
+        return typed(hostname, validateRrtype(rrtype), this.source);
     }
 
     resolve4(hostname: string, options?: { ttl?: boolean }): Promise<string[] | Array<{ address: string; ttl: number }>> {
         validateHostname(hostname);
-        return this.query(hostname, 'A').then(answers => shapeAddressAnswers('A', answers, options));
+        return this.source(hostname, 'A').then(answers => shapeAddressAnswers('A', answers, options));
     }
 
     resolve6(hostname: string, options?: { ttl?: boolean }): Promise<string[] | Array<{ address: string; ttl: number }>> {
         validateHostname(hostname);
-        return this.query(hostname, 'AAAA').then(answers => shapeAddressAnswers('AAAA', answers, options));
+        return this.source(hostname, 'AAAA').then(answers => shapeAddressAnswers('AAAA', answers, options));
     }
 
-    resolveAny(hostname: string): Promise<AnyRecord[]> { return typed(hostname, 'ANY', this.query); }
-    resolveCaa(hostname: string): Promise<CaaRecord[]> { return typed(hostname, 'CAA', this.query); }
-    resolveCname(hostname: string): Promise<string[]> { return typed(hostname, 'CNAME', this.query); }
-    resolveMx(hostname: string): Promise<MxRecord[]> { return typed(hostname, 'MX', this.query); }
-    resolveNaptr(hostname: string): Promise<NaptrRecord[]> { return typed(hostname, 'NAPTR', this.query); }
-    resolveNs(hostname: string): Promise<string[]> { return typed(hostname, 'NS', this.query); }
-    resolvePtr(hostname: string): Promise<string[]> { return typed(hostname, 'PTR', this.query); }
+    resolveAny(hostname: string): Promise<AnyRecord[]> { return typed(hostname, 'ANY', this.source); }
+    resolveCaa(hostname: string): Promise<CaaRecord[]> { return typed(hostname, 'CAA', this.source); }
+    resolveCname(hostname: string): Promise<string[]> { return typed(hostname, 'CNAME', this.source); }
+    resolveMx(hostname: string): Promise<MxRecord[]> { return typed(hostname, 'MX', this.source); }
+    resolveNaptr(hostname: string): Promise<NaptrRecord[]> { return typed(hostname, 'NAPTR', this.source); }
+    resolveNs(hostname: string): Promise<string[]> { return typed(hostname, 'NS', this.source); }
+    resolvePtr(hostname: string): Promise<string[]> { return typed(hostname, 'PTR', this.source); }
     async resolveSoa(hostname: string): Promise<SoaRecord> {
-        const result = await typed(hostname, 'SOA', this.query);
+        const result = await typed(hostname, 'SOA', this.source);
         if (result === null) throw createDnsError('ENODATA', 'querySoa', hostname);
         return result;
     }
-    resolveSrv(hostname: string): Promise<SrvRecord[]> { return typed(hostname, 'SRV', this.query); }
-    resolveTxt(hostname: string): Promise<string[][]> { return typed(hostname, 'TXT', this.query); }
+    resolveSrv(hostname: string): Promise<SrvRecord[]> { return typed(hostname, 'SRV', this.source); }
+    resolveTxt(hostname: string): Promise<string[][]> { return typed(hostname, 'TXT', this.source); }
     reverse(ip: string): Promise<string[]> {
         if (ip === '127.0.0.1' || ip === '::1') return Promise.resolve(['localhost']);
-        return typed(reverseName(ip), 'PTR', this.query);
+        return typed(reverseName(ip), 'PTR', this.source);
     }
 }
 

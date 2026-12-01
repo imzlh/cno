@@ -11,16 +11,14 @@ import {
     type NodeSoaRecord,
     type NodeSrvRecord,
     type QuerySource,
-    type ResolverOptions,
     type Rrtype,
     NODATA,
     NOTFOUND,
-    ResolverQuery,
+    ResolverBase,
     createDnsError,
     getAddressFamily,
     getDefaultResultOrder,
     getDefaultServers,
-    snapshotDefaultServers,
     normalizeLookupError,
     normalizeLookupOptions,
     normalizeLookupServiceError,
@@ -85,7 +83,6 @@ export interface TxtRecord {
 }
 
 type ResolveResult = ReturnType<typeof shapeAnswers>;
-type DnsCallback = (error: NodeJS.ErrnoException | null, result?: ResolveResult) => void;
 
 function assertCallback(callback: unknown): asserts callback is (...args: unknown[]) => void {
     if (typeof callback !== 'function') {
@@ -96,12 +93,14 @@ function assertCallback(callback: unknown): asserts callback is (...args: unknow
     }
 }
 
-function completeResolve(
-    hostname: string,
+function resolveTyped(
+    hostname: unknown,
     rrtype: Rrtype,
-    callback: DnsCallback,
+    callback: unknown,
     query: QuerySource,
 ): void {
+    validateHostname(hostname);
+    assertCallback(callback);
     query(hostname, rrtype).then(
         answers => {
             const result = shapeAnswers(rrtype, answers);
@@ -123,12 +122,6 @@ function deferCallback<T extends unknown[]>(callback: (...args: T) => void, ...a
     timers.setTimeout(() => callback(...args), 0);
 }
 
-function resolveTyped(hostname: unknown, rrtype: Rrtype, callback: unknown, query: QuerySource): void {
-    validateHostname(hostname);
-    assertCallback(callback);
-    completeResolve(hostname, rrtype, callback, query);
-}
-
 function resolveAddress(
     hostname: unknown,
     rrtype: 'A' | 'AAAA',
@@ -136,6 +129,10 @@ function resolveAddress(
     callback: unknown,
     query: QuerySource,
 ): void {
+    if (typeof options === 'function') {
+        callback = options;
+        options = undefined;
+    }
     validateHostname(hostname);
     assertCallback(callback);
     query(hostname, rrtype).then(
@@ -258,20 +255,12 @@ export function resolve(hostname: string, rrtype?: unknown, callback?: unknown):
 export function resolve4(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
 export function resolve4(hostname: string, options: { ttl: true }, callback: (err: NodeJS.ErrnoException | null, addresses: Array<{ address: string; ttl: number }>) => void): void;
 export function resolve4(hostname: string, options?: unknown, callback?: unknown): void {
-    if (typeof options === 'function') {
-        callback = options;
-        options = undefined;
-    }
     resolveAddress(hostname, 'A', options, callback, queryDefaultDns);
 }
 
 export function resolve6(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
 export function resolve6(hostname: string, options: { ttl: true }, callback: (err: NodeJS.ErrnoException | null, addresses: Array<{ address: string; ttl: number }>) => void): void;
 export function resolve6(hostname: string, options?: unknown, callback?: unknown): void {
-    if (typeof options === 'function') {
-        callback = options;
-        options = undefined;
-    }
     resolveAddress(hostname, 'AAAA', options, callback, queryDefaultDns);
 }
 
@@ -363,36 +352,7 @@ Object.defineProperty(lookupService, Symbol.for('nodejs.util.promisify.customArg
     enumerable: false,
 });
 
-export class Resolver {
-    private readonly resolver: ResolverQuery;
-
-    constructor(options?: ResolverOptions) {
-        this.resolver = new ResolverQuery(snapshotDefaultServers(), options);
-    }
-
-    cancel(): void {
-        this.resolver.cancel();
-    }
-
-    getServers(): string[] {
-        return this.resolver.getServers();
-    }
-
-    setServers(servers: string[]): void {
-        this.resolver.setServers(servers);
-    }
-
-    /**
-     * Node binds the resolver's outgoing socket to these addresses. cno's DNS
-     * queries do not expose a source-address knob, so the values are validated
-     * and recorded for API parity without affecting routing.
-     */
-    setLocalAddress(ipv4?: string, ipv6?: string): void {
-        this.resolver.setLocalAddress(ipv4, ipv6);
-    }
-
-    private query = (hostname: string, rrtype: Rrtype): Promise<CModuleDNS.DNSAnswer[]> => this.resolver.query(hostname, rrtype);
-
+export class Resolver extends ResolverBase {
     resolve(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
     resolve(hostname: string, rrtype: string, callback: (err: NodeJS.ErrnoException | null, addresses: ResolveResult) => void): void;
     resolve(hostname: string, rrtype?: unknown, callback?: unknown): void {
@@ -401,67 +361,59 @@ export class Resolver {
             rrtype = 'A';
         }
         if (rrtype === undefined) rrtype = 'A';
-        resolveTyped(hostname, validateRrtype(rrtype), callback, this.query);
+        resolveTyped(hostname, validateRrtype(rrtype), callback, this.source);
     }
 
     resolve4(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
     resolve4(hostname: string, options: ResolveOptions, callback: (err: NodeJS.ErrnoException | null, addresses: string[] | Array<{ address: string; ttl: number }>) => void): void;
     resolve4(hostname: string, options?: unknown, callback?: unknown): void {
-        if (typeof options === 'function') {
-            callback = options;
-            options = undefined;
-        }
-        resolveAddress(hostname, 'A', options, callback, this.query);
+        resolveAddress(hostname, 'A', options, callback, this.source);
     }
 
     resolve6(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
     resolve6(hostname: string, options: ResolveOptions, callback: (err: NodeJS.ErrnoException | null, addresses: string[] | Array<{ address: string; ttl: number }>) => void): void;
     resolve6(hostname: string, options?: unknown, callback?: unknown): void {
-        if (typeof options === 'function') {
-            callback = options;
-            options = undefined;
-        }
-        resolveAddress(hostname, 'AAAA', options, callback, this.query);
+        resolveAddress(hostname, 'AAAA', options, callback, this.source);
     }
 
     resolveAny(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: AnyRecord[]) => void): void {
-        resolveTyped(hostname, 'ANY', callback, this.query);
+        resolveTyped(hostname, 'ANY', callback, this.source);
     }
 
     resolveCaa(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: CaaRecord[]) => void): void {
-        resolveTyped(hostname, 'CAA', callback, this.query);
+        resolveTyped(hostname, 'CAA', callback, this.source);
     }
 
     resolveCname(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void {
-        resolveTyped(hostname, 'CNAME', callback, this.query);
+        resolveTyped(hostname, 'CNAME', callback, this.source);
     }
 
     resolveMx(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: MxRecord[]) => void): void {
-        resolveTyped(hostname, 'MX', callback, this.query);
+        resolveTyped(hostname, 'MX', callback, this.source);
     }
 
     resolveNaptr(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: NaptrRecord[]) => void): void {
-        resolveTyped(hostname, 'NAPTR', callback, this.query);
+        resolveTyped(hostname, 'NAPTR', callback, this.source);
     }
 
     resolveNs(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void {
-        resolveTyped(hostname, 'NS', callback, this.query);
+        resolveTyped(hostname, 'NS', callback, this.source);
     }
 
     resolvePtr(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void {
-        resolveTyped(hostname, 'PTR', callback, this.query);
+        resolveTyped(hostname, 'PTR', callback, this.source);
     }
 
     resolveSoa(hostname: string, callback: (err: NodeJS.ErrnoException | null, address: SoaRecord) => void): void {
-        resolveTyped(hostname, 'SOA', callback, this.query);
+        resolveTyped(hostname, 'SOA', callback, this.source);
     }
 
     resolveSrv(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: SrvRecord[]) => void): void {
-        resolveTyped(hostname, 'SRV', callback, this.query);
+        resolveTyped(hostname, 'SRV', callback, this.source);
     }
 
     resolveTxt(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[][]) => void): void {
-        resolveTyped(hostname, 'TXT', callback, this.query);
+        resolveTyped(hostname, 'TXT', callback, this.source);
     }
 
     reverse(ip: string, callback: (err: NodeJS.ErrnoException | null, hostnames: string[]) => void): void {
@@ -470,7 +422,7 @@ export class Resolver {
             deferCallback(callback, null, ['localhost']);
             return;
         }
-        resolveTyped(reverseName(ip), 'PTR', callback, this.query);
+        resolveTyped(reverseName(ip), 'PTR', callback, this.source);
     }
 }
 
