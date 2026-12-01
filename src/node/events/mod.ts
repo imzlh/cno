@@ -216,18 +216,8 @@ function initEventEmitter(self: unknown, options?: EventEmitterOptions): void {
     self._captureRejections = options?.captureRejections ?? EventEmitter.captureRejections;
 }
 
-function hasMetaListener(self: EventEmitter, eventName: 'newListener' | 'removeListener'): boolean {
-    return self._events[eventName] !== undefined;
-}
-
-function emitNewListener(self: EventEmitter, eventName: EventName, listener: AnyListener): void {
-    if (eventName !== 'newListener' && hasMetaListener(self, 'newListener')) {
-        self.emit('newListener', eventName, listener);
-    }
-}
-
 function emitRemoveListener(self: EventEmitter, eventName: EventName, listener: AnyListener): void {
-    if (hasMetaListener(self, 'removeListener')) {
+    if (self._events.removeListener !== undefined) {
         self.emit('removeListener', eventName, listener);
     }
 }
@@ -239,11 +229,11 @@ function toListenerList(stored: AnyListener | ListenerList): ListenerList {
 // Node's onceWrapper removes itself before invoking, so `removeListener` fires
 // ahead of the listener body and a re-entrant emit cannot double-fire it.
 function createOnceWrapper(target: EventEmitter, type: EventName, listener: AnyListener): OnceWrapper {
-    const state = { fired: false };
+    let fired = false;
     const wrapped = function onceWrapper(this: unknown, ...args: EventArgs): unknown {
-        if (state.fired) return undefined;
-        state.fired = true;
-        target.removeListener(type, wrapped as AnyListener);
+        if (fired) return undefined;
+        fired = true;
+        target.removeListener(type, wrapped);
         return listener.apply(target, args);
     } as OnceWrapper;
     Object.defineProperty(wrapped, 'listener', {
@@ -253,7 +243,7 @@ function createOnceWrapper(target: EventEmitter, type: EventName, listener: AnyL
         writable: false,
     });
     Object.defineProperty(wrapped, 'fired', {
-        get: () => state.fired,
+        get: () => fired,
         enumerable: false,
         configurable: true,
     });
@@ -266,7 +256,9 @@ function addListenerTo(self: EventEmitter, eventName: EventName, rawListener: An
     eventName = normalizeEventName(eventName);
     validateListener(rawListener);
 
-    emitNewListener(self, eventName, rawListener);
+    if (eventName !== 'newListener' && self._events.newListener !== undefined) {
+        self.emit('newListener', eventName, rawListener);
+    }
 
     const listener: AnyListener = once ? createOnceWrapper(self, eventName, rawListener) : rawListener;
     const events = self._events;
@@ -527,7 +519,7 @@ EventEmitter.prototype.removeAllListeners = function removeAllListeners(this: Ev
     this.ensureState();
     const events = this._events;
 
-    if (!hasMetaListener(this, 'removeListener')) {
+    if (this._events.removeListener === undefined) {
         if (args.length === 0) {
             this._events = createEventStore();
             this._eventsCount = 0;
