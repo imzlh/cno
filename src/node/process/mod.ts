@@ -921,10 +921,8 @@ function formatReportStamp(d: Date): { file: string; dumpEventTime: string; dump
 function collectEnvForReport(): Record<string, string> {
     const out: Record<string, string> = Object.create(null);
     for (const key of os.envKeys()) {
-        try {
-            const v = os.getenv(key);
-            if (v !== undefined) out[key] = v;
-        } catch { /* environment changed while collecting */ }
+        const value = readEnv(key);
+        if (value !== undefined) out[key] = value;
     }
     return out;
 }
@@ -1021,7 +1019,6 @@ function buildProcessReport(err?: Error, filename: string | null = null): Record
             irq: cpu.times?.irq ?? 0,
         }));
     } catch {
-        cpus = [];
     }
 
     let networkInterfaces: unknown[] = [];
@@ -1035,7 +1032,6 @@ function buildProcessReport(err?: Error, filename: string | null = null): Record
             family: iface.scopeId ? 6 : 4,
         }));
     } catch {
-        networkInterfaces = [];
     }
 
     const ru = resourceUsage();
@@ -1109,23 +1105,16 @@ function resolveReportFilename(file?: string): { path: string; name: string } {
     const configuredDir = reportState.directory || '';
     const configuredName = reportState.filename || '';
 
-    if (file) {
-        if (isAbsolutePath(file)) {
-            return { path: file, name: basename(file) || file };
-        }
-        return { path: join(configuredDir || os.cwd, file), name: file };
+    if (file && isAbsolutePath(file)) {
+        return { path: file, name: basename(file) || file };
     }
 
-    if (configuredName) {
-        return {
-            path: join(configuredDir || os.cwd, configuredName),
-            name: configuredName,
-        };
+    let name = file || configuredName;
+    if (!name) {
+        reportSeq += 1;
+        const stamp = formatReportStamp(new Date());
+        name = `report.${stamp.file}.${os.pid}.0.${String(reportSeq).padStart(3, '0')}.json`;
     }
-
-    reportSeq += 1;
-    const stamp = formatReportStamp(new Date());
-    const name = `report.${stamp.file}.${os.pid}.0.${String(reportSeq).padStart(3, '0')}.json`;
     return { path: join(configuredDir || os.cwd, name), name };
 }
 
