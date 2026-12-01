@@ -97,6 +97,12 @@ function isObjectLike(value: unknown): value is object {
     return value !== null && (typeof value === 'object' || typeof value === 'function');
 }
 
+const noStreamable = Symbol('noStreamable');
+function streamableValue(input: object, protocol: symbol): unknown | typeof noStreamable {
+    const method = Reflect.get(input, protocol);
+    return typeof method === 'function' ? Reflect.apply(method, input, []) : noStreamable;
+}
+
 function directBytes(value: unknown): Uint8Array | null {
     if (typeof value === 'string') return Buffer.from(value);
     if (isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
@@ -118,14 +124,14 @@ async function* flattenAsync(input: Source): AsyncGenerator<Uint8Array> {
         return;
     }
     if (isObjectLike(input)) {
-        const asyncStreamable = Reflect.get(input, toAsyncStreamable);
-        if (typeof asyncStreamable === 'function') {
-            yield* flattenAsync(Reflect.apply(asyncStreamable, input, []) as Source);
+        const asyncStreamable = streamableValue(input, toAsyncStreamable);
+        if (asyncStreamable !== noStreamable) {
+            yield* flattenAsync(asyncStreamable as Source);
             return;
         }
-        const streamable = Reflect.get(input, toStreamable);
-        if (typeof streamable === 'function') {
-            yield* flattenAsync(Reflect.apply(streamable, input, []) as SyncSource);
+        const streamable = streamableValue(input, toStreamable);
+        if (streamable !== noStreamable) {
+            yield* flattenAsync(streamable as SyncSource);
             return;
         }
         if (typeof Reflect.get(input, Symbol.asyncIterator) === 'function') {
@@ -147,9 +153,9 @@ function* flattenSync(input: SyncSource): Generator<Uint8Array> {
         return;
     }
     if (isObjectLike(input)) {
-        const streamable = Reflect.get(input, toStreamable);
-        if (typeof streamable === 'function') {
-            yield* flattenSync(Reflect.apply(streamable, input, []) as SyncSource);
+        const streamable = streamableValue(input, toStreamable);
+        if (streamable !== noStreamable) {
+            yield* flattenSync(streamable as SyncSource);
             return;
         }
         if (typeof Reflect.get(input, Symbol.iterator) === 'function') {
@@ -312,11 +318,7 @@ export async function array(source: Source, options: ConsumeOptions = {}): Promi
     let length = 0;
     for await (const batch of from(source)) {
         throwIfAborted(options.signal);
-        for (const chunk of batch) {
-            length += chunk.byteLength;
-            if (length > limit) throw new RangeError('The stream exceeded the configured limit');
-            chunks.push(chunk);
-        }
+        length = appendBatch(chunks, batch, limit, length);
     }
     return chunks;
 }
@@ -325,12 +327,15 @@ export function arraySync(source: SyncSource, options: ConsumeSyncOptions = {}):
     const chunks: Uint8Array[] = [];
     const limit = limitValue(options.limit);
     let length = 0;
-    for (const batch of fromSync(source)) for (const chunk of batch) {
-        length += chunk.byteLength;
-        if (length > limit) throw new RangeError('The stream exceeded the configured limit');
-        chunks.push(chunk);
-    }
+    for (const batch of fromSync(source)) length = appendBatch(chunks, batch, limit, length);
     return chunks;
+}
+
+function appendBatch(chunks: Uint8Array[], batch: Uint8Array[], limit: number, length: number): number {
+    const total = length + batch.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+    if (total > limit) throw new RangeError('The stream exceeded the configured limit');
+    for (const chunk of batch) chunks.push(chunk);
+    return total;
 }
 
 function concat(chunks: Uint8Array[]): Buffer {
