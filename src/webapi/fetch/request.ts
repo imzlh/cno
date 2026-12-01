@@ -125,15 +125,7 @@ export class Request implements globalThis.Request {
             bodyBuffer: null,
         };
         Object.defineProperty(this, requestState, { value: state });
-        if (input instanceof URL) {
-            state.url = input.href;
-            state.method = requestInitMethod(init, 'GET');
-            state.headers = new Headers(init?.headers);
-        } else if (typeof input === 'string') {
-            state.url = parseRequestUrl(input);
-            state.method = requestInitMethod(init, 'GET');
-            state.headers = new Headers(init?.headers);
-        } else if (input instanceof Request) {
+        if (input instanceof Request) {
             state.url = input.url;
             state.method = requestInitMethod(init, input.method);
             const headers = init?.headers;
@@ -155,7 +147,7 @@ export class Request implements globalThis.Request {
                 throw new TypeError('Cannot construct a Request with a Request object that has already been used.');
             }
         } else {
-            state.url = parseRequestUrl(String(input));
+            state.url = input instanceof URL ? input.href : parseRequestUrl(String(input));
             state.method = requestInitMethod(init, 'GET');
             state.headers = new Headers(init?.headers);
         }
