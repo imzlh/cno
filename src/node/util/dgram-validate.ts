@@ -129,12 +129,6 @@ export function validateNumber(value: unknown, name: string): asserts value is n
     }
 }
 
-export function validateFunction(value: unknown, name: string): asserts value is (...args: unknown[]) => unknown {
-    if (typeof value !== 'function') {
-        throw invalidArgType(`The "${name}" argument must be of type function. Received ${determineSpecificType(value)}`);
-    }
-}
-
 function isAbortSignal(value: unknown): value is AbortSignal {
     return value !== undefined && value !== null && typeof value === 'object' && Reflect.has(value, 'aborted');
 }
