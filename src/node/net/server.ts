@@ -3,16 +3,15 @@
  * tracking, and close sequencing.
  */
 
-const streams = import.meta.use('streams');
-const os = import.meta.use('os');
-
 import { EventEmitter } from '../events';
 import { normalizeErrnoError } from '../_internal/errno';
 import { matchesErrnoCode } from '../../utils/errno';
 import { onNetServerSocket } from '../diagnostics_channel/builtins';
+import { validateAbortSignal } from '../util/dgram-validate';
 import {
     closeCounting,
     closeQuietly,
+    deferTick,
     emitListenErrorAsync,
     emitListeningAsync,
     flattenPrototype,
@@ -27,6 +26,9 @@ import type {
     ServerConstructor,
     ServerOpts,
 } from './types';
+
+const streams = import.meta.use('streams');
+const os = import.meta.use('os');
 
 export interface Server extends ServerShape {}
 
@@ -66,13 +68,6 @@ function initServer(self: Server, options?: ServerOpts | ((socket: Socket) => vo
         self._noDelay = options.noDelay ?? false;
         self.allowHalfOpen = self._allowHalfOpen;
         self.pauseOnConnect = self._pauseOnConnect;
-        if (options.signal) {
-            const closeOnAbort = () => {
-                if (self._listening) self.close();
-            };
-            if (options.signal.aborted) queueMicrotask(closeOnAbort);
-            else options.signal.addEventListener('abort', closeOnAbort, { once: true });
-        }
     }
 
     if (connectionListener) {
@@ -141,6 +136,39 @@ function configureAcceptedSocket(server: Server, socket: Socket): void {
     if (server._pauseOnConnect) socket.pause();
 }
 
+function closeServerOnAbort(server: Server, signal: AbortSignal): () => void {
+    validateAbortSignal(signal, 'options.signal');
+    let active = true;
+    let subscribed = false;
+    const onAbort = (): void => {
+        if (active) server.close();
+    };
+    const cleanup = (): void => {
+        if (!active) return;
+        active = false;
+        try {
+            if (subscribed) signal.removeEventListener('abort', onAbort);
+        } finally {
+            server.removeListener('close', cleanup);
+        }
+    };
+    try {
+        if (signal.aborted) deferTick(onAbort);
+        else {
+            subscribed = true;
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+        server.once('close', cleanup);
+    } catch (error) {
+        try {
+            cleanup();
+        } finally {
+            throw error;
+        }
+    }
+    return cleanup;
+}
+
 /**
  * Publish an accepted connection: Node publishes net.server.socket directly
  * after emit('connection'), then starts the read pump unless paused on connect.
@@ -156,11 +184,6 @@ function emitAcceptedConnection(server: Server, socket: Socket, startRead: () =>
     if (!server._pauseOnConnect && !socket._destroyed) startRead();
     return true;
 }
-
-// Set only for the internal listen({path}) -> listen(path) hop, so an explicit
-// numeric-looking path is not coerced into a TCP port. Safe as module state
-// because listen() is synchronous and clears it on entry.
-let forcePipePath = false;
 
 // Node's `isPipeName`: a string is a path only if it does not look numeric, so
 // `listen(process.env.PORT)` binds a TCP port. Measured: Node binds 8080.
@@ -200,13 +223,23 @@ Server.prototype.listen = function listen(
     let backlog: number = 511;
     let listeningListener: (() => void) | undefined;
     let ipv6Only: boolean = false;
+    let signal: AbortSignal | undefined;
+    let explicitPipePath = false;
+
+    if (portOrPathOrOptions && typeof portOrPathOrOptions === 'object') {
+        const options = portOrPathOrOptions as ListenOptions;
+        if (options.path !== undefined) {
+            explicitPipePath = true;
+            portOrPathOrOptions = options.path;
+            backlog = options.backlog ?? 511;
+            signal = options.signal;
+            if (typeof args[0] === 'function') listeningListener = args[0];
+        }
+    }
 
     // Node's normalizeArgs, applied before dispatching on type: undefined/null
     // bind an ephemeral port, a numeric string is a TCP port, and
-    // boolean/bigint/symbol throw. Consume the explicit-path flag on entry so it
-    // cannot leak into a later call even if this one throws.
-    const explicitPipePath = forcePipePath;
-    forcePipePath = false;
+    // boolean/bigint/symbol throw.
 
     if (typeof portOrPathOrOptions === 'function') {
         // listen(cb) binds an ephemeral port and registers the callback.
@@ -240,12 +273,15 @@ Server.prototype.listen = function listen(
         }
     } else if (typeof portOrPathOrOptions === 'string') {
         const pipePath = portOrPathOrOptions;
-        for (const arg of args) {
-            if (typeof arg === 'number') backlog = arg;
-            else if (typeof arg === 'function') listeningListener = arg;
+        if (!explicitPipePath) {
+            for (const arg of args) {
+                if (typeof arg === 'number') backlog = arg;
+                else if (typeof arg === 'function') listeningListener = arg;
+            }
         }
-        this._pipe = new streams.Pipe();
+        const removeAbortListener = signal === undefined ? undefined : closeServerOnAbort(this, signal);
         try {
+            this._pipe = new streams.Pipe();
             this._handleClosed = false;
             this._pipe.bind(pipePath);
             this._pipe.listen(backlog ?? 511);
@@ -267,29 +303,17 @@ Server.prototype.listen = function listen(
             this._address = pipePath;
             this._listening = true;
             if (listeningListener) this.once('listening', listeningListener);
-            emitListeningAsync(this);
+            if (!signal?.aborted) emitListeningAsync(this);
         } catch (err) {
             this._handleClosed = true;
-            closeQuietly(this._pipe);
+            if (this._pipe) closeQuietly(this._pipe);
+            this._pipe = null;
+            removeAbortListener?.();
             emitListenErrorAsync(this, toListenError(err, pipePath));
         }
         return this;
     } else if (portOrPathOrOptions && typeof portOrPathOrOptions === 'object') {
         const options = portOrPathOrOptions as ListenOptions;
-        if (options.path !== undefined) {
-            const listener = typeof args[0] === 'function' ? args[0] : undefined;
-            // An explicit path stays a path even if it looks numeric.
-            forcePipePath = true;
-            const server = listener
-                ? this.listen(options.path, options.backlog ?? 511, listener)
-                : this.listen(options.path, options.backlog ?? 511);
-            forcePipePath = false;
-            if (options.signal) {
-                if (options.signal.aborted) queueMicrotask(() => server.close());
-                else options.signal.addEventListener('abort', () => server.close(), { once: true });
-            }
-            return server;
-        }
         // Node validates options.port identically to the positional form:
         // `listen({port:-1})` throws RangeError ERR_SOCKET_BAD_PORT.
         port = options.port === undefined || options.port === null
@@ -303,17 +327,15 @@ Server.prototype.listen = function listen(
         backlog = options.backlog ?? 511;
         ipv6Only = options.ipv6Only ?? false;
         if (typeof args[0] === 'function') listeningListener = args[0];
-        if (options.signal) {
-            if (options.signal.aborted) queueMicrotask(() => this.close());
-            else options.signal.addEventListener('abort', () => this.close(), { once: true });
-        }
+        signal = options.signal;
     }
 
     host = normalizeTcpHost(host);
     const family = host.includes(':') ? os.AF_INET6 : os.AF_INET;
-    this._tcp = new streams.TCP(family);
+    const removeAbortListener = signal === undefined ? undefined : closeServerOnAbort(this, signal);
 
     try {
+        this._tcp = new streams.TCP(family);
         this._handleClosed = false;
         this._tcp.bind({ ip: host, port: port ?? 0 }, ipv6Only ? streams.TCP_IPV6ONLY : 0);
         this._tcp.listen(backlog);
@@ -331,13 +353,15 @@ Server.prototype.listen = function listen(
         // Node registers the listen callback inside listen(), so a pre-existing
         // 'listening' handler runs first; the event itself fires on the next tick.
         if (listeningListener) this.once('listening', listeningListener);
-        emitListeningAsync(this);
+        if (!signal?.aborted) emitListeningAsync(this);
     } catch (err) {
         // Close the handle before surfacing the error: close() refuses to run
         // (ERR_SERVER_NOT_RUNNING) while _listening is false, so the standard
         // EADDRINUSE retry would otherwise leak this fd.
         this._handleClosed = true;
-        closeQuietly(this._tcp ?? { close() {} });
+        if (this._tcp) closeQuietly(this._tcp);
+        this._tcp = null;
+        removeAbortListener?.();
         emitListenErrorAsync(this, toListenError(err, host, port ?? 0));
         return this;
     }
