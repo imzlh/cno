@@ -388,8 +388,10 @@ Readable.prototype[Symbol.asyncIterator] = function asyncIterator(this: Readable
                     // next() result, but the deferred event still needs a
                     // listener. _destroy may await asynchronous cleanup, so
                     // removing it on the next tick can race the error event.
-                    const consumeDeferredError = () => {};
-                    readable.once('error', consumeDeferredError);
+                    if (!readable._readableState.errorEmitted) {
+                        const consumeDeferredError = () => {};
+                        readable.once('error', consumeDeferredError);
+                    }
                     return Promise.reject(error);
                 }
                 return Promise.resolve({ done: true, value: undefined });

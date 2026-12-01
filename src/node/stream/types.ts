@@ -62,7 +62,7 @@ export type StreamReducer = (previous: unknown, value: unknown, options?: { sign
 
 export type NextTickHost = { nextTick?: (callback: () => void, ...args: unknown[]) => void };
 
-export type DestroyStateLike = { destroyed: boolean; emitClose: boolean; closed: boolean };
+export type DestroyStateLike = { destroyed: boolean; emitClose: boolean; closed: boolean; errorEmitted?: boolean };
 export type DestroyHookHost = Stream & {
     _destroy?(error: Error | null, callback: (error?: Error | null) => void): void;
 };
@@ -116,6 +116,7 @@ export type ReadableState = {
     emitClose: boolean;
     autoDestroy: boolean;
     closed: boolean;
+    errorEmitted: boolean;
 };
 
 export type ReadableTarget = {

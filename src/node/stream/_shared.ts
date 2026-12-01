@@ -106,6 +106,9 @@ export function runStreamDestroy(
         deferTick(() => {
             if (finalError) {
                 stream.errored = finalError;
+                for (const state of states) {
+                    if (state) state.errorEmitted = true;
+                }
                 stream.emit('error', finalError);
             }
             const emitClose = states.some(state => state?.emitClose);
@@ -194,6 +197,7 @@ export function createReadableState(options: ReadableOptions | undefined, object
         emitClose: options?.emitClose ?? true,
         autoDestroy: options?.autoDestroy ?? true,
         closed: false,
+        errorEmitted: false,
     };
 }
 
