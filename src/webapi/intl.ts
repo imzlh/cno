@@ -609,9 +609,7 @@ class NumberFormat implements Intl.NumberFormat {
         const signDisplay = this.options.signDisplay ?? 'auto';
         if (d.neg && signDisplay !== 'never' && !(signDisplay === 'exceptZero' && isZero)) {
             parts.push({ type: 'minusSign', value: '-' });
-        } else if (!d.neg && !isZero && (signDisplay === 'always' || signDisplay === 'exceptZero')) {
-            parts.push({ type: 'plusSign', value: '+' });
-        } else if (!d.neg && isZero && signDisplay === 'always') {
+        } else if (!d.neg && (signDisplay === 'always' || (signDisplay === 'exceptZero' && !isZero))) {
             parts.push({ type: 'plusSign', value: '+' });
         }
 
@@ -862,6 +860,18 @@ class DateTimeFormat implements Intl.DateTimeFormat {
         return width === '2-digit' ? pad2(value) : String(value);
     }
 
+    private numericDateParts(fields: DateFields, yearText: string): Intl.DateTimeFormatPart[] {
+        const order = this.isZh ? ['year', 'month', 'day'] as const : ['month', 'day', 'year'] as const;
+        const parts: Intl.DateTimeFormatPart[] = [];
+        for (const key of order) {
+            const width = this.comp[key];
+            if (!width) continue;
+            if (parts.length > 0) parts.push({ type: 'literal', value: '/' });
+            parts.push({ type: key, value: key === 'year' ? yearText : this.num(fields[key], width) });
+        }
+        return parts;
+    }
+
     /** Date half of the pattern. Returns [] when no date fields were requested. */
     private dateParts(f: DateFields): Intl.DateTimeFormatPart[] {
         const c = this.comp;
@@ -905,14 +915,7 @@ class DateTimeFormat implements Intl.DateTimeFormat {
                 }
                 if (c.day) { push('day', this.num(f.day, c.day)); lit('日'); }
             } else {
-                const seq: Array<[Intl.DateTimeFormatPartTypes, string]> = [];
-                if (c.year) seq.push(['year', yearText]);
-                if (c.month) seq.push(['month', this.num(f.month, c.month)]);
-                if (c.day) seq.push(['day', this.num(f.day, c.day)]);
-                for (let i = 0; i < seq.length; i++) {
-                    if (i > 0) lit('/');
-                    push(seq[i][0], seq[i][1]);
-                }
+                out.push(...this.numericDateParts(f, yearText));
             }
             if (c.weekday) push('weekday', this.weekdayText(f.weekday, c.weekday));
             return out;
@@ -928,14 +931,7 @@ class DateTimeFormat implements Intl.DateTimeFormat {
             if (c.day) { lit(' '); push('day', this.num(f.day, c.day)); }
             if (c.year) { lit(c.day ? ', ' : ' '); push('year', yearText); }
         } else {
-            const seq: Array<[Intl.DateTimeFormatPartTypes, string]> = [];
-            if (c.month) seq.push(['month', this.num(f.month, c.month)]);
-            if (c.day) seq.push(['day', this.num(f.day, c.day)]);
-            if (c.year) seq.push(['year', yearText]);
-            for (let i = 0; i < seq.length; i++) {
-                if (i > 0) lit('/');
-                push(seq[i][0], seq[i][1]);
-            }
+            out.push(...this.numericDateParts(f, yearText));
         }
         if (c.era) { lit(' '); push('era', eraText); }
         return out;
@@ -978,18 +974,12 @@ class DateTimeFormat implements Intl.DateTimeFormat {
         for (let i = 0; i < fields.length; i++) {
             if (i > 0) lit(':');
             const fl = fields[i];
-            let text: string;
-            if (i > 0) {
-                text = pad2(fl.v);
-            } else if (fl.t === 'hour') {
-                // en pads the hour on a 24-hour clock even for 'numeric'; zh does not.
-                const pad = fl.w === '2-digit' || (!this.isZh && !cycleHasDayPeriod(this.cycle));
-                text = pad ? pad2(fl.v) : String(fl.v);
-            } else {
-                // A lone minute or second is unpadded even at '2-digit' (OBSERVED).
-                text = fields.length > 1 ? pad2(fl.v) : String(fl.v);
-            }
-            push(fl.t, text);
+            // en pads the hour on a 24-hour clock even for 'numeric'; zh does not.
+            // A lone minute or second is unpadded even at '2-digit' (OBSERVED).
+            const pad = i > 0 || (fl.t === 'hour'
+                ? fl.w === '2-digit' || (!this.isZh && !cycleHasDayPeriod(this.cycle))
+                : fields.length > 1);
+            push(fl.t, pad ? pad2(fl.v) : String(fl.v));
         }
         // zh marks a bare hour with 时; it drops the marker once minutes follow.
         if (this.isZh && fields.length === 1 && fields[0].t === 'hour') lit('时');
@@ -1012,21 +1002,17 @@ class DateTimeFormat implements Intl.DateTimeFormat {
         const c = this.comp;
         const dateSide = this.dateParts(f);
         const timeSide = this.timeParts(f);
-        const out: Intl.DateTimeFormatPart[] = [];
+        const out = [...dateSide];
 
-        let tzSide: Intl.DateTimeFormatPart[] = [];
-        if (c.timeZoneName) {
-            tzSide = [{
-                type: 'timeZoneName',
-                value: zoneDisplayName(
-                    zoneOffsetAt(time, this.zone),
-                    c.timeZoneName,
-                    this.data.utcLong,
-                ),
-            }];
-        }
+        const tzSide: Intl.DateTimeFormatPart[] = c.timeZoneName ? [{
+            type: 'timeZoneName',
+            value: zoneDisplayName(
+                zoneOffsetAt(time, this.zone),
+                c.timeZoneName,
+                this.data.utcLong,
+            ),
+        }] : [];
 
-        for (const p of dateSide) out.push(p);
         if (dateSide.length > 0 && (timeSide.length > 0 || tzSide.length > 0)) {
             // en joins with " at " for a spelled-out month and ", " otherwise; zh
             // uses a plain space (OBSERVED node).
@@ -1036,17 +1022,10 @@ class DateTimeFormat implements Intl.DateTimeFormat {
             });
         }
         // zh puts the zone name before the time, en after it (OBSERVED).
-        if (this.isZh && timeSide.length > 0) {
-            for (const p of tzSide) out.push(p);
-            if (tzSide.length > 0) out.push({ type: 'literal', value: ' ' });
-            for (const p of timeSide) out.push(p);
-        } else {
-            for (const p of timeSide) out.push(p);
-            if (timeSide.length > 0 && tzSide.length > 0) {
-                out.push({ type: 'literal', value: ' ' });
-            }
-            for (const p of tzSide) out.push(p);
-        }
+        const [firstSide, secondSide] = this.isZh ? [tzSide, timeSide] : [timeSide, tzSide];
+        out.push(...firstSide);
+        if (firstSide.length > 0 && secondSide.length > 0) out.push({ type: 'literal', value: ' ' });
+        out.push(...secondSide);
         return out;
     }
 
