@@ -837,8 +837,12 @@ export function installStreamOperators(deps: OperatorDeps): void {
         if (options?.signal) {
             const signal = options.signal;
             const onAbort = () => { composed.destroy?.(new AbortError(signal.reason)); };
+            const cleanup = () => signal.removeEventListener('abort', onAbort);
             if (signal.aborted) onAbort();
-            else signal.addEventListener('abort', onAbort, { once: true });
+            else {
+                signal.addEventListener('abort', onAbort, { once: true });
+                composed.once?.('close', cleanup);
+            }
         }
         return composed;
     } as AnyFn;
