@@ -5,8 +5,6 @@ import {
     type AtomicDbOperation,
     InternalEntry,
     RawKey,
-    compareRawKeys,
-    cursorToRawKey,
     deserializeLegacyKey,
     deserializeValue,
     generateVersionstamp,
@@ -33,9 +31,7 @@ CREATE INDEX IF NOT EXISTS idx_created ON kv_entries(created_at);
 const GET_SQL = `SELECT key, value, versionstamp, expire_at FROM kv_entries WHERE key = ?`;
 const SET_SQL = `INSERT OR REPLACE INTO kv_entries (key, value, versionstamp, expire_at, created_at) VALUES (?, ?, ?, ?, strftime('%s', 'now') * 1000)`;
 const DELETE_SQL = `DELETE FROM kv_entries WHERE key = ?`;
-const COUNT_SQL = `SELECT COUNT(*) as count FROM kv_entries WHERE key >= ? AND key < ?`;
 const CLEANUP_SQL = `DELETE FROM kv_entries WHERE expire_at IS NOT NULL AND expire_at <= ?`;
-const DELETE_PREFIX_SQL = `DELETE FROM kv_entries WHERE key >= ? AND key < ?`;
 const LIST_SQL = `SELECT key, value, versionstamp, expire_at FROM kv_entries WHERE key >= ? AND key < ? AND (expire_at IS NULL OR expire_at > ?) ORDER BY key ASC LIMIT ?`;
 const LIST_REVERSE_SQL = `SELECT key, value, versionstamp, expire_at FROM kv_entries WHERE key >= ? AND key < ? AND (expire_at IS NULL OR expire_at > ?) ORDER BY key DESC LIMIT ?`;
 const SQLITE_CACHE_SIZE_KIB = getMemoryTier() === 'low' ? -512 : getMemoryTier() === 'normal' ? -4096 : -16384;
@@ -73,12 +69,6 @@ function readNullableNumber(row: CModuleSQLite3.SqliteRow, column: string): numb
     if (value === null) return null;
     if (typeof value === 'number') return value;
     throw new TypeError(`Expected integer column: ${column}`);
-}
-
-function readNumber(row: CModuleSQLite3.SqliteRow, column: string): number {
-    const value = row[column];
-    if (typeof value === 'number') return value;
-    throw new TypeError(`Expected number column: ${column}`);
 }
 
 export class KvDatabase {
@@ -276,39 +266,15 @@ export class KvDatabase {
         stmt.run([rawKey]);
     }
 
-    deletePrefix(prefix: RawKey): number {
-        const db = this.getDb();
-        const endKey = getEndKeyForPrefix(prefix);
-        const stmt = this.getStmt(DELETE_PREFIX_SQL);
-        stmt.run([prefix, endKey]);
-        return db.changes();
-    }
-
-    count(startKey: RawKey, endKey: RawKey): number {
-        const stmt = this.getStmt(COUNT_SQL);
-        const rows = stmt.all([startKey, endKey]);
-        return rows[0] ? readNumber(rows[0], 'count') : 0;
-    }
-
     list(
         startKey: RawKey,
         endKey: RawKey,
-        options: { reverse?: boolean; limit?: number; cursor?: string } = {}
+        options: { reverse?: boolean; limit?: number } = {}
     ): { entries: InternalEntry[]; cursor: RawKey | null } {
         const limit = options.limit ?? 500;
         const stmt = this.getStmt(options.reverse ? LIST_REVERSE_SQL : LIST_SQL);
         const now = Date.now();
         let rows = stmt.all([startKey, endKey, now, limit + 1]);
-
-        if (options.cursor) {
-            const cursorKey = cursorToRawKey(options.cursor);
-            rows = rows.filter((row) => {
-                const key = readBlob(row, 'key');
-                return options.reverse
-                    ? compareRawKeys(key, cursorKey) < 0
-                    : compareRawKeys(key, cursorKey) > 0;
-            });
-        }
 
         let nextCursor: RawKey | null = null;
         if (rows.length > limit) {

@@ -215,12 +215,6 @@ export function generateVersionstamp(): string {
     return `${timestamp}${counter}0000`;
 }
 
-export function serializeLegacyKey(key: Deno.KvKey): string {
-    // Valid keys only hold primitives and Uint8Array/ArrayBuffer, so the extra
-    // Date/Map/Set branches in LEGACY_JSON_SERIALIZER never fire here.
-    return JSON.stringify(key, LEGACY_JSON_SERIALIZER);
-}
-
 export function deserializeLegacyKey(rawKey: string): Deno.KvKey {
     return JSON.parse(rawKey, (_, v) => {
         if (v && typeof v === 'object' && v.__kv_type) {
@@ -438,17 +432,6 @@ export function compareRawKeys(a: RawKey, b: RawKey): number {
     return algorithm.bytesCompare(a, b);
 }
 
-const LEGACY_JSON_SERIALIZER = (_key: string, v: unknown): unknown => {
-    if (typeof v === 'bigint') return { __kv_type: 'bigint', value: v.toString() };
-    if (v instanceof Uint8Array) return { __kv_type: 'Uint8Array', value: Array.from(v) };
-    if (v instanceof Date) return { __kv_type: 'Date', value: v.toISOString() };
-    if (v instanceof Map) return { __kv_type: 'Map', value: Array.from(v.entries()) };
-    if (v instanceof Set) return { __kv_type: 'Set', value: Array.from(v.values()) };
-    if (typeof v === 'symbol') return { __kv_type: 'symbol', value: v.description };
-    if (typeof v === 'function') return undefined;
-    return v;
-};
-
 export function serializeValue(value: unknown): Uint8Array<ArrayBuffer> {
     let encoded: Uint8Array<ArrayBuffer>;
     if (isKvU64(value)) {
@@ -471,11 +454,6 @@ export function deserializeValue<T>(data: Uint8Array<ArrayBuffer>): T {
         return new KvU64(BigInt(engine.decodeString(raw))) as T;
     }
     return bjson.decode(new Uint8Array(data)) as T;
-}
-
-export function serializeLegacyValue(value: unknown): Uint8Array<ArrayBuffer> {
-    const json = JSON.stringify(value, LEGACY_JSON_SERIALIZER);
-    return engine.encodeString(json);
 }
 
 export function compareKeys(a: KvKey, b: KvKey): number {
@@ -539,14 +517,6 @@ export function keyPartsEqual(a: Deno.KvKeyPart, b: Deno.KvKeyPart): boolean {
         return algorithm.bytesEqual(a, b);
     }
     return false;
-}
-
-export function encodeKeyPart(part: Deno.KvKeyPart): Uint8Array<ArrayBuffer> {
-    return serializeKey([part]);
-}
-
-export function encodeKey(key: Deno.KvKey): Uint8Array<ArrayBuffer> {
-    return serializeKey(key);
 }
 
 export function isCommitVersionstampKeyPart(part: unknown): boolean {

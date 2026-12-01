@@ -123,11 +123,11 @@ class Permissions implements Deno.Permissions {
     }
 
     async query(desc: Deno.PermissionDescriptor): Promise<Deno.PermissionStatus> {
-        return Promise.resolve(this.#status(desc));
+        return this.#status(desc);
     }
 
     async revoke(desc: Deno.PermissionDescriptor): Promise<Deno.PermissionStatus> {
-        return Promise.resolve(this.#status(desc));
+        return this.#status(desc);
     }
 
     revokeSync(desc: Deno.PermissionDescriptor): Deno.PermissionStatus {
@@ -139,7 +139,7 @@ class Permissions implements Deno.Permissions {
     }
 
     async request(desc: Deno.PermissionDescriptor): Promise<Deno.PermissionStatus> {
-        return Promise.resolve(this.#status(desc));
+        return this.#status(desc);
     }
 
     get [Symbol.toStringTag]() {

@@ -7,11 +7,11 @@ import { Server, createServer, type HttpRequest, type HttpResponse } from '@cnoj
 import { TcpSocket } from '@cnojs/http/socket';
 import { assert } from '../utils/assert';
 import { createWebSocketFromConnection, type ServerWebSocketMeta, type ServerWebSocketConnection } from "../webapi/websocket";
-import { createSwitchingProtocolsResponse, getResponseInitiatorCallFrames, setResponseInitiatorCallFrames } from '../webapi/fetch/server-response';
+import { Response, getResponseInitiatorCallFrames, setResponseInitiatorCallFrames } from '../webapi/fetch/response';
 import { wrapFSErr, wrapFSns, wrapDenoError } from "../utils/wrap";
 import { errMsg } from "../utils/error";
 import { errors } from './01_errors';
-import { getServeHook, captureUserNetworkCallFrames, type NetworkCallFrame } from '../utils/network-hooks';
+import { getServeHook, captureUserNetworkCallFrames, invokeNetworkHookQuietly, type NetworkCallFrame } from '../utils/network-hooks';
 import { getTierLimits } from '../utils/memory-tier';
 import type { ISocket } from "@cnojs/http/socket";
 
@@ -126,14 +126,6 @@ function isBodylessStatus(status: number): boolean {
     return (status >= 100 && status < 200) || status === 204 || status === 205 || status === 304;
 }
 
-function emitServeHookQuietly(callback: () => void): void {
-    try {
-        callback();
-    } catch {
-        // Inspector hooks are observers; hook failures must not affect serve().
-    }
-}
-
 async function cancelReaderQuietly(reader: ReadableStreamDefaultReader<Uint8Array>, reason: unknown): Promise<void> {
     try {
         await reader.cancel(reason);
@@ -148,10 +140,6 @@ function closeResponseQuietly(response: HttpResponse): void {
     } catch {
         // Preserve the request/response failure that triggered teardown.
     }
-}
-
-function newServeRequestId(): string {
-    return `serve-${++serveRequestSeq}`;
 }
 
 /** captureUserNetworkCallFrames skips the fetch() frame; skip this helper's too. */
@@ -217,8 +205,6 @@ function createWebRequest(
         bytes: 0,
         complete: false,
     };
-    let bodyEnded = false;
-
     const init: RequestInit & { duplex?: 'half' } = {
         method: coreReq.method,
         headers,
@@ -227,7 +213,6 @@ function createWebRequest(
             async pull(ctrl) {
                 const res = await bodyPoll();
                 if (!res) {
-                    bodyEnded = true;
                     captureServeRequestBody(capture, null);
                     ctrl.close();
                 } else {
@@ -236,7 +221,7 @@ function createWebRequest(
                 }
             },
             cancel() {
-                if (!bodyEnded) coreReq.cancelBody();
+                if (!capture.complete) coreReq.cancelBody();
             },
         }) : null
     };
@@ -273,7 +258,7 @@ class ResponseAdapter {
         this.finishedEmitted = true;
         const serveHook = getServeHook();
         if (serveHook) {
-            emitServeHookQuietly(() => {
+            invokeNetworkHookQuietly(() => {
                 serveHook.onFinished?.({ requestId: this.requestId, success, errorText, timestamp: serveTs() });
             });
         }
@@ -306,12 +291,7 @@ class ResponseAdapter {
     }
 
     async sendResponse(response: Response): Promise<void> {
-        const wsResponse = response as WebSocketResponse;
-        if (wsResponse[kWebSocket]) {
-            await this.handleWebSocketUpgrade(wsResponse);
-            return;
-        }
-
+        const upgrade = (response as WebSocketResponse)[kWebSocket];
         const headers2 = new Headers(response.headers);
         const noBodyStatus = isBodylessStatus(response.status);
         const isHead = this.method === 'HEAD';
@@ -321,17 +301,19 @@ class ResponseAdapter {
         const isHttp2 = this.httpVersion === '2.0';
         let bodyBytes = 0;
 
-        if (isHttp2) {
-            headers2.delete('transfer-encoding');
-        } else if (hasBody && !hasContentLength && !hasTransferEncoding) {
-            headers2.set('transfer-encoding', 'chunked');
+        if (!upgrade) {
+            if (isHttp2) {
+                headers2.delete('transfer-encoding');
+            } else if (hasBody && !hasContentLength && !hasTransferEncoding) {
+                headers2.set('transfer-encoding', 'chunked');
+            }
         }
 
         const headers = Array.from(headers2.entries());
         const statusText = response.statusText ?? http.strstatus(response.status);
         const serveHook = getServeHook();
         if (serveHook) {
-            emitServeHookQuietly(() => {
+            invokeNetworkHookQuietly(() => {
                 serveHook.onResponse?.({
                     requestId: this.requestId,
                     url: this.url,
@@ -341,6 +323,10 @@ class ResponseAdapter {
                     timestamp: serveTs()
                 });
             });
+        }
+        if (upgrade) {
+            await this.handleWebSocketUpgrade(upgrade, response.status, statusText, headers);
+            return;
         }
         const body = response.body;
         const reader = body?.getReader();
@@ -367,7 +353,7 @@ class ResponseAdapter {
                     if (disconnectError) throw disconnectError;
                     if (done) break;
                     if (serveHook) {
-                        emitServeHookQuietly(() => {
+                        invokeNetworkHookQuietly(() => {
                             serveHook.onData?.({ requestId: this.requestId, data: value, timestamp: serveTs() });
                         });
                     }
@@ -404,32 +390,16 @@ class ResponseAdapter {
     }
 
     @wrapDenoError
-    private async handleWebSocketUpgrade(response: WebSocketResponse): Promise<void> {
-        const upgrade = response[kWebSocket]!;
-        const headers = Array.from(response.headers.entries());
-        const statusText = response.statusText ?? http.strstatus(response.status);
-        const serveHook = getServeHook();
-        if (serveHook) {
-            emitServeHookQuietly(() => {
-                serveHook.onResponse?.({
-                    requestId: this.requestId,
-                    url: this.url,
-                    status: response.status,
-                    statusText,
-                    headers: headersToRecord(response.headers),
-                    timestamp: serveTs()
-                });
-            });
-        }
+    private async handleWebSocketUpgrade(upgrade: WebSocketUpgrade, status: number, statusText: string, headers: Array<[string, string]>): Promise<void> {
         try {
-            await this.coreRes.writeHead(response.status, statusText, headers);
+            await this.coreRes.writeHead(status, statusText, headers);
             const conn = this.coreRes.upgrade();
             upgrade.resolve(conn, {
                 source: 'serve',
                 requestId: this.requestId,
                 url: this.url,
                 requestHeaders: this.requestHeaders,
-                responseStatus: response.status,
+                responseStatus: status,
                 responseHeaders: headers,
                 callFrames: this.requestCallFrames,
             });
@@ -527,7 +497,7 @@ function serve(
     const coreServer = createServer(
         async (req, res) => {
             const serveHook = getServeHook();
-            const requestId = serveHook ? newServeRequestId() : '';
+            const requestId = serveHook ? `serve-${++serveRequestSeq}` : '';
             const requestStartTime = serveTs();
             const requestEntryCallFrames = serveEntryCallFrames ?? (serveHook ? captureServeCallFrames() : undefined);
             let requestUrl = '';
@@ -538,7 +508,7 @@ function serve(
                 if (!serveHook || requestReported) return;
                 requestReported = true;
                 requestPostData ??= requestPostDataSource?.();
-                emitServeHookQuietly(() => serveHook.onRequest?.({
+                invokeNetworkHookQuietly(() => serveHook.onRequest?.({
                     requestId,
                     url: requestUrl,
                     method: req.method,
@@ -709,7 +679,7 @@ function upgradeWebSocket(
 
     const connection = Promise.withResolvers<ServerWebSocketConnection>();
 
-    const response = createSwitchingProtocolsResponse({
+    const response = Response.switchingProtocols({
         statusText: 'Switching Protocols',
         headers
     }) as WebSocketResponse;

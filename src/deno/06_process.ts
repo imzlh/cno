@@ -143,7 +143,7 @@ function readUmask(): number {
 }
 
 class RStream extends ReadableStream<Uint8Array<ArrayBuffer>> implements Deno.SubprocessReadableStream {
-    constructor(private pipe: CModuleProcess.Pipe) {
+    constructor(pipe: CModuleProcess.Pipe) {
         super({
             async pull(controller) {
                 try {

@@ -2,15 +2,13 @@
  * Deno FFI pointer and foreign-memory views.
  */
 
-import { bytesToArrayBuffer } from '../../utils/bytes';
+import { bytesToArrayBuffer, nativeLittleEndian, viewBytes } from '../../utils/bytes';
 import {
     brand,
-    bufferSourceBytes,
     type DenoBufferSource,
     getNativePointer,
     isBufferSource,
 } from './utils';
-import { nativeLittleEndian } from '../../utils/bytes';
 
 const ffi = import.meta.use('ffi');
 
@@ -34,12 +32,8 @@ function hasPointer(value: unknown): value is PointerCarrier {
     return value !== null && typeof value === 'object' && Reflect.get(value, 'pointer') !== undefined;
 }
 
-function offsetPointer(pointer: CModuleFFI.Pointer, offset: number): CModuleFFI.Pointer | null {
-    return offset === 0 ? pointer : ffi.unsafe.offset(pointer, offset);
-}
-
 function requireOffsetPointer(pointer: CModuleFFI.Pointer, offset: number): CModuleFFI.Pointer {
-    const result = offsetPointer(pointer, offset);
+    const result = offset === 0 ? pointer : ffi.unsafe.offset(pointer, offset);
     if (result === null) throw new TypeError('Pointer offset resolves to null');
     return result;
 }
@@ -59,7 +53,7 @@ export class UnsafePointer {
         if (hasPointer(value)) return value.pointer as Deno.PointerValue<T>;
         if (!isBufferSource(value)) return null;
 
-        const pointer = ffi.unsafe.pointerOf(bufferSourceBytes(value) as CModuleFFI.BufferSource);
+        const pointer = ffi.unsafe.pointerOf(viewBytes(value) as CModuleFFI.BufferSource);
         return pointer === null ? null : createPointerObject<T>(pointer);
     }
 
@@ -89,6 +83,11 @@ export class UnsafePointerView {
         return ffi.unsafe.view(requireOffsetPointer(this.nativePointer, offset), size);
     }
 
+    private readDataView(offset: number, size: number): DataView {
+        const buf = this.readAt(offset, size);
+        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    }
+
     getBool(offset: number = 0): boolean {
         return this.readAt(offset, 1)[0] !== 0;
     }
@@ -98,48 +97,39 @@ export class UnsafePointerView {
     }
 
     getInt8(offset: number = 0): number {
-        const buf = this.readAt(offset, 1);
-        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getInt8(0);
+        return this.readDataView(offset, 1).getInt8(0);
     }
 
     getUint16(offset: number = 0): number {
-        const buf = this.readAt(offset, 2);
-        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint16(0, nativeLittleEndian);
+        return this.readDataView(offset, 2).getUint16(0, nativeLittleEndian);
     }
 
     getInt16(offset: number = 0): number {
-        const buf = this.readAt(offset, 2);
-        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getInt16(0, nativeLittleEndian);
+        return this.readDataView(offset, 2).getInt16(0, nativeLittleEndian);
     }
 
     getUint32(offset: number = 0): number {
-        const buf = this.readAt(offset, 4);
-        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(0, nativeLittleEndian);
+        return this.readDataView(offset, 4).getUint32(0, nativeLittleEndian);
     }
 
     getInt32(offset: number = 0): number {
-        const buf = this.readAt(offset, 4);
-        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getInt32(0, nativeLittleEndian);
+        return this.readDataView(offset, 4).getInt32(0, nativeLittleEndian);
     }
 
     getBigUint64(offset: number = 0): bigint {
-        const buf = this.readAt(offset, 8);
-        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getBigUint64(0, nativeLittleEndian);
+        return this.readDataView(offset, 8).getBigUint64(0, nativeLittleEndian);
     }
 
     getBigInt64(offset: number = 0): bigint {
-        const buf = this.readAt(offset, 8);
-        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getBigInt64(0, nativeLittleEndian);
+        return this.readDataView(offset, 8).getBigInt64(0, nativeLittleEndian);
     }
 
     getFloat32(offset: number = 0): number {
-        const buf = this.readAt(offset, 4);
-        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getFloat32(0, nativeLittleEndian);
+        return this.readDataView(offset, 4).getFloat32(0, nativeLittleEndian);
     }
 
     getFloat64(offset: number = 0): number {
-        const buf = this.readAt(offset, 8);
-        return new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getFloat64(0, nativeLittleEndian);
+        return this.readDataView(offset, 8).getFloat64(0, nativeLittleEndian);
     }
 
     getPointer<T = unknown>(offset: number = 0): Deno.PointerValue<T> {
@@ -169,7 +159,7 @@ export class UnsafePointerView {
     }
 
     copyInto(destination: DenoBufferSource, offset: number = 0): void {
-        const destBuffer = bufferSourceBytes(destination);
+        const destBuffer = viewBytes(destination);
         destBuffer.set(this.readAt(offset, destBuffer.byteLength));
     }
 
@@ -178,10 +168,10 @@ export class UnsafePointerView {
         destination: DenoBufferSource,
         offset: number = 0,
     ): void {
-        const destBuffer = bufferSourceBytes(destination);
+        const destBuffer = viewBytes(destination);
         const nativePointer = requireOffsetPointer(getNativePointer(pointer)!, offset);
         destBuffer.set(ffi.unsafe.view(nativePointer, destBuffer.byteLength));
     }
 }
 
-export { bufferSourceBytes, createPointerObject, getNativePointer };
+export { createPointerObject, getNativePointer };

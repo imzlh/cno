@@ -1,21 +1,15 @@
-const ffi = import.meta.use('ffi');
-
 import { errors } from '../01_errors';
 import { createPointerObject } from './pointer';
 import {
     fromFfiValue,
-    isForeignFunction,
-    isForeignStatic,
+    nativeTypes,
     toFfiArgument,
+    toFfiFieldType,
     toFfiLibrarySignature,
-    toFfiReadableType,
 } from './utils';
 import { toFsPath } from '../../utils/path';
 
-const nativeTypes = new Set([
-    'u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64',
-    'f32', 'f64', 'bool', 'pointer', 'buffer', 'function', 'usize', 'isize',
-]);
+const ffi = import.meta.use('ffi');
 
 function validateNativeType(type: unknown, allowVoid: boolean): void {
     if (type === 'void') {
@@ -112,9 +106,9 @@ class DynamicLibrary<S extends Deno.ForeignLibraryInterface> implements Deno.Dyn
             const key = name as keyof S;
 
             try {
-                if (isForeignFunction(definition)) {
+                if ('parameters' in definition) {
                     result[key] = this.createFunction(symbolName, definition);
-                } else if (isForeignStatic(definition)) {
+                } else if ('type' in definition) {
                     result[key] = this.createStatic(symbolName, definition);
                 }
             } catch (error) {
@@ -154,7 +148,7 @@ class DynamicLibrary<S extends Deno.ForeignLibraryInterface> implements Deno.Dyn
     }
 
     private createStatic(symbol: string, definition: Deno.ForeignStatic): unknown {
-        const type = toFfiReadableType(definition.type);
+        const type = toFfiFieldType(definition.type);
         const value = this.lib.read([type, symbol]);
         return fromFfiValue(value, definition.type, createPointerObject);
     }

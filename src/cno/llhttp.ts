@@ -133,7 +133,6 @@ class StreamingParser<T extends HttpStreamMessage> implements CNO.StreamingHttpP
     #keepAlive = false;
     #bodyCtrl: ReadableStreamDefaultController<Uint8Array> | null = null;
     #bodyStream: ReadableStream<Uint8Array> | null = null;
-    #hasBody = false;
     #expectContinue = false;
 
     constructor(type: 0 | 1, onMessage: (msg: T) => void, onError?: (err: Error) => void) {
@@ -158,7 +157,6 @@ class StreamingParser<T extends HttpStreamMessage> implements CNO.StreamingHttpP
         this.#keepAlive = false;
         this.#bodyCtrl = null;
         this.#bodyStream = null;
-        this.#hasBody = false;
         this.#expectContinue = false;
     }
 
@@ -199,7 +197,6 @@ class StreamingParser<T extends HttpStreamMessage> implements CNO.StreamingHttpP
             const te = this.#headers.get('transfer-encoding');
             // s.eof: llhttp message_needs_eof — response body delimited by connection close
             if (cl !== null || te !== null || this.#upgrade || s.eof) {
-                this.#hasBody = true;
                 this.#bodyStream = new ReadableStream<Uint8Array>({
                     start: (ctrl) => { this.#bodyCtrl = ctrl; }
                 });

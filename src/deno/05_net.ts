@@ -27,15 +27,12 @@ type TakePipe = () => CModuleStreams.Stream;
 export { useWritable, useReadable } from "./utils/pipe-streams";
 import { useWritable, useReadable } from "./utils/pipe-streams";
 
-const kRawPipe = Symbol('Stream.rawPipe');
-
 class Conn<T extends Deno.Addr = Deno.Addr> implements Deno.Conn<T> {
     protected $readable: ReadableStream;
     protected $writable: WritableStream;
     protected $consumed = false;
     private $readOps = 0;
     private $writeOps = 0;
-    [kRawPipe]: CModuleStreams.Stream;
 
     constructor(
         protected readonly pipe: CModuleStreams.Stream,
@@ -44,7 +41,6 @@ class Conn<T extends Deno.Addr = Deno.Addr> implements Deno.Conn<T> {
     ) {
         this.$readable = useReadable(pipe);
         this.$writable = useWritable(pipe);
-        this[kRawPipe] = pipe;
     }
 
     protected assertUsable(): void {
@@ -187,7 +183,7 @@ function denoListen(opt: ListenRuntimeOptions): Deno.TcpListener | Deno.UnixList
             try {
                 tcp.bind({ ip: bindHost, port });
                 tcp.listen(opt.tcpBacklog);
-                return new TcpListener(tcp, true, addrinfo2deno(tcp.sockname));
+                return new Listener(tcp, addrinfo2deno(tcp.sockname), pipe => new TcpConn(pipe as CModuleStreams.TCP));
             } catch (error) {
                 closeStreamQuietly(tcp);
                 throw error;
@@ -197,7 +193,8 @@ function denoListen(opt: ListenRuntimeOptions): Deno.TcpListener | Deno.UnixList
             try {
                 unix.bind(opt.path);
                 unix.listen();
-                return new UnixListener(unix, false, { path: opt.path, transport: 'unix' });
+                const addr: Deno.UnixAddr = { path: opt.path, transport: 'unix' };
+                return new Listener(unix, addr, pipe => new UnixConn(pipe as CModuleStreams.Pipe, addr.path));
             } catch (error) {
                 closeStreamQuietly(unix);
                 throw error;
@@ -585,15 +582,15 @@ class UdpDatagramConn implements Deno.DatagramConn {
     }
 }
 
-class Listener implements Deno.Listener {
+class Listener<T extends Deno.Conn, A extends Deno.Addr> implements Deno.Listener<T, A> {
     private $acceptQueue: CModuleStreams.Stream[] = [];
     private $acceptPromise?: PromiseWithResolvers<CModuleStreams.Stream>;
-    protected $closed = false;
+    private $closed = false;
 
     constructor(
-        protected $pipe: CModuleStreams.Stream,
-        protected $isTCP: boolean,
-        protected $addr: Deno.Addr
+        private $pipe: CModuleStreams.Stream,
+        private $addr: A,
+        private createConn: (pipe: CModuleStreams.Stream) => T,
     ) {
         $pipe.onconnection = (err, client) => {
             if (this.$closed) {
@@ -617,7 +614,7 @@ class Listener implements Deno.Listener {
     }
 
     @wrapDenoError
-    async accept(): Promise<Deno.Conn<Deno.Addr>> {
+    async accept(): Promise<T> {
         if (this.$acceptPromise) {
             throw new errors.Busy('Listener already in use');
         }
@@ -632,9 +629,12 @@ class Listener implements Deno.Listener {
                 if (this.$acceptPromise === acceptPromise) this.$acceptPromise = undefined;
             }
         }
-        return this.$isTCP
-            ? new TcpConn(conn as CModuleStreams.TCP)
-            : new UnixConn(conn as CModuleStreams.Pipe, (this.$addr as Deno.UnixAddr).path);
+        try {
+            return this.createConn(conn);
+        } catch (error) {
+            closeStreamQuietly(conn);
+            throw error;
+        }
     }
 
     close(): void {
@@ -657,20 +657,15 @@ class Listener implements Deno.Listener {
         this.$pipe.unref();
     }
 
-    get addr(): Deno.Addr {
+    get addr(): A {
         return this.$addr;
     }
 
-    @wrapDenoError
-    [Symbol.asyncIterator]() {
-        return this.acceptIterator(() => this.accept());
-    }
-
-    protected async *acceptIterator<T extends Deno.Conn>(accept: () => Promise<T>): AsyncIterableIterator<T> {
+    async *[Symbol.asyncIterator](): AsyncIterableIterator<T> {
         try {
             while (true) {
                 try {
-                    const conn = await accept();
+                    const conn = await this.accept();
                     yield conn;
                 } catch (e) {
                     if (this.$closed && e instanceof errors.BadResource) return;
@@ -688,10 +683,6 @@ class Listener implements Deno.Listener {
     }
 }
 
-function toConn(sslpipe: CModuleSSL.Pipe, pipe: CModuleStreams.TCP): Deno.TlsConn {
-    return new TlsConn(sslpipe, pipe);
-}
-
 function normalizeHostname(hostname: string): string {
     return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
 }
@@ -702,10 +693,6 @@ function isIPv6Hostname(hostname: string): boolean {
 
 function abortReason(signal?: AbortSignal): unknown {
     return signal?.reason ?? new DOMException('The operation was aborted', 'AbortError');
-}
-
-function timeoutReason(): DOMException {
-    return new DOMException('The operation timed out', 'TimeoutError');
 }
 
 function decodeTxtRecord(txt: string): string[] {
@@ -721,16 +708,14 @@ function decodeTxtRecord(txt: string): string[] {
 }
 
 const isAddressAnswer = (answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.AddressAnswer =>
-    answer.type === dns.A || answer.type === dns.AAAA;
-const isCNameAnswer = (answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.CNameAnswer => answer.type === dns.CNAME;
-const isNsAnswer = (answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.NsAnswer => answer.type === dns.NS;
-const isPtrAnswer = (answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.PtrAnswer => answer.type === dns.PTR;
-const isCaaAnswer = (answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.CaaAnswer => answer.type === dns.CAA;
-const isMxAnswer = (answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.MxAnswer => answer.type === dns.MX;
-const isNaptrAnswer = (answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.NaptrAnswer => answer.type === dns.NAPTR;
-const isSoaAnswer = (answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.SoaAnswer => answer.type === dns.SOA;
-const isSrvAnswer = (answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.SrvAnswer => answer.type === dns.SRV;
-const isTxtAnswer = (answer: CModuleDNS.DNSAnswer): answer is CModuleDNS.TxtAnswer => answer.type === dns.TXT;
+    (answer.type === dns.A || answer.type === dns.AAAA) && 'address' in answer;
+
+function dnsAnswersOfType<T extends CModuleDNS.DNSAnswer['type']>(
+    answers: CModuleDNS.DNSAnswer[],
+    type: T,
+): Extract<CModuleDNS.DNSAnswer, { type: T }>[] {
+    return answers.filter((answer): answer is Extract<CModuleDNS.DNSAnswer, { type: T }> => answer.type === type);
+}
 
 async function withAbort<T>(op: Promise<T>, signal?: AbortSignal, cleanup?: () => void): Promise<T> {
     if (!signal) return op;
@@ -761,7 +746,10 @@ async function withTimeoutAbort<T>(
     cleanup?: () => void,
 ): Promise<T> {
     const ac = new AbortController();
-    const timeoutId = timers.setTimeout(() => ac.abort(timeoutReason()), timeoutMs);
+    const timeoutId = timers.setTimeout(
+        () => ac.abort(new DOMException('The operation timed out', 'TimeoutError')),
+        timeoutMs,
+    );
     let onAbort: (() => void) | undefined;
     if (signal) {
         if (signal.aborted) {
@@ -803,22 +791,11 @@ function caCertsPem(caCerts?: string[]): string | undefined {
     return certs.length ? certs.join('\n') : undefined;
 }
 
-/** True if the string looks like a bare IPv4 or IPv6 address literal. */
-function isIpLiteral(host: string): boolean {
-    // IPv6 literals arrive as "[::1]" or "::1"
-    const h = normalizeHostname(host);
-    // IPv4: four octets
-    if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
-    // IPv6: contains ':'
-    if (h.includes(':')) return true;
-    return false;
-}
-
 async function connectTcp(hostname: string, port: number, signal?: AbortSignal): Promise<CModuleStreams.TCP> {
     if (signal?.aborted) throw abortReason(signal);
     const host = normalizeHostname(hostname);
 
-    if (isIpLiteral(host)) {
+    if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) || host.includes(':')) {
         return connectAddress(host, port, signal);
     }
 
@@ -908,63 +885,6 @@ async function connectAddress(
     } catch (error) {
         closeStreamQuietly(tcp);
         throw error;
-    }
-}
-
-class TcpListener extends Listener implements Deno.TcpListener {
-    get addr(): Deno.NetAddr {
-        return this.$addr as Deno.NetAddr;
-    }
-
-    @wrapDenoError
-    accept(): Promise<Deno.TcpConn> {
-        return super.accept() as Promise<Deno.TcpConn>;
-    }
-
-    @wrapDenoError
-    [Symbol.asyncIterator]() {
-        return this.acceptIterator(() => this.accept());
-    }
-}
-
-class UnixListener extends Listener implements Deno.UnixListener {
-    get addr(): Deno.UnixAddr {
-        return this.$addr as Deno.UnixAddr;
-    }
-
-    @wrapDenoError
-    accept(): Promise<Deno.UnixConn> {
-        return super.accept() as Promise<Deno.UnixConn>;
-    }
-
-    @wrapDenoError
-    [Symbol.asyncIterator]() {
-        return this.acceptIterator(() => this.accept());
-    }
-}
-
-class TlsListener extends Listener implements Deno.TlsListener {
-    constructor(pipe: CModuleStreams.Stream, addr: Deno.NetAddr, protected sslCtx: CModuleSSL.Context) {
-        super(pipe, true, addr);
-    }
-
-    @wrapDenoError
-    async accept(): Promise<Deno.TlsConn> {
-        const conn = await super.accept();
-
-        const sslpipe = new ssl.Pipe(this.sslCtx, {
-            servername: (this.$addr as Deno.NetAddr).hostname
-        });
-        return toConn(sslpipe, Reflect.get(conn, kRawPipe) as CModuleStreams.TCP);
-    }
-
-    @wrapDenoError
-    [Symbol.asyncIterator]() {
-        return this.acceptIterator(() => this.accept());
-    }
-
-    get addr(): Deno.NetAddr {
-        return this.$addr as Deno.NetAddr;
     }
 }
 
@@ -1081,24 +1001,24 @@ const denoNetNs = {
                 return info.filter(isAddressAnswer).filter(i => i.type === nativeType).map(i => i.address);
             case 'ANAME':
             case 'CNAME':
-                return info.filter(isCNameAnswer).map(i => i.cname);
+                return dnsAnswersOfType(info, dns.CNAME).map(i => i.cname);
             case 'NS':
-                return info.filter(isNsAnswer).map(i => i.ns);
+                return dnsAnswersOfType(info, dns.NS).map(i => i.ns);
             case 'PTR':
-                return info.filter(isPtrAnswer).map(i => i.ptr);
+                return dnsAnswersOfType(info, dns.PTR).map(i => i.ptr);
             case "CAA":
-                return info.filter(isCaaAnswer).map(i => ({
+                return dnsAnswersOfType(info, dns.CAA).map(i => ({
                     critical: (i.flags & 0x80) !== 0,
                     tag: i.tag,
                     value: i.value
                 } satisfies Deno.CaaRecord));
             case "MX":
-                return info.filter(isMxAnswer).map(i => ({
+                return dnsAnswersOfType(info, dns.MX).map(i => ({
                     exchange: i.exchange,
                     preference: i.priority
                 } satisfies Deno.MxRecord));
             case "NAPTR":
-                return info.filter(isNaptrAnswer).map(i => ({
+                return dnsAnswersOfType(info, dns.NAPTR).map(i => ({
                     flags: i.flags,
                     order: i.order,
                     preference: i.preference,
@@ -1107,7 +1027,7 @@ const denoNetNs = {
                     services: i.services
                 } satisfies Deno.NaptrRecord));
             case "SOA":
-                return info.filter(isSoaAnswer).map(i => ({
+                return dnsAnswersOfType(info, dns.SOA).map(i => ({
                     expire: i.expire,
                     refresh: i.refresh,
                     retry: i.retry,
@@ -1117,14 +1037,14 @@ const denoNetNs = {
                     rname: i.admin
                 } satisfies Deno.SoaRecord));
             case "SRV":
-                return info.filter(isSrvAnswer).map(i => ({
+                return dnsAnswersOfType(info, dns.SRV).map(i => ({
                     port: i.port,
                     priority: i.priority,
                     target: i.target,
                     weight: i.weight
                 } satisfies Deno.SrvRecord));
             case "TXT":
-                return info.filter(isTxtAnswer).map(i => decodeTxtRecord(i.txt));
+                return dnsAnswersOfType(info, dns.TXT).map(i => decodeTxtRecord(i.txt));
             default:
                 throw new Error(`Unsupported DNS record type: ${type}`);
         }
@@ -1151,7 +1071,7 @@ const denoNetNs = {
             servername: normalizeHostname(hostname)
         });
 
-        return toConn(sslpipe, pipe);
+        return new TlsConn(sslpipe, pipe);
     },
 
     listen: denoListen,
@@ -1173,8 +1093,11 @@ const denoNetNs = {
             key: opt.key,
             mode: 'server'
         });
-        const listener = new TlsListener(tcp, addrinfo2deno(tcp.sockname), ctx);
-        return listener;
+        const addr = addrinfo2deno(tcp.sockname);
+        return new Listener(tcp, addr, pipe => new TlsConn(
+            new ssl.Pipe(ctx, { servername: addr.hostname }),
+            pipe as CModuleStreams.TCP,
+        ));
     },
 
     async startTls(conn: Deno.TcpConn, opt?: Deno.StartTlsOptions) {
@@ -1192,7 +1115,7 @@ const denoNetNs = {
         const sslpipe = new ssl.Pipe(sslctx, {
             servername: hostname
         });
-        return toConn(sslpipe, pipe);
+        return new TlsConn(sslpipe, pipe);
     },
 
     listenDatagram(opt: (Deno.UdpListenOptions & { transport: 'udp' }) | (Deno.UnixListenDatagramOptions & { transport: 'unixpacket' })) {

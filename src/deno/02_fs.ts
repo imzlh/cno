@@ -497,21 +497,10 @@ Object.assign(Deno, wrapFSns({
         return toDenoStat(fs.lstat(toString(path)));
     },
 
-    writeFileSync(path, data, options) {
-        writeFileSyncWithOptions(path, data, options);
-    },
-
-    writeFile(path, data, options) {
-        return denoWriteAnyFile(path, data, options);
-    },
-
-    writeTextFileSync(path, data, options) {
-        writeFileSyncWithOptions(path, data, options);
-    },
-
-    writeTextFile(path, data, options) {
-        return denoWriteAnyFile(path, data, options);
-    },
+    writeFileSync: writeFileSyncWithOptions,
+    writeFile: denoWriteAnyFile,
+    writeTextFileSync: writeFileSyncWithOptions,
+    writeTextFile: denoWriteAnyFile,
 
     async truncate(name, len) {
         const file = await asfs.open(toString(name), "r+");

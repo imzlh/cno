@@ -4,7 +4,6 @@ import { wrapFSErr } from "../utils/wrap";
 import { nativeSignalFromNumber, nativeSignalName, nativeSignalNumber, probeProcess } from "../utils/signals";
 
 const process = import.meta.use('process');
-const os = import.meta.use('os');
 const error = import.meta.use('error');
 
 function closePipe(pipe: CModuleStreams.Pipe): void {

@@ -12,31 +12,12 @@ type NativeStructType = Extract<Deno.NativeType, { readonly struct: readonly Den
 export type DenoBufferSource = ArrayBufferLike | ArrayBufferView;
 type FfiCallValue = number | bigint | boolean | CModuleFFI.Pointer | CModuleFFI.BufferSource | Uint8Array | null;
 
-const ffiTypeNames = {
-    u8: 'u8',
-    i8: 'i8',
-    u16: 'u16',
-    i16: 'i16',
-    u32: 'u32',
-    i32: 'i32',
-    u64: 'u64',
-    i64: 'i64',
-    f32: 'f32',
-    f64: 'f64',
-    bool: 'bool',
-    pointer: 'pointer',
-    function: 'function',
-    usize: 'usize',
-    isize: 'isize',
-} as const satisfies Record<Exclude<Extract<Deno.NativeType, string>, 'buffer'>, keyof CModuleFFI.Types>;
+export const nativeTypes = new Set<string>([
+    'u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64',
+    'f32', 'f64', 'bool', 'pointer', 'buffer', 'function', 'usize', 'isize',
+]);
 
 const structTypes = new WeakMap<object, CModuleFFI.StructType>();
-
-function primitiveType(type: Exclude<Extract<Deno.NativeType, string>, 'buffer'>): CModuleFFI.FieldType {
-    const name = ffiTypeNames[type];
-    if (!name) throw new TypeError(`Unknown native type: ${String(type)}`);
-    return ffi.types[name] as CModuleFFI.FieldType;
-}
 
 function structType(type: NativeStructType): CModuleFFI.StructType {
     const cached = structTypes.get(type);
@@ -53,7 +34,8 @@ export function toFfiFieldType(type: Deno.NativeType): CModuleFFI.FieldType {
     // Deno models buffer fields as pointer-sized values. Native `buffer` is an
     // input calling convention and therefore cannot be an aggregate field.
     if (type === 'buffer') return ffi.types.pointer;
-    return primitiveType(type);
+    if (!nativeTypes.has(type)) throw new TypeError(`Unknown native type: ${String(type)}`);
+    return ffi.types[type];
 }
 
 /** Convert a Deno function parameter type. */
@@ -67,11 +49,6 @@ export function toFfiResultType(type: Deno.NativeResultType): CModuleFFI.ResultT
     if (type === 'void') return ffi.types.void;
     if (type === 'buffer') return ffi.types.pointer;
     return toFfiFieldType(type) as CModuleFFI.ResultType;
-}
-
-export function toFfiReadableType(type: Deno.NativeType): CModuleFFI.ReadableType {
-    if (type === 'buffer') return ffi.types.pointer;
-    return toFfiFieldType(type);
 }
 
 export function toFfiFunctionSignature(
@@ -98,10 +75,6 @@ export function isBufferSource(value: unknown): value is DenoBufferSource {
     return isArrayBufferLike(value) || ArrayBuffer.isView(value);
 }
 
-export function bufferSourceBytes(value: DenoBufferSource): Uint8Array {
-    return viewBytes(value);
-}
-
 /** Extract the native pointer hidden inside a Deno opaque pointer. */
 export function getNativePointer(value: Deno.PointerValue): CModuleFFI.Pointer | null {
     if (value === null) return null;
@@ -123,7 +96,7 @@ function pointerFromCarrier(value: unknown): CModuleFFI.Pointer | null {
 export function toFfiArgument(value: unknown, type: Deno.NativeType): FfiCallValue {
     if (typeof type !== 'string') {
         if (!isBufferSource(value)) throw new TypeError('A struct argument must be a BufferSource');
-        return bufferSourceBytes(value);
+        return viewBytes(value);
     }
 
     switch (type) {
@@ -134,7 +107,7 @@ export function toFfiArgument(value: unknown, type: Deno.NativeType): FfiCallVal
             if (value === null) return null;
             if (!isBufferSource(value)) throw new TypeError('A buffer argument must be a BufferSource or null');
             // A byte view preserves the caller's byteOffset without copying.
-            return bufferSourceBytes(value) as CModuleFFI.BufferSource;
+            return viewBytes(value) as CModuleFFI.BufferSource;
         default:
             return value as number | bigint | boolean;
     }
@@ -145,7 +118,7 @@ export function toFfiCallbackResult(value: unknown, type: Deno.NativeResultType)
     if (type === 'void') return undefined;
     if (typeof type !== 'string') {
         if (!isBufferSource(value)) throw new TypeError('A struct callback result must be a BufferSource');
-        return bufferSourceBytes(value);
+        return viewBytes(value);
     }
 
     switch (type) {
@@ -155,7 +128,7 @@ export function toFfiCallbackResult(value: unknown, type: Deno.NativeResultType)
         case 'buffer': {
             if (value === null) return null;
             if (!isBufferSource(value)) throw new TypeError('A buffer callback result must be a BufferSource or null');
-            return ffi.unsafe.pointerOf(bufferSourceBytes(value) as CModuleFFI.BufferSource);
+            return ffi.unsafe.pointerOf(viewBytes(value) as CModuleFFI.BufferSource);
         }
         default:
             return value as number | bigint | boolean;
@@ -184,16 +157,4 @@ export function fromFfiValue(
         default:
             return value;
     }
-}
-
-export function isForeignFunction(
-    sym: Deno.ForeignFunction | Deno.ForeignStatic,
-): sym is Deno.ForeignFunction {
-    return 'parameters' in sym;
-}
-
-export function isForeignStatic(
-    sym: Deno.ForeignFunction | Deno.ForeignStatic,
-): sym is Deno.ForeignStatic {
-    return 'type' in sym;
 }
