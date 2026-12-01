@@ -1,4 +1,3 @@
-import type { Stream } from "../deno/04_stdio";
 import { structuredCloneWithTransfer } from "../node/_internal/structured-clone";
 import type { SingleByteEncoding } from "../utils/bytes";
 import { arrayBufferBackedBytes, decodeSingleByte, sanitizeSurrogates, utf8Decode, utf8PendingTail } from "../utils/bytes";
@@ -41,10 +40,6 @@ function readNativeStack(error: object): unknown {
     // actual stack reads; the prototype setter below uses a brand check so an
     // assignment never evaluates the getter as a side effect.
     return nativeStackGetter.call(error);
-}
-
-function isNativeErrorObject(value: object): boolean {
-    return engine.isError(value);
 }
 
 function formatErrorStackHeader(error: { name?: unknown; message?: unknown }): string {
@@ -341,7 +336,7 @@ if (nativeStackDescriptor && nativeStackDescriptor.configurable && nativeStackGe
             // leaked the stack into `JSON.stringify(err)` and `Object.keys(err)`.
             // Node latches any value on a non-enumerable own property.
             if (!this || (typeof this !== 'object' && typeof this !== 'function')) return;
-            if (!isNativeErrorObject(this)) {
+            if (!engine.isError(this)) {
                 // Not an error instance (e.g. Object.create(Error.prototype)):
                 // Node performs an ordinary assignment there, so match it.
                 // `__proto__: null`: defineProperty resolves descriptor fields with
@@ -375,8 +370,6 @@ if (typeof Symbol.metadata === 'undefined') {
         configurable: false,
     });
 }
-
-type StreamsWithStdio = typeof streams & { stdin: Stream; stdout: Stream };
 
 globalThis.alert = function(msg) {
     console.log(msg);
@@ -650,31 +643,30 @@ class TextDecoder implements globalThis.TextDecoder {
 
     #decodeJs(chunk: Uint8Array, stream: boolean): string {
         const encoding = this.#encoding;
+        let out: string;
         if (encoding !== 'utf-8') {
             // Single-byte: stateless, so streaming needs no held-back bytes.
-            const out = this.#stripBom(decodeSingleByte(chunk, encoding as SingleByteEncoding));
-            if (!stream) { this.#bomSeen = false; this.#pending = new Uint8Array(0); }
-            return out;
-        }
-
-        let bytes = chunk;
-        if (this.#pending.length > 0) {
-            bytes = new Uint8Array(this.#pending.length + chunk.length);
-            bytes.set(this.#pending, 0);
-            bytes.set(chunk, this.#pending.length);
-            this.#pending = new Uint8Array(0);
-        }
-
-        // A trailing partial sequence must wait for the next chunk, not error.
-        if (stream) {
-            const hold = utf8PendingTail(bytes);
-            if (hold > 0) {
-                this.#pending = bytes.slice(bytes.length - hold);
-                bytes = bytes.subarray(0, bytes.length - hold);
+            out = this.#stripBom(decodeSingleByte(chunk, encoding as SingleByteEncoding));
+        } else {
+            let bytes = chunk;
+            if (this.#pending.length > 0) {
+                bytes = new Uint8Array(this.#pending.length + chunk.length);
+                bytes.set(this.#pending, 0);
+                bytes.set(chunk, this.#pending.length);
+                this.#pending = new Uint8Array(0);
             }
-        }
 
-        const out = this.#stripBom(utf8Decode(bytes, this.#fatal));
+            // A trailing partial sequence must wait for the next chunk, not error.
+            if (stream) {
+                const hold = utf8PendingTail(bytes);
+                if (hold > 0) {
+                    this.#pending = bytes.slice(bytes.length - hold);
+                    bytes = bytes.subarray(0, bytes.length - hold);
+                }
+            }
+
+            out = this.#stripBom(utf8Decode(bytes, this.#fatal));
+        }
         if (!stream) { this.#bomSeen = false; this.#pending = new Uint8Array(0); }
         return out;
     }
@@ -714,16 +706,6 @@ class TimeoutOrInterval extends Number {
     #resource: NativeQueueResource;
     #active = false;
     #refed = true;
-
-    static schedule(
-        isInterval: boolean,
-        callback: TimerCallback,
-        ms: number,
-        args: unknown[],
-    ): TimeoutOrInterval {
-        const run = () => runTimerCallback(callback, args);
-        return new TimeoutOrInterval(run, typeof callback === 'function' ? callback : run, isInterval, ms);
-    }
 
     constructor(
         callback: () => void,
@@ -812,11 +794,6 @@ class Immediate extends Number {
     private fd = 0;
     _destroyed = false;
     _onImmediate: (() => void) | null;
-    #resource: NativeQueueResource;
-
-    static schedule(callback: (...args: unknown[]) => void, args: unknown[]): Immediate {
-        return new Immediate(callback, args);
-    }
 
     #markDestroyed(): void {
         this._destroyed = true;
@@ -829,12 +806,11 @@ class Immediate extends Number {
     ) {
         super(0);
         this._onImmediate = onImmediate;
-        this.#resource = _createNativeQueueResource('Immediate', onImmediate, {
+        _createNativeQueueResource('Immediate', onImmediate, {
             resource: this,
             clearNative: timer.clearImmediate,
             onCancel: () => this.#markDestroyed(),
             onStart: resource => {
-                this.#resource = resource;
                 this.fd = timer.setImmediate(() => {
                     this.#markDestroyed();
                     resource.invoke(this, args);
@@ -899,7 +875,8 @@ function runTimerCallback(callback: TimerCallback, args: unknown[]): void {
 }
 
 function setTimeout(this: unknown, cb: TimerCallback, delay?: number | undefined, ...args: unknown[]) {
-    return TimeoutOrInterval.schedule(false, cb, toTimerDelay(delay), args);
+    const run = () => runTimerCallback(cb, args);
+    return new TimeoutOrInterval(run, typeof cb === 'function' ? cb : run, false, toTimerDelay(delay));
 }
 Object.defineProperty(setTimeout, 'length', { value: 1, configurable: true });
 Reflect.set(globalThis, 'setTimeout', setTimeout);
@@ -962,7 +939,8 @@ Object.defineProperty(clearTimeout, 'length', { value: 0, configurable: true });
 Reflect.set(globalThis, 'clearTimeout', clearTimeout);
 
 function setInterval(this: unknown, cb: TimerCallback, timeout?: number, ...args: unknown[]) {
-    return TimeoutOrInterval.schedule(true, cb, toTimerDelay(timeout), args);
+    const run = () => runTimerCallback(cb, args);
+    return new TimeoutOrInterval(run, typeof cb === 'function' ? cb : run, true, toTimerDelay(timeout));
 }
 Object.defineProperty(setInterval, 'length', { value: 1, configurable: true });
 Reflect.set(globalThis, 'setInterval', setInterval);
@@ -981,7 +959,7 @@ Reflect.set(globalThis, 'setImmediate', function(cb: (...args: unknown[]) => voi
     if (typeof cb !== 'function') {
         throw new TypeError('callback must be a function');
     }
-    return Immediate.schedule(cb, args);
+    return new Immediate(cb, args);
 });
 
 Reflect.set(globalThis, 'clearImmediate', function(id: Immediate | number | undefined) {

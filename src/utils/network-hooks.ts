@@ -10,6 +10,14 @@ import type { TcpSocket } from '@cnojs/http/socket';
 const debug = import.meta.use('debug');
 const HOOK_OFFSET = 2;
 
+export function invokeNetworkHookQuietly(callback: () => void): void {
+    try {
+        callback();
+    } catch {
+        // Network hooks observe traffic; their failures must not affect it.
+    }
+}
+
 // ---- User-Agent / Extra headers override (applied to all fetch requests) ---
 
 let _userAgentOverride: string | null = null;
@@ -31,11 +39,9 @@ export interface RawConnection {
 export type RawConnectionHook = (url: URL) => Promise<RawConnection>;
 
 let rawConnectionHook: RawConnectionHook | null = null;
-let rawConnectionHookInstalled = false;
 
 export function setRawConnectionHook(hook: RawConnectionHook | null): void {
     rawConnectionHook = hook;
-    rawConnectionHookInstalled = true;
 }
 
 export function getRawConnectionHook(): RawConnectionHook | null {

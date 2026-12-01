@@ -6,7 +6,6 @@ class StorageManagerImpl implements StorageManager {
     async estimate(): Promise<StorageEstimate> {
         const memory = os.memoryUsage();
         const totalBytes = memory['os.total'];
-        const freeBytes = memory['os.free'];
         const usedBytes = memory['os.used'];
 
         const quota = Math.min(totalBytes, 2 * 1024 * 1024 * 1024);

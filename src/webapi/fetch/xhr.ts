@@ -1,10 +1,9 @@
 import { DOMException, Event, EventTarget, ProgressEvent } from "../events";
 import { bytesToArrayBuffer } from "../../utils/bytes";
 import { basicAuth } from "../../utils/http";
-import { getFetchHook, getFetchInterceptHook, captureUserNetworkCallFrames, getCurlInitHook, type InterceptResult, type NetworkCallFrame } from "../../utils/network-hooks";
-import { attachCurlDebugTrace, buildConnectionInfo, CHARSET_RE, type CurlDebugTrace, curlMod, Decoder, getCurlPool, parseHeaders, responseBodyToBytes, serializeBody, toCurlBody, truncateHookPostData, utf8Decoder } from "./helpers";
+import { getFetchHook, getFetchInterceptHook, captureUserNetworkCallFrames, getCurlInitHook, invokeNetworkHookQuietly, type InterceptResult, type NetworkCallFrame } from "../../utils/network-hooks";
+import { abortCurlQuietly, attachCurlDebugTrace, buildConnectionInfo, CHARSET_RE, type CurlDebugTrace, curlMod, Decoder, getCurlPool, parseHeaders, responseBodyToBytes, serializeBody, toCurlBody, truncateHookPostData, utf8Decoder } from "./helpers";
 import { isLocalFetchProtocol, loadLocalProtocol, type LocalProtocolResponse } from "./protocols";
-import { clearReferenceIfCurrent } from "./reference";
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 
@@ -12,22 +11,6 @@ type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 let _xhrRequestIdCounter = 0;
 function newRequestId(): string {
     return `fetch-${++_xhrRequestIdCounter}`;
-}
-
-function emitXhrNetworkHookQuietly(callback: () => void): void {
-    try {
-        callback();
-    } catch {
-        // Network hooks are CDP observers; XHR behavior must not depend on them.
-    }
-}
-
-function abortCurlQuietly(curl: CModuleCURL.CURL): void {
-    try {
-        curl.abort();
-    } catch {
-        // Abort is best-effort once user code has requested XHR cancellation.
-    }
 }
 
 const XHR_UNSENT = 0;
@@ -96,33 +79,15 @@ export class XMLHttpRequest extends EventTarget {
     onprogress: XHREventHandler<ProgressEvent> = null;
     ontimeout: XHREventHandler<ProgressEvent> = null;
 
-    private _eventHandler(type: Exclude<XHREventType, 'loadstart' | 'loadend' | 'progress' | 'timeout'>): XHREventHandler {
-        switch (type) {
-            case 'readystatechange': return this.onreadystatechange;
-            case 'load': return this.onload;
-            case 'error': return this.onerror;
-            case 'abort': return this.onabort;
-        }
-    }
-
-    private _progressHandler(type: 'loadstart' | 'loadend' | 'progress' | 'timeout'): XHREventHandler<ProgressEvent> {
-        switch (type) {
-            case 'loadstart': return this.onloadstart;
-            case 'loadend': return this.onloadend;
-            case 'progress': return this.onprogress;
-            case 'timeout': return this.ontimeout;
-        }
-    }
-
     private _emit(type: XHREventType): void {
         if (type === 'loadstart' || type === 'loadend' || type === 'progress' || type === 'timeout') {
             const evt = new ProgressEvent(type);
-            this._progressHandler(type)?.call(this, evt);
+            this[`on${type}`]?.call(this, evt);
             this.dispatchEvent(evt);
             return;
         }
         const evt = new Event(type);
-        this._eventHandler(type)?.call(this, evt);
+        this[`on${type}`]?.call(this, evt);
         this.dispatchEvent(evt);
     }
 
@@ -204,7 +169,7 @@ export class XMLHttpRequest extends EventTarget {
     }
 
     private _releaseCurl(curl: CModuleCURL.CURL): void {
-        this._curl = clearReferenceIfCurrent(this._curl, curl);
+        if (this._curl === curl) this._curl = null;
     }
 
     abort(): void {
@@ -324,7 +289,7 @@ export class XMLHttpRequest extends EventTarget {
         const reqStartTime = Date.now() / 1000;
 
         if (netHook) {
-            emitXhrNetworkHookQuietly(() => {
+            invokeNetworkHookQuietly(() => {
                 netHook.onRequest?.({ requestId: reqId, url: this._url, method: this._method, headers: hdrs, postData: truncateHookPostData(bodyBytes ?? null), callFrames: reqCallFrames, resourceType: 'XHR', timestamp: reqStartTime });
             });
         }
@@ -338,7 +303,7 @@ export class XMLHttpRequest extends EventTarget {
             parseHeaders(response.headers).forEach(([k, v]) => { resHdrs[k] = v; });
 
             if (netHook) {
-                emitXhrNetworkHookQuietly(() => {
+                invokeNetworkHookQuietly(() => {
                     netHook.onResponse?.({
                         requestId: reqId, url: this._url, status: response.status,
                         headers: resHdrs, requestHeaders: hdrs, resourceType: 'XHR', connection: conn, timestamp: ts()
@@ -356,7 +321,7 @@ export class XMLHttpRequest extends EventTarget {
             curl.perform().then(handleDone).catch(() => {
                 if (this._aborted) return;
                 if (netHook) {
-                    emitXhrNetworkHookQuietly(() => {
+                    invokeNetworkHookQuietly(() => {
                         netHook.onFinished?.({ requestId: reqId, success: false, errorText: 'network error', timestamp: ts() });
                     });
                 }
@@ -372,7 +337,7 @@ export class XMLHttpRequest extends EventTarget {
             } catch {
                 if (!this._aborted) {
                     if (netHook) {
-                        emitXhrNetworkHookQuietly(() => {
+                        invokeNetworkHookQuietly(() => {
                             netHook.onFinished?.({ requestId: reqId, success: false, errorText: 'network error', timestamp: ts() });
                         });
                     }
@@ -450,7 +415,8 @@ export class XMLHttpRequest extends EventTarget {
         const effectiveContentType = this._overrideMimeType ?? contentType;
         switch (this._responseType) {
             case '':
-            case 'text': {
+            case 'text':
+            default: {
                 const m = effectiveContentType ? CHARSET_RE.exec(effectiveContentType) : null;
                 this._responseText = new Decoder(m?.[1]).decode(bytes);
                 this._response = this._responseText;
@@ -469,11 +435,6 @@ export class XMLHttpRequest extends EventTarget {
             case 'blob':
                 this._response = new Blob([bytes], effectiveContentType ? { type: effectiveContentType.split(';', 1)[0].trim() } : undefined);
                 break;
-            default: {
-                const m = effectiveContentType ? CHARSET_RE.exec(effectiveContentType) : null;
-                this._responseText = new Decoder(m?.[1]).decode(bytes);
-                this._response = this._responseText;
-            }
         }
     }
 

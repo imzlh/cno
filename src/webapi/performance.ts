@@ -30,32 +30,22 @@ interface PerformanceObserverInit {
 
 const constructorKey = {};
 
-function emitPerformanceObserverCallback(
-    callback: PerformanceObserverCallback,
-    list: PerformanceObserverEntryList,
-    observer: PerformanceObserver,
-): void {
-    try {
-        callback(list, observer);
-    } catch (error) {
-        console.error('Error in PerformanceObserver callback:', error);
-    }
-}
-
-function setFunctionNameQuietly(fn: Function, name: string): void {
-    try {
-        Object.defineProperty(fn, 'name', { value: name, configurable: true });
-    } catch {
-        // Function names are cosmetic for timerified callbacks.
-    }
-}
-
 function cloneDetail(detail: unknown): unknown {
     return detail === undefined ? null : structuredCloneWithTransfer(detail);
 }
 
 function isPerformanceEntryType(type: string): type is PerformanceEntryType {
     return PerformanceObserver.supportedEntryTypes.some((entryType) => entryType === type);
+}
+
+function entriesByName(
+    entries: globalThis.PerformanceEntry[],
+    name: string,
+    type?: PerformanceEntryType,
+): globalThis.PerformanceEntry[] {
+    return entries
+        .filter(entry => entry.name === name && (type === undefined || entry.entryType === type))
+        .sort((left, right) => left.startTime - right.startTime);
 }
 
 function currentPerformance(): Performance {
@@ -275,13 +265,7 @@ class PerformanceObserverEntryList {
     }
 
     getEntriesByName(name: string, type?: PerformanceEntryType): globalThis.PerformanceEntry[] {
-        return this.#entries
-            .filter(entry => {
-                if (entry.name !== name) return false;
-                if (type !== undefined && entry.entryType !== type) return false;
-                return true;
-            })
-            .sort((a, b) => a.startTime - b.startTime);
+        return entriesByName(this.#entries, name, type);
     }
 }
 
@@ -289,7 +273,6 @@ class PerformanceObserver {
     #callback: PerformanceObserverCallback;
     #observedTypes = new Set<PerformanceEntryType>();
     #connected = false;
-    #buffered = false;
     // Node latches an observer into single (`type`) or multiple (`entryTypes`)
     // observation mode on the first observe() and refuses to switch until
     // disconnect(). Tracked separately from #connected because the latch is set
@@ -370,11 +353,9 @@ class PerformanceObserver {
                     this.#observedTypes.add(entryType);
                 }
             }
-            this.#buffered = false;
         } else {
             if (!PerformanceObserver.supportedEntryTypes.includes(type as PerformanceEntryType)) return;
             this.#observedTypes.add(type as PerformanceEntryType);
-            this.#buffered = buffered ?? false;
         }
 
         if (this.#observedTypes.size === 0) {
@@ -387,7 +368,7 @@ class PerformanceObserver {
         const perf = currentPerformance();
         perf._registerObserver(this);
 
-        if (this.#buffered) {
+        if (this.#observationType === 'single' && buffered) {
             const bufferedEntries = perf._getBufferedEntries(Array.from(this.#observedTypes));
             if (bufferedEntries.length > 0) {
                 this._notify(bufferedEntries);
@@ -425,7 +406,12 @@ class PerformanceObserver {
         if (filteredEntries.length === 0) return;
 
         const list = new PerformanceObserverEntryList(filteredEntries);
-        emitPerformanceObserverCallback(this.#callback, list, this);
+        try {
+            const callback = this.#callback;
+            callback(list, this);
+        } catch (error) {
+            console.error('Error in PerformanceObserver callback:', error);
+        }
     }
 
     _observes(type: PerformanceEntryType): boolean {
@@ -472,16 +458,13 @@ class Performance extends EventTarget implements globalThis.Performance {
             : Number.isFinite(body.encodedBodySize)
                 ? Number(body.encodedBodySize)
                 : 0;
-        const entry = new PerformanceResourceTiming(
+        return performance.#addResourceTiming(
             String(requestedUrl),
+            String(initiatorType || 'other'),
             start,
             Math.max(0, end - start),
-            String(initiatorType || 'other'),
             transferSize,
         );
-        performance.#addEntry(entry);
-        performance.#trimResourceTimings();
-        return entry;
     }
 
     eventLoopUtilization(): EventLoopUtilization {
@@ -525,7 +508,10 @@ class Performance extends EventTarget implements globalThis.Performance {
                 throw error;
             }
         };
-        setFunctionNameQuietly(wrapped, `timerified ${fn.name || 'anonymous'}`);
+        Object.defineProperty(wrapped, 'name', {
+            value: `timerified ${fn.name || 'anonymous'}`,
+            configurable: true,
+        });
         return wrapped as T;
     }
 
@@ -647,19 +633,13 @@ class Performance extends EventTarget implements globalThis.Performance {
     }
 
     clearMarks(markName?: string): void {
-        if (markName !== undefined) {
-            const name = String(markName);
+        const name = markName === undefined ? undefined : String(markName);
+        if (name !== undefined) {
             this.#marks.delete(name);
-            const filtered = this.#entries.filter(
-                entry => !(entry.entryType === 'mark' && entry.name === name)
-            );
-            this.#markCount -= this.#entries.length - filtered.length;
-            this.#entries = filtered;
         } else {
             this.#marks.clear();
-            this.#entries = this.#entries.filter(entry => entry.entryType !== 'mark');
-            this.#markCount = 0;
         }
+        this.#clearEntries('mark', name);
     }
 
     measure(
@@ -726,17 +706,7 @@ class Performance extends EventTarget implements globalThis.Performance {
     }
 
     clearMeasures(measureName?: string): void {
-        if (measureName !== undefined) {
-            const name = String(measureName);
-            const filtered = this.#entries.filter(
-                entry => !(entry.entryType === 'measure' && entry.name === name)
-            );
-            this.#measureCount -= this.#entries.length - filtered.length;
-            this.#entries = filtered;
-        } else {
-            this.#entries = this.#entries.filter(entry => entry.entryType !== 'measure');
-            this.#measureCount = 0;
-        }
+        this.#clearEntries('measure', measureName === undefined ? undefined : String(measureName));
     }
 
     getEntries(): globalThis.PerformanceEntryList {
@@ -750,18 +720,11 @@ class Performance extends EventTarget implements globalThis.Performance {
     }
 
     getEntriesByName(name: string, type?: PerformanceEntryType): globalThis.PerformanceEntryList {
-        return this.#entries
-            .filter(entry => {
-                if (entry.name !== name) return false;
-                if (type !== undefined && entry.entryType !== type) return false;
-                return true;
-            })
-            .sort((a, b) => a.startTime - b.startTime);
+        return entriesByName(this.#entries, name, type);
     }
 
     clearResourceTimings(): void {
-        this.#entries = this.#entries.filter(entry => entry.entryType !== 'resource');
-        this.#resourceCount = 0;
+        this.#clearEntries('resource');
     }
 
     setResourceTimingBufferSize(maxSize: number): void {
@@ -776,16 +739,6 @@ class Performance extends EventTarget implements globalThis.Performance {
         this.#trimResourceTimings();
     }
 
-    #trimResourceTimings(): void {
-        if (this.#resourceCount > this.#resourceTimingBufferSize) {
-            const excess = this.#resourceCount - this.#resourceTimingBufferSize;
-            this.#dropOldestOfType('resource', excess);
-            this.#resourceCount -= excess;
-            this.dispatchEvent(new Event('resourcetimingbufferfull'));
-        }
-    }
-
-    // Public API to add resource timing
     addResourceTiming(
         name: string,
         initiatorType: string,
@@ -793,17 +746,22 @@ class Performance extends EventTarget implements globalThis.Performance {
         duration?: number,
         transferSize?: number
     ): void {
-        const start = startTime ?? this.now();
-        const dur = duration ?? 0;
-        const entry = new PerformanceResourceTiming(
+        this.#addResourceTiming(
             name,
-            start,
-            dur,
             initiatorType,
-            transferSize
+            startTime ?? this.now(),
+            duration ?? 0,
+            transferSize,
         );
-        this.#addEntry(entry);
-        this.#trimResourceTimings();
+    }
+
+    #trimResourceTimings(): void {
+        if (this.#resourceCount > this.#resourceTimingBufferSize) {
+            const excess = this.#resourceCount - this.#resourceTimingBufferSize;
+            this.#dropOldestOfType('resource', excess);
+            this.#resourceCount -= excess;
+            this.dispatchEvent(new Event('resourcetimingbufferfull'));
+        }
     }
 
     toJSON(): object {
@@ -840,6 +798,32 @@ class Performance extends EventTarget implements globalThis.Performance {
         }
 
         return mark.startTime;
+    }
+
+    #clearEntries(type: 'mark' | 'measure' | 'resource', name?: string): void {
+        let removed = 0;
+        this.#entries = this.#entries.filter(entry => {
+            const keep = entry.entryType !== type || (name !== undefined && entry.name !== name);
+            if (!keep) removed++;
+            return keep;
+        });
+
+        if (type === 'mark') this.#markCount -= removed;
+        else if (type === 'measure') this.#measureCount -= removed;
+        else this.#resourceCount -= removed;
+    }
+
+    #addResourceTiming(
+        name: string,
+        initiatorType: string,
+        startTime: number,
+        duration: number,
+        transferSize?: number,
+    ): PerformanceResourceTiming {
+        const entry = new PerformanceResourceTiming(name, startTime, duration, initiatorType, transferSize);
+        this.#addEntry(entry);
+        this.#trimResourceTimings();
+        return entry;
     }
 
     #addEntry(entry: globalThis.PerformanceEntry): void {

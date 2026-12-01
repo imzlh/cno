@@ -506,45 +506,18 @@ function inspectDOMException(exception: DOMException): string {
 }
 
 function inspectSimple(value: unknown): string {
-    if (value === null) return 'null';
-    if (value === undefined) return 'undefined';
     if (typeof value === 'string') return JSON.stringify(value);
-    if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
-        return String(value);
-    }
     return String(value);
 }
 
 export function fromError(error: unknown): ErrorEvent {
-    if (!(error instanceof Error)) {
-        return new ErrorEvent('error', {
-            error,
-            message: String(error),
-            cancelable: true,
-        }, true);
-    }
-    const infoLine = error.stack?.split('\n')[0].trim();
-    if (!infoLine) {
-        return new ErrorEvent('error', {
-            message: error.message,
-            error,
-            cancelable: true,
-        }, true);
-    }
-    const match = parseStackFrame(infoLine);
-    if (!match) {
-        return new ErrorEvent('error', {
-            message: error.message,
-            error,
-            cancelable: true,
-        }, true);
-    }
+    const isError = error instanceof Error;
+    const stackLine = isError ? error.stack?.split('\n')[0].trim() : undefined;
+    const match = stackLine ? parseStackFrame(stackLine) : null;
     return new ErrorEvent('error', {
-        message: error.message,
-        filename: match.file,
-        lineno: match.line,
-        colno: match.col,
+        message: isError ? error.message : String(error),
         error,
         cancelable: true,
+        ...(match ? { filename: match.file, lineno: match.line, colno: match.col } : {}),
     }, true);
 }

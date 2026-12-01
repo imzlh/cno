@@ -32,6 +32,14 @@ export const BOUNDARY_RE = /(?:^|;)\s*boundary=(?:"([^"]+)"|([^;\s"]+))/i;
 export const CHARSET_RE = /charset\s*=\s*["']?([^\s;'"]+)/i;
 export const NULL_BODY_STATUS = new Set([101, 204, 205, 304]);
 
+export function abortCurlQuietly(curl: CModuleCURL.CURL): void {
+    try {
+        curl.abort();
+    } catch {
+        // Cancellation is best-effort after the request has been stopped.
+    }
+}
+
 // curl.getInfo() returns C module wrapper objects; structured clone (pipe) cannot
 // serialize them — they become [object Object] or fail silently. Coerce every
 // value to a JS primitive at the boundary.

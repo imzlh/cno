@@ -34,15 +34,19 @@ interface StorageStats {
 }
 
 type StorageEventListener = (event: StorageEvent) => void;
-type StorageRow = CModuleSQLite3.SqliteRow;
 
-function emitStorageListener(listener: StorageEventListener, event: StorageEvent): void {
-    try {
-        listener(event);
-    } catch (e) {
-        console.error('Error in storage event listener:', e);
-    }
-}
+const storageStatements = {
+    get: 'SELECT value FROM storage WHERE key = ?',
+    set: `
+                INSERT OR REPLACE INTO storage (key, value, size, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+            `,
+    delete: 'DELETE FROM storage WHERE key = ?',
+    clear: 'DELETE FROM storage',
+    keys: 'SELECT key FROM storage ORDER BY key',
+    count: 'SELECT COUNT(*) as count FROM storage',
+    size: 'SELECT COALESCE(SUM(size), 0) as total FROM storage',
+};
 
 // Storage Implementation
 
@@ -52,15 +56,6 @@ class Storage {
     private eventListeners: Map<string, Set<StorageEventListener>> = new Map();
     private stmtCache: Map<string, CModuleSQLite3.Sqlite3Stmt> = new Map();
     private _initialized = false;
-
-    // Prepared statement cache keys
-    private static readonly STMT_GET = 'get';
-    private static readonly STMT_SET = 'set';
-    private static readonly STMT_DELETE = 'delete';
-    private static readonly STMT_CLEAR = 'clear';
-    private static readonly STMT_KEYS = 'keys';
-    private static readonly STMT_COUNT = 'count';
-    private static readonly STMT_SIZE = 'size';
 
     constructor(options?: StorageOptions) {
         this.options = {
@@ -79,15 +74,10 @@ class Storage {
         return this.db;
     }
 
-    private getStmt(name: string): CModuleSQLite3.Sqlite3Stmt {
+    private getStmt(name: keyof typeof storageStatements): CModuleSQLite3.Sqlite3Stmt {
         const stmt = this.stmtCache.get(name);
         if (!stmt) throw new Error(`Storage statement is not prepared: ${name}`);
         return stmt;
-    }
-
-    private firstRow(rows: StorageRow[]): StorageRow | null {
-        const row = rows[0];
-        return row === undefined ? null : row;
     }
 
     private ensureDb(): void {
@@ -203,44 +193,9 @@ class Storage {
 
     private prepareStatements(): void {
         const db = this.getDb();
-
-        this.stmtCache.set(
-            Storage.STMT_GET,
-            db.prepare('SELECT value FROM storage WHERE key = ?')
-        );
-
-        this.stmtCache.set(
-            Storage.STMT_SET,
-            db.prepare(`
-                INSERT OR REPLACE INTO storage (key, value, size, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-            `)
-        );
-
-        this.stmtCache.set(
-            Storage.STMT_DELETE,
-            db.prepare('DELETE FROM storage WHERE key = ?')
-        );
-
-        this.stmtCache.set(
-            Storage.STMT_CLEAR,
-            db.prepare('DELETE FROM storage')
-        );
-
-        this.stmtCache.set(
-            Storage.STMT_KEYS,
-            db.prepare('SELECT key FROM storage ORDER BY key')
-        );
-
-        this.stmtCache.set(
-            Storage.STMT_COUNT,
-            db.prepare('SELECT COUNT(*) as count FROM storage')
-        );
-
-        this.stmtCache.set(
-            Storage.STMT_SIZE,
-            db.prepare('SELECT COALESCE(SUM(size), 0) as total FROM storage')
-        );
+        for (const [name, sql] of Object.entries(storageStatements)) {
+            this.stmtCache.set(name, db.prepare(sql));
+        }
     }
 
     private dispatchStorageEvent(
@@ -259,7 +214,11 @@ class Storage {
         const listeners = this.eventListeners.get('storage');
         if (listeners) {
             for (const listener of listeners) {
-                emitStorageListener(listener, event);
+                try {
+                    listener(event);
+                } catch (e) {
+                    console.error('Error in storage event listener:', e);
+                }
             }
         }
     }
@@ -267,9 +226,9 @@ class Storage {
     private checkQuota(additionalSize: number): void {
         if (this.options.quota <= 0) return;
 
-        const stmt = this.getStmt(Storage.STMT_SIZE);
+        const stmt = this.getStmt('size');
         const result = stmt.all([]);
-        const currentSize = Number(this.firstRow(result)?.total ?? 0);
+        const currentSize = Number(result[0]?.total ?? 0);
 
         if (currentSize + additionalSize > this.options.quota) {
             throw new DOMException(
@@ -289,7 +248,7 @@ class Storage {
             const result = existingStmt.all([key]);
             existingStmt.finalize();
             
-            const row = this.firstRow(result);
+            const row = result[0];
             if (row) {
                 return Number(row.created_at);
             }
@@ -308,9 +267,9 @@ class Storage {
     get length(): number {
         this.ensureDb();
         try {
-            const stmt = this.getStmt(Storage.STMT_COUNT);
+            const stmt = this.getStmt('count');
             const result = stmt.all([]);
-            return Number(this.firstRow(result)?.count ?? 0);
+            return Number(result[0]?.count ?? 0);
         } catch (error) {
             this.log('Error getting length:', error);
             return 0;
@@ -321,10 +280,10 @@ class Storage {
         this.ensureDb();
         try {
             const stringKey = String(key);
-            const stmt = this.getStmt(Storage.STMT_GET);
+            const stmt = this.getStmt('get');
             const result = stmt.all([stringKey]);
 
-            const row = this.firstRow(result);
+            const row = result[0];
             if (!row) {
                 return null;
             }
@@ -360,7 +319,7 @@ class Storage {
             const createdTime = oldValue === null ? now : this.getCreatedTimeForUpdate(stringKey, now);
 
             // Insert or update using INSERT OR REPLACE
-            const stmt = this.getStmt(Storage.STMT_SET);
+            const stmt = this.getStmt('set');
             stmt.run([stringKey, stringValue, size, createdTime, now]);
 
             this.log(`Set item: ${stringKey} (${size} bytes)`);
@@ -385,7 +344,7 @@ class Storage {
             }
 
             // Delete item
-            const stmt = this.getStmt(Storage.STMT_DELETE);
+            const stmt = this.getStmt('delete');
             stmt.run([stringKey]);
 
             this.log(`Removed item: ${stringKey}`);
@@ -401,7 +360,7 @@ class Storage {
     clear(): void {
         this.ensureDb();
         try {
-            const stmt = this.getStmt(Storage.STMT_CLEAR);
+            const stmt = this.getStmt('clear');
             stmt.run([]);
 
             this.log('Cleared all items');
@@ -425,7 +384,7 @@ class Storage {
             index = Number(index);
             if (index < 0) return null;
 
-            const stmt = this.getStmt(Storage.STMT_KEYS);
+            const stmt = this.getStmt('keys');
             const result = stmt.all([]);
 
             if (index >= result.length) {
@@ -447,7 +406,7 @@ class Storage {
     keys(): string[] {
         this.ensureDb();
         try {
-            const stmt = this.getStmt(Storage.STMT_KEYS);
+            const stmt = this.getStmt('keys');
             const result = stmt.all([]);
             return result.map(row => String(row.key));
         } catch (error) {
@@ -489,14 +448,14 @@ class Storage {
     getStats(): StorageStats {
         this.ensureDb();
         try {
-            const countStmt = this.getStmt(Storage.STMT_COUNT);
-            const sizeStmt = this.getStmt(Storage.STMT_SIZE);
+            const countStmt = this.getStmt('count');
+            const sizeStmt = this.getStmt('size');
 
             const countResult = countStmt.all([]);
             const sizeResult = sizeStmt.all([]);
 
-            const count = Number(this.firstRow(countResult)?.count ?? 0);
-            const totalSize = Number(this.firstRow(sizeResult)?.total ?? 0);
+            const count = Number(countResult[0]?.count ?? 0);
+            const totalSize = Number(sizeResult[0]?.total ?? 0);
             const quota = this.options.quota;
             const available = quota > 0 ? quota - totalSize : Infinity;
 
@@ -657,14 +616,8 @@ function createStorageProxy(storage: Storage): Storage {
 
 class StorageManager {
     private storages: Map<string, Storage> = new Map();
-    private defaultOptions: Partial<StorageOptions> = {
-        debug: false,
-        quota: 10 * 1024 * 1024,
-        useWAL: true,
-        autoVacuum: true
-    };
 
-    getStorage(name: string, path?: string, options?: Partial<StorageOptions>): Storage {
+    getStorage(name: string, path?: string): Storage {
         const existing = this.storages.get(name);
         if (existing) {
             return existing;
@@ -674,8 +627,6 @@ class StorageManager {
         const storage = new Storage({
             path: storagePath,
             name,
-            ...this.defaultOptions,
-            ...options
         });
 
         this.storages.set(name, storage);
@@ -709,23 +660,9 @@ class StorageManager {
         return join(baseDir, `${name}.db`);
     }
 
-    closeStorage(name: string): void {
-        const storage = this.storages.get(name);
-        if (storage) {
-            storage.close();
-            this.storages.delete(name);
-        }
-    }
-
     closeAll(): void {
-        for (const [name, storage] of this.storages) {
-            storage.close();
-        }
+        for (const storage of this.storages.values()) storage.close();
         this.storages.clear();
-    }
-
-    setDefaultOptions(options: Partial<StorageOptions>): void {
-        Object.assign(this.defaultOptions, options);
     }
 }
 

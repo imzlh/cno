@@ -1,15 +1,14 @@
 import { Headers } from "../headers";
 import pkg from "../../../package.json";
-import { getFetchHook, getUserAgentOverride, getExtraHTTPHeaders, getFetchInterceptHook, captureUserNetworkCallFrames, getCurlInitHook, type NetworkCallFrame, type InterceptResult } from "../../utils/network-hooks";
+import { getFetchHook, getUserAgentOverride, getExtraHTTPHeaders, getFetchInterceptHook, captureUserNetworkCallFrames, getCurlInitHook, invokeNetworkHookQuietly, type NetworkCallFrame, type InterceptResult } from "../../utils/network-hooks";
 import { acquireHttpClientPool, type HttpClient, type HttpClientLease } from "./http-client";
 import { getRequestClient, Request } from "./request";
 import { Response, setResponseMetadata } from "./response";
-import { abortError, attachCurlDebugTrace, buildConnectionInfo, compressionAcceptEncoding, curlMod, engine, getCurlPool, headerPairsToHeaders, isCurlTimeoutError, isNullBodyStatus, maxPendingBodyBytes, parseHeaders, prepareRequestBody, streamHighWaterMark, throwIfAborted, timeoutError, toCurlBody, truncateHookPostData } from "./helpers";
+import { abortCurlQuietly, abortError, attachCurlDebugTrace, buildConnectionInfo, compressionAcceptEncoding, curlMod, engine, getCurlPool, headerPairsToHeaders, isCurlTimeoutError, isNullBodyStatus, maxPendingBodyBytes, parseHeaders, prepareRequestBody, streamHighWaterMark, throwIfAborted, timeoutError, toCurlBody, truncateHookPostData } from "./helpers";
 import { isLocalFetchProtocol, loadLocalProtocol } from "./protocols";
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 type CurlProxyType = NonNullable<Parameters<CModuleCURL.CURL['setProxy']>[1]>;
-type RequestInput = ConstructorParameters<typeof Request>[0];
 type FetchStreamController = ReadableStreamDefaultController<Uint8Array> & {
     _backpressured?: boolean;
     _onEnqueueCallback?: (() => void) | null;
@@ -22,14 +21,6 @@ const { version } = pkg as { version: string };
 
 let _fetchIdCounter = 0;
 function newRequestId(): string { return `fetch-${++_fetchIdCounter}`; }
-
-function emitFetchHookQuietly(callback: () => void): void {
-    try {
-        callback();
-    } catch {
-        // Network hooks are debug observers; failures must not change fetch().
-    }
-}
 
 function isCurlProxyType(value: string): value is CurlProxyType {
     return CURL_PROXY_TYPES.has(value);
@@ -44,19 +35,6 @@ function getCurlProxyType(protocol: string): CurlProxyType {
 function isFollowedRedirect(status: number, headerPairs: Array<[string, string]>): boolean {
     if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) return false;
     return headerPairs.some(([name, value]) => name === 'location' && value.length > 0);
-}
-
-function getEffectiveUrl(curl: CModuleCURL.CURL, fallback: string): string {
-    const value = curl.getInfo(curlMod.CURLINFO_EFFECTIVE_URL);
-    return typeof value === 'string' && value.length > 0 ? value : fallback;
-}
-
-function abortCurlQuietly(curl: CModuleCURL.CURL): void {
-    try {
-        curl.abort();
-    } catch {
-        // Abort is best-effort once the request has been short-circuited.
-    }
 }
 
 function pauseCurlRecvQuietly(curl: CModuleCURL.CURL): boolean {
@@ -79,15 +57,11 @@ function resumeCurlRecvQuietly(curl: CModuleCURL.CURL): boolean {
 
 function readFinalUrl(curl: CModuleCURL.CURL, fallback: string): string {
     try {
-        return getEffectiveUrl(curl, fallback);
+        const value = curl.getInfo(curlMod.CURLINFO_EFFECTIVE_URL);
+        return typeof value === 'string' && value.length > 0 ? value : fallback;
     } catch {
         return fallback;
     }
-}
-
-function toRequestInput(input: unknown): RequestInput {
-    if (input instanceof URL || input instanceof Request || typeof input === 'string') return input;
-    return String(input);
 }
 
 function clearCurlProxy(curl: CModuleCURL.CURL): void {
@@ -257,7 +231,9 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         abortHandler = () => {
             const err = abortError(request.signal);
             const cancel = cancelInterception;
-            if (cancel) cancel(err);
+            if (cancel) {
+                cancel(err);
+            }
             if (performStarted) {
                 headersDone.reject(err);
                 errorBody(err);
@@ -457,7 +433,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
             const hdrs: Record<string, string> = {};
             for (const [k, v] of headerPairs) hdrs[k] = v;
             const responseUrl = readFinalUrl(curl, url.href);
-            emitFetchHookQuietly(() => {
+            invokeNetworkHookQuietly(() => {
                 netHook.onResponse?.({
                     requestId, url: responseUrl, status, headers: hdrs,
                     requestHeaders: objHeaders,
@@ -480,7 +456,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         if (netHook) {
             // enqueueBodyChunk hands the same buffer on without mutating it, so
             // the observer can share it like the base64 hook does.
-            emitFetchHookQuietly(() => {
+            invokeNetworkHookQuietly(() => {
                 netHook.onData?.({ requestId, data: chunkBytes, timestamp: ts() });
             });
         }
@@ -561,7 +537,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
     cancelInterception = null;
     const reqStartTime = Date.now() / 1000;  // absolute start for timing delta calc
     if (netHook) {
-        emitFetchHookQuietly(() => {
+        invokeNetworkHookQuietly(() => {
             netHook.onRequest?.({
                 requestId, url: url.href, method: request.method,
                 headers: objHeaders, postData: truncateHookPostData(body ?? null), callFrames: reqCallFrames, resourceType: 'Fetch', timestamp: reqStartTime
@@ -579,7 +555,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
                 closeBody();
                 if (netHook) {
                     const conn = buildConnectionInfo(curl, reqStartTime, curlTrace);
-                    emitFetchHookQuietly(() => {
+                    invokeNetworkHookQuietly(() => {
                         netHook.onFinished?.({ requestId, success: true, connection: conn, timestamp: ts() });
                     });
                 }
@@ -590,7 +566,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
                 errorBody(fetchErr);
                 if (netHook) {
                     const conn = buildConnectionInfo(curl, reqStartTime, curlTrace);
-                    emitFetchHookQuietly(() => {
+                    invokeNetworkHookQuietly(() => {
                         netHook.onFinished?.({ requestId, success: false, errorText: fetchErr instanceof Error ? fetchErr.message : String(fetchErr), connection: conn, timestamp: ts() });
                     });
                 }
@@ -657,7 +633,10 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
 
 export async function fetchAsync(input: unknown, init?: RequestInit, initiatorCallFrames?: NetworkCallFrame[]): Promise<Response> {
     if (input instanceof URL) input = input.href;
-    const request = new Request(toRequestInput(input), init);
+    const request = new Request(
+        input instanceof Request || typeof input === 'string' ? input : String(input),
+        init,
+    );
     request.setInitiatorCallFrames(initiatorCallFrames);
     throwIfAborted(request.signal);
     const url = new URL(request.url);

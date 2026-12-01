@@ -321,7 +321,6 @@ class Memory {
     _instance: CModuleWASM.Instance | null;
     _index: number;
     _buffer: ArrayBuffer | null;
-    _cachedBuffer: ArrayBuffer | null;
     _maxPages: number | undefined;
 
     constructor(descriptor: { initial: number; maximum?: number; shared?: boolean }) {
@@ -332,9 +331,10 @@ class Memory {
             ? descriptor.initial
             : undefined;
         const initial = toWasmPageCount(rawInitial, 'initial');
-        const maximum = descriptor !== null && typeof descriptor === 'object'
-            ? toOptionalWasmPageCount(descriptor.maximum, 'maximum')
+        const rawMaximum = descriptor !== null && typeof descriptor === 'object'
+            ? descriptor.maximum
             : undefined;
+        const maximum = rawMaximum === undefined ? undefined : toWasmPageCount(rawMaximum, 'maximum');
         if (maximum !== undefined && maximum < initial) {
             throw new RangeError('WebAssembly.Memory(): Property "maximum" is below the initial size');
         }
@@ -347,7 +347,6 @@ class Memory {
         this._instance = createMemoryOwner(initial, maximum);
         this._index = 0;
         this._buffer = null;
-        this._cachedBuffer = null;
         this._maxPages = maximum;
     }
 
@@ -359,8 +358,7 @@ class Memory {
     get buffer(): ArrayBuffer {
         const instance = this._instance;
         if (instance) {
-            this._cachedBuffer = wrapWasmError(() => instance.memoryBufferAt(this._index));
-            return this._cachedBuffer;
+            return wrapWasmError(() => instance.memoryBufferAt(this._index));
         }
         return this.localBuffer();
     }
@@ -369,9 +367,7 @@ class Memory {
         const pages = toWasmPageCount(delta, 'delta');
         const instance = this._instance;
         if (instance) {
-            const result = wrapWasmError(() => instance.growMemoryAt(this._index, pages));
-            this._cachedBuffer = wrapWasmError(() => instance.memoryBufferAt(this._index));
-            return result;
+            return wrapWasmError(() => instance.growMemoryAt(this._index, pages));
         }
         const oldBuffer = this.localBuffer();
         const oldPages = oldBuffer.byteLength / 65536;
@@ -388,7 +384,6 @@ class Memory {
         new Uint8Array(newBuffer).set(new Uint8Array(oldBuffer));
         engine.detachArrayBuffer(oldBuffer);
         this._buffer = newBuffer;
-        this._cachedBuffer = newBuffer;
         return oldPages;
     }
     
@@ -410,10 +405,6 @@ function toWasmPageCount(value: unknown, name: string): number {
     return pages;
 }
 
-function toOptionalWasmPageCount(value: unknown, name: string): number | undefined {
-    return value === undefined ? undefined : toWasmPageCount(value, name);
-}
-
 const VALID_GLOBAL_TYPES = new Set(['i32', 'i64', 'f32', 'f64']);
 const VALID_ELEMENT_TYPES = new Set(['anyfunc', 'funcref', 'externref']);
 const MAX_TABLE_ELEMENTS = 10_000_000;
@@ -421,7 +412,6 @@ const MAX_TABLE_ELEMENTS = 10_000_000;
 class Table {
     _instance: CModuleWASM.Instance | null;
     _index: number;
-    _name: string | null;
     _element: string;
     _array: CModuleWASM.WasmTableValue[];
     _maxSize: number | undefined;
@@ -444,31 +434,25 @@ class Table {
             ? createTableOwner(element, initial, maximum)
             : null;
         this._index = 0;
-        this._name = this._instance ? 'x' : null;
         this._element = element;
         this._maxSize = maximum;
         this._array = this._instance ? [] : new Array(initial).fill(null);
     }
 
-    private nativeBinding(): { instance: CModuleWASM.Instance; index: number } | null {
-        if (!this._instance) return null;
-        return { instance: this._instance, index: this._index };
-    }
-
     get length(): number {
-        const native = this.nativeBinding();
-        if (native) return wrapWasmError(() => native.instance.tableSizeAt(native.index));
+        const instance = this._instance;
+        if (instance) return wrapWasmError(() => instance.tableSizeAt(this._index));
         return this._array.length;
     }
 
     get(index: number): CModuleWASM.WasmTableValue {
         const tableIndex = toTableIndex(index);
-        const native = this.nativeBinding();
-        if (native) {
-            if (tableIndex >= native.instance.tableSizeAt(native.index)) {
+        const instance = this._instance;
+        if (instance) {
+            if (tableIndex >= instance.tableSizeAt(this._index)) {
                 throw new RangeError('index out of bounds');
             }
-            const raw = wrapWasmError(() => native.instance.tableGetAt(native.index, tableIndex));
+            const raw = wrapWasmError(() => instance.tableGetAt(this._index, tableIndex));
             /* C returns {owner, index} for funcref slots: the defining Instance
              * travels with the function. */
             if (isFuncrefElement(this._element) && raw !== null) {
@@ -485,9 +469,9 @@ class Table {
 
     set(index: number, value: CModuleWASM.WasmTableValue): void {
         const tableIndex = toTableIndex(index);
-        const native = this.nativeBinding();
-        if (native) {
-            if (tableIndex >= native.instance.tableSizeAt(native.index)) {
+        const instance = this._instance;
+        if (instance) {
+            if (tableIndex >= instance.tableSizeAt(this._index)) {
                 throw new RangeError('index out of bounds');
             }
             let toStore = value;
@@ -496,12 +480,12 @@ class Table {
                  * layer's JS_ToUint32 turns any other value into 0 and silently
                  * aliases the slot to function index 0. */
                 if (!isFuncrefWrapper(value)
-                    || value[FUNCREF_INSTANCE] !== native.instance) {
+                    || value[FUNCREF_INSTANCE] !== instance) {
                     throw new TypeError('Argument 1 must be null or a WebAssembly function');
                 }
                 toStore = value[FUNCREF_INDEX] as unknown as CModuleWASM.WasmTableValue;
             }
-            wrapWasmError(() => native.instance.tableSetAt(native.index, tableIndex, toStore));
+            wrapWasmError(() => instance.tableSetAt(this._index, tableIndex, toStore));
             return;
         }
         if (tableIndex >= this._array.length) {
@@ -516,11 +500,11 @@ class Table {
     grow(delta: number, init?: CModuleWASM.WasmTableValue): number {
         const count = toTableSize(delta, 'delta');
         const initialValue = arguments.length < 2 ? null : init;
-        const native = this.nativeBinding();
-        if (native) {
+        const instance = this._instance;
+        if (instance) {
             if (isFuncrefElement(this._element) && initialValue !== null
                 && (!isFuncrefWrapper(initialValue)
-                    || initialValue[FUNCREF_INSTANCE] !== native.instance)) {
+                    || initialValue[FUNCREF_INSTANCE] !== instance)) {
                 throw new TypeError('Argument 1 must be null or a WebAssembly function');
             }
             let toStore = initialValue;
@@ -528,7 +512,7 @@ class Table {
                 const refIndex = (initialValue as FuncrefWrapper)[FUNCREF_INDEX];
                 toStore = refIndex;
             }
-            const grown = wrapWasmError(() => native.instance.tableGrowAt(native.index, count, toStore));
+            const grown = wrapWasmError(() => instance.tableGrowAt(this._index, count, toStore));
             /* WAMR reports refusal as -1; the JS API specifies a RangeError. */
             if (grown < 0) throw new RangeError('failed to grow table');
             return grown;
@@ -576,7 +560,6 @@ function toTableIndex(value: unknown): number {
 class Global {
     _instance: CModuleWASM.Instance | null;
     _index: number;
-    _name: string | null;
     _value: CModuleWASM.WasmGlobalValue;
     _mutable: boolean;
     _type: string;
@@ -585,37 +568,30 @@ class Global {
         if (!VALID_GLOBAL_TYPES.has(descriptor.value)) {
             throw new TypeError(`Invalid global type: '${descriptor.value}'`);
         }
-        validateGlobalValue(descriptor.value, initialValue);
+        const value = coerceGlobalValue(descriptor.value, initialValue);
         this._instance = createGlobalOwner(
             descriptor.value,
             descriptor.mutable,
-            coerceGlobalValue(descriptor.value, initialValue),
+            value,
         );
         this._index = 0;
-        this._name = 'x';
         this._type = descriptor.value;
         this._mutable = descriptor.mutable;
-        this._value = coerceGlobalValue(descriptor.value, initialValue);
-    }
-
-    private nativeBinding(): { instance: CModuleWASM.Instance; index: number } | null {
-        if (!this._instance) return null;
-        return { instance: this._instance, index: this._index };
+        this._value = value;
     }
 
     get value(): CModuleWASM.WasmGlobalValue {
-        const native = this.nativeBinding();
-        if (native) return wrapWasmError(() => native.instance.getGlobalAt(native.index));
+        const instance = this._instance;
+        if (instance) return wrapWasmError(() => instance.getGlobalAt(this._index));
         return this._value;
     }
 
     set value(newValue: CModuleWASM.WasmGlobalValue) {
         if (!this._mutable) throw new TypeError('Global is immutable');
-        validateGlobalValue(this._type, newValue);
         const coerced = coerceGlobalValue(this._type, newValue);
-        const native = this.nativeBinding();
-        if (native) {
-            wrapWasmError(() => native.instance.setGlobalAt(native.index, coerced));
+        const instance = this._instance;
+        if (instance) {
+            wrapWasmError(() => instance.setGlobalAt(this._index, coerced));
             return;
         }
         this._value = coerced;
@@ -630,31 +606,17 @@ class Global {
     }
 }
 
-function validateGlobalValue(type: string, value: CModuleWASM.WasmGlobalValue): void {
-    switch (type) {
-        case 'i32':
-            toWasmNumber(value);
-            break;
-        case 'i64':
-            if (typeof value !== 'bigint') {
-                throw new TypeError('Global value must be a BigInt for i64 type');
-            }
-            break;
-        case 'f32':
-        case 'f64':
-            toWasmNumber(value);
-            break;
-    }
-}
-
 // f32 globals must read back at f32 precision (Math.fround).
 function coerceGlobalValue(type: string, value: CModuleWASM.WasmGlobalValue): CModuleWASM.WasmGlobalValue {
-    if (type === 'i32') {
-        return toWasmNumber(value) | 0;
+    switch (type) {
+        case 'i32': return toWasmNumber(value) | 0;
+        case 'i64':
+            if (typeof value === 'bigint') return value;
+            throw new TypeError('Global value must be a BigInt for i64 type');
+        case 'f32': return Math.fround(toWasmNumber(value));
+        case 'f64': return toWasmNumber(value);
+        default: return value;
     }
-    if (type === 'f32') return Math.fround(toWasmNumber(value));
-    if (type === 'f32' || type === 'f64') return toWasmNumber(value);
-    return value;
 }
 
 function toWasmNumber(value: unknown): number {
@@ -679,7 +641,9 @@ class Instance {
             ({ pendingBindings, functionDescs } = resolveImportObject(
                 nativeModule, importObject,
             ));
-        } else if (requiresImportObject(nativeModule)) {
+        } else if (nativeModule.imports().some(({ module: moduleName }) =>
+            moduleName !== 'wasi_snapshot_preview1' && moduleName !== 'wasi_unstable'
+        )) {
             /* A module declaring non-WASI imports cannot be instantiated with no
              * import object. Skipping resolution entirely linked it against
              * nothing and produced a live Instance whose imported calls were
@@ -695,7 +659,6 @@ class Instance {
             if (binding.kind === 'memory') {
                 const memory = binding.owner as Memory;
                 memory._buffer = null;
-                memory._cachedBuffer = null;
             } else if (binding.kind === 'table') {
                 (binding.owner as Table)._array = [];
             }
@@ -711,20 +674,6 @@ class Instance {
     get [Symbol.toStringTag]() {
         return 'WebAssembly.Instance';
     }
-}
-
-/*
- * True when the module declares an import that an omitted import object cannot
- * satisfy. WASI modules are exempt: the runtime supplies wasi_snapshot_preview1
- * itself (see resolveImportObject), so they legitimately instantiate with none.
- */
-function requiresImportObject(nativeModule: CModuleWASM.Module): boolean {
-    for (const imp of nativeModule.imports()) {
-        if (imp.module !== 'wasi_snapshot_preview1' && imp.module !== 'wasi_unstable') {
-            return true;
-        }
-    }
-    return false;
 }
 
 function resolveImportObject(
@@ -944,7 +893,6 @@ function createExports(
                 mem._instance = instance;
                 mem._index = exp.externIndex;
                 mem._buffer = null;
-                mem._cachedBuffer = null;
                 const info = instance.memoryInfoAt(exp.externIndex);
                 mem._maxPages = info.maximumPages;
                 exported = mem;
@@ -955,7 +903,6 @@ function createExports(
                 const table: Table = Object.create(Table.prototype);
                 table._instance = instance;
                 table._index = exp.externIndex;
-                table._name = exp.name;
                 /* 'unknown' is the C side's funcref placeholder for bytecode
                  * tables; treat it as funcref like the cts compiler does. */
                 table._element = info.element === 'unknown' ? 'funcref' : info.element;
@@ -969,7 +916,6 @@ function createExports(
                 const global: Global = Object.create(Global.prototype);
                 global._instance = instance;
                 global._index = exp.externIndex;
-                global._name = exp.name;
                 global._type = info.type;
                 global._mutable = info.mutable;
                 global._value = instance.getGlobalAt(exp.externIndex);
@@ -1020,26 +966,26 @@ if (wasm) {
         },
 
         async compileStreaming(source: Response | Promise<Response>): Promise<Module> {
-            const response = await source;
-            validateWasmMimeType(response);
-            const buffer = await response.arrayBuffer();
-            return new Module(buffer);
+            return new Module(await readStreamingBuffer(source));
         },
 
         async instantiateStreaming(
             source: Response | Promise<Response>,
             importObject?: WasmImportObject
         ): Promise<{ module: Module; instance: Instance }> {
-            const response = await source;
-            validateWasmMimeType(response);
-            const buffer = await response.arrayBuffer();
-            const module = new Module(buffer);
+            const module = new Module(await readStreamingBuffer(source));
             const instance = new Instance(module, importObject);
             return { module, instance };
         },
     };
 
     Reflect.set(globalThis, 'WebAssembly', webAssembly);
+}
+
+async function readStreamingBuffer(source: Response | Promise<Response>): Promise<ArrayBuffer> {
+    const response = await source;
+    validateWasmMimeType(response);
+    return response.arrayBuffer();
 }
 
 function validateWasmMimeType(response: Response): void {

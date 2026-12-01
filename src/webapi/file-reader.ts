@@ -2,6 +2,7 @@ import { DOMException, EventTarget, ProgressEvent } from "./events";
 import { errMsg } from "../utils/error";
 
 const crypto = import.meta.use('crypto');
+const algorithm = import.meta.use('algorithm');
 
 type FileReaderHandler = ((this: FileReader, ev: ProgressEvent<FileReader>) => unknown) | null;
 
@@ -55,18 +56,13 @@ class FileReader extends EventTarget {
     }
 
     readAsArrayBuffer(blob: Blob): void {
-        this.#startRead(blob, async (source) => await source.arrayBuffer());
+        this.#startRead(blob, source => source.arrayBuffer());
     }
 
     readAsBinaryString(blob: Blob): void {
         this.#startRead(blob, async (source) => {
             const bytes = new Uint8Array(await source.arrayBuffer());
-            // Chunked fromCharCode: per-byte string concat is O(n²) on large blobs.
-            let out = '';
-            for (let i = 0; i < bytes.length; i += 8192) {
-                out += String.fromCharCode.apply(null, [...bytes.subarray(i, i + 8192)] as number[]);
-            }
-            return out;
+            return algorithm.latin1DecodeLoose(bytes);
         });
     }
 

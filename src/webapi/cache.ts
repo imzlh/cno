@@ -1,18 +1,6 @@
 import { bytesToArrayBuffer } from "../utils/bytes";
 import { getMemoryTier } from "../utils/memory-tier";
 
-const ILLEGAL = Symbol('cache.illegal');
-
-/**
- * Responses are built with the platform constructors. Resolving them through
- * `globalThis` rather than importing `./fetch` keeps this module off the fetch
- * stack in the boot graph, and both are installed whenever a program can reach a
- * cache.
- */
-function platformResponse(): typeof globalThis.Response {
-    return globalThis.Response;
-}
-
 function maxEntries(): number {
     return getMemoryTier() === 'low' ? 64 : getMemoryTier() === 'normal' ? 256 : 1024;
 }
@@ -100,7 +88,7 @@ class CacheImpl implements Cache {
         // store a rebuilt one so the cached entry stays a usable, unconsumed Response.
         if (response.bodyUsed) {
             try {
-                storedResponse = new (platformResponse())(bytesToArrayBuffer(body), {
+                storedResponse = new globalThis.Response(bytesToArrayBuffer(body), {
                     status: response.status,
                     statusText: response.statusText,
                     headers: response.headers,
@@ -126,7 +114,7 @@ class CacheImpl implements Cache {
         const req = toRequestKey(request);
         const entry = this.#entries.find(e => queryMatches(e, req, options));
         if (!entry) return undefined;
-        return new (platformResponse())(bytesToArrayBuffer(entry.body), {
+        return new globalThis.Response(bytesToArrayBuffer(entry.body), {
             status: entry.response.status,
             statusText: entry.response.statusText,
             headers: entry.responseHeaders,
@@ -135,12 +123,12 @@ class CacheImpl implements Cache {
 
     async matchAll(request?: RequestInfo | URL, options?: CacheQueryOptions): Promise<globalThis.Response[]> {
         if (request === undefined) return this.#entries.map(e =>
-            new (platformResponse())(bytesToArrayBuffer(e.body), { status: e.response.status, headers: e.responseHeaders })
+            new globalThis.Response(bytesToArrayBuffer(e.body), { status: e.response.status, headers: e.responseHeaders })
         );
         const req = toRequestKey(request);
         return this.#entries
             .filter(e => queryMatches(e, req, options))
-            .map(e => new (platformResponse())(bytesToArrayBuffer(e.body), { status: e.response.status, headers: e.responseHeaders }));
+            .map(e => new globalThis.Response(bytesToArrayBuffer(e.body), { status: e.response.status, headers: e.responseHeaders }));
     }
 
     async delete(request: RequestInfo | URL, options?: CacheQueryOptions): Promise<boolean> {
@@ -227,11 +215,9 @@ class CacheStorageImpl implements CacheStorage {
     }
 }
 
-const CacheCtorProxy = new Proxy(function Cache() {
+const CacheCtorProxy = function Cache() {
     throw new TypeError('Illegal constructor');
-}, {
-    construct() { throw new TypeError('Illegal constructor'); }
-});
+};
 
 Reflect.set(globalThis, 'Cache', CacheCtorProxy);
 Reflect.set(globalThis, 'CacheStorage', CacheStorageImpl);

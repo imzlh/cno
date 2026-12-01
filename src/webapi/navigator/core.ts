@@ -10,7 +10,7 @@ function getPlatform(): string {
 
     switch (platform) {
         case 'Linux':
-            return machine === 'x86_64' ? 'Linux x86_64' : `Linux ${machine}`;
+            return `Linux ${machine}`;
         case 'Darwin':
             return 'MacIntel';
         case 'Windows_NT':
@@ -39,16 +39,11 @@ function getUserAgent(): string {
 
     const arch = archMap[machine] || machine;
 
-    switch (platform) {
-        case 'Linux':
-            return `Mozilla/5.0 (X11; Linux ${arch}) AppleWebKit/537.36 (KHTML, like Gecko) deno/2.8 cno/${version} Safari/537.36`;
-        case 'Darwin':
-            return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) deno/2.8 cno/${version} Safari/537.36`;
-        case 'Windows_NT':
-            return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) deno/2.8 cno/${version} Safari/537.36`;
-        default:
-            return `Mozilla/5.0 (${platform}; ${arch}) AppleWebKit/537.36 (KHTML, like Gecko) deno/2.8 cno/${version} Safari/537.36`;
-    }
+    const platformInfo = platform === 'Linux' ? `X11; Linux ${arch}`
+        : platform === 'Darwin' ? 'Macintosh; Intel Mac OS X 10_15_7'
+        : platform === 'Windows_NT' ? 'Windows NT 10.0; Win64; x64'
+        : `${platform}; ${arch}`;
+    return `Mozilla/5.0 (${platformInfo}) AppleWebKit/537.36 (KHTML, like Gecko) deno/2.8 cno/${version} Safari/537.36`;
 }
 
 function getLanguage(): string {

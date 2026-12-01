@@ -100,10 +100,6 @@ interface RsaPssParams extends Algorithm {
     saltLength: number;
 }
 
-interface EcdsaParams extends Algorithm {
-    hash: HashAlgorithmIdentifier;
-}
-
 interface AesCbcParams extends Algorithm {
     iv: BufferSource;
 }
@@ -176,11 +172,6 @@ function normalizeAlgorithm(algorithm: AlgorithmIdentifier): Algorithm {
     return { ...algorithm, name: algorithm.name.toUpperCase() };
 }
 
-function algorithmLength(algorithm: Algorithm): number | undefined {
-    const value = (algorithm as Algorithm & { length?: unknown }).length;
-    return typeof value === 'number' ? value : undefined;
-}
-
 const HASH_FUNCTIONS: Record<string, (data: ArrayBuffer) => ArrayBuffer> = {
     'SHA-1': crypto.sha1,
     'SHA-256': crypto.sha256,
@@ -200,76 +191,68 @@ function getHashFunction(algorithm: HashAlgorithmIdentifier): (data: ArrayBuffer
     return fn;
 }
 
-function getHashOutputLength(algorithm: HashAlgorithmIdentifier): number {
-    const normalized = typeof algorithm === 'string' ? algorithm.toUpperCase() : normalizeAlgorithm(algorithm).name;
-
-    const lengths: Record<string, number> = {
-        'SHA-1': 20,
-        'SHA-256': 32,
-        'SHA-384': 48,
-        'SHA-512': 64,
-        'SHA3-224': 28,
-        'SHA3-256': 32,
-        'SHA3-384': 48,
-        'SHA3-512': 64,
-    };
-
-    return lengths[normalized] || 32;
-}
-
 function getHmacDefaultLength(algorithm: HashAlgorithmIdentifier): number {
     const normalized = typeof algorithm === 'string' ? algorithm.toUpperCase() : normalizeAlgorithm(algorithm).name;
     return normalized === 'SHA-384' || normalized === 'SHA-512' ? 1024 : 512;
 }
 
+function getHmacFunction(hash: string): (key: ArrayBuffer, data: ArrayBuffer) => ArrayBuffer {
+    if (hash === 'SHA-256') return crypto.hmacSha256;
+    if (hash === 'SHA-512') return crypto.hmacSha512;
+    if (hash === 'SHA-1') return crypto.hmacSha1;
+    throw new Error(`Unsupported hash for HMAC: ${hash}`);
+}
+
+const HMAC_JWK_ALGS: Record<string, string> = {
+    'SHA-1': 'HS1', 'SHA-256': 'HS256', 'SHA-384': 'HS384', 'SHA-512': 'HS512',
+};
+const JWK_HMAC_ALGS: Record<string, HashAlgorithmIdentifier> = {
+    HS1: 'SHA-1', HS256: 'SHA-256', HS384: 'SHA-384', HS512: 'SHA-512',
+};
+
 function hmacJwkAlg(hash: HashAlgorithmIdentifier): string | undefined {
     const normalized = typeof hash === 'string' ? hash.toUpperCase() : normalizeAlgorithm(hash).name;
-    if (normalized === 'SHA-1') return 'HS1';
-    if (normalized === 'SHA-256') return 'HS256';
-    if (normalized === 'SHA-384') return 'HS384';
-    if (normalized === 'SHA-512') return 'HS512';
-    return undefined;
+    const value = HMAC_JWK_ALGS[normalized];
+    return typeof value === 'string' ? value : undefined;
 }
 
 function jwkHashAlg(alg: unknown): HashAlgorithmIdentifier | undefined {
-    if (alg === 'HS1') return 'SHA-1';
-    if (alg === 'HS256') return 'SHA-256';
-    if (alg === 'HS384') return 'SHA-384';
-    if (alg === 'HS512') return 'SHA-512';
-    return undefined;
+    if (typeof alg !== 'string') return undefined;
+    const value = JWK_HMAC_ALGS[alg];
+    return typeof value === 'string' ? value : undefined;
 }
 
 function deriveKeyLength(algorithm: Algorithm): number {
-    const explicit = algorithmLength(algorithm);
+    const value = (algorithm as Algorithm & { length?: unknown }).length;
+    const explicit = typeof value === 'number' ? value : undefined;
     if (explicit !== undefined) return explicit;
     if (algorithm.name === 'HMAC') return getHmacDefaultLength((algorithm as HmacKeyGenParams).hash);
     return 256;
 }
 
-function ecCurveBits(curve: string): number {
-    if (curve === 'P-256') return 256;
-    if (curve === 'P-384') return 384;
-    if (curve === 'P-521') return 521;
-    throw new Error(`Unsupported curve: ${curve}`);
+interface EcCurveImplementation {
+    bits: number;
+    bytes: number;
+    generate: typeof crypto.generateEcKeyP256;
+    sign: typeof crypto.ecdsaSignP256;
+    verify: typeof crypto.ecdsaVerifyP256;
+    derive: typeof crypto.ecdhDeriveP256;
 }
 
-// WebCrypto ECDSA signatures are fixed-width r||s: the spec calls for the
-// concatenation of r and s, each padded to the byte length of the curve order.
-// The C layer emits and expects DER because node:crypto's EC contract is DER, so
-// the conversion belongs at this boundary and not in mod_crypto.c.
-const EC_COORD_BYTES: Record<string, number> = {
-    'P-256': 32,
-    'P-384': 48,
-    'P-521': 66,   // ceil(521/8)
+const EC_CURVES: Record<string, EcCurveImplementation> = {
+    'P-256': {
+        bits: 256, bytes: 32, generate: crypto.generateEcKeyP256,
+        sign: crypto.ecdsaSignP256, verify: crypto.ecdsaVerifyP256, derive: crypto.ecdhDeriveP256,
+    },
+    'P-384': {
+        bits: 384, bytes: 48, generate: crypto.generateEcKeyP384,
+        sign: crypto.ecdsaSignP384, verify: crypto.ecdsaVerifyP384, derive: crypto.ecdhDeriveP384,
+    },
+    'P-521': {
+        bits: 521, bytes: 66, generate: crypto.generateEcKeyP521,
+        sign: crypto.ecdsaSignP521, verify: crypto.ecdsaVerifyP521, derive: crypto.ecdhDeriveP521,
+    },
 };
-
-function ecCoordBytes(curve: string): number {
-    const n = EC_COORD_BYTES[curve];
-    if (n === undefined) {
-        throw new DOMException(`Unsupported curve: ${curve}`, 'NotSupportedError');
-    }
-    return n;
-}
 
 // DER SEQUENCE { INTEGER r, INTEGER s }  ->  r||s, each left-padded to coordLen.
 function ecdsaDerToRaw(der: ArrayBuffer, coordLen: number): ArrayBuffer {
@@ -560,12 +543,13 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         // RSA algorithms
         if (alg.name === 'RSASSA-PKCS1-V1_5' || alg.name === 'RSA-PSS' || alg.name === 'RSA-OAEP') {
             const params = algorithm as RsaHashedKeyGenParams;
-            const keyPair = crypto.generateRsaKey(params.modulusLength || 2048);
+            const modulusLength = params.modulusLength || 2048;
+            const keyPair = crypto.generateRsaKey(modulusLength);
 
             const hashAlg = normalizeAlgorithm(params.hash);
             const algorithmObj: RsaHashedKeyAlgorithm = {
                 name: alg.name,
-                modulusLength: params.modulusLength || 2048,
+                modulusLength,
                 publicExponent: params.publicExponent || new Uint8Array([0x01, 0x00, 0x01]),
                 hash: { name: hashAlg.name },
             };
@@ -583,11 +567,9 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             const params = algorithm as EcKeyGenParams;
             const curve = params.namedCurve;
 
-            let keyPair: CModuleCrypto.EcKeyPair;
-            if (curve === 'P-256') keyPair = crypto.generateEcKeyP256();
-            else if (curve === 'P-384') keyPair = crypto.generateEcKeyP384();
-            else if (curve === 'P-521') keyPair = crypto.generateEcKeyP521();
-            else throw new Error(`Unsupported curve: ${curve}`);
+            const implementation = EC_CURVES[curve];
+            if (!implementation) throw new Error(`Unsupported curve: ${curve}`);
+            const keyPair = implementation.generate();
 
             const algorithmObj: EcKeyAlgorithm = {
                 name: alg.name,
@@ -626,7 +608,6 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         // HMAC
         if (alg.name === 'HMAC') {
             const params = algorithm as HmacKeyGenParams;
-            const hashLength = getHashOutputLength(params.hash);
             const length = params.length || getHmacDefaultLength(params.hash);
 
             const keyData = new ArrayBuffer(length / 8);
@@ -686,34 +667,15 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             // The C layer emits DER because node:crypto's EC contract is DER.
             // WebCrypto's contract is fixed-width r||s, so convert here rather
             // than in C, which would fix WebCrypto and break node:crypto.
-            const coordLen = ecCoordBytes(keyAlg.namedCurve);
-
-            if (keyAlg.namedCurve === 'P-256') {
-                return ecdsaDerToRaw(crypto.ecdsaSignP256(keyHandle, dataBuffer), coordLen);
-            }
-            if (keyAlg.namedCurve === 'P-384') {
-                return ecdsaDerToRaw(crypto.ecdsaSignP384(keyHandle, dataBuffer), coordLen);
-            }
-            if (keyAlg.namedCurve === 'P-521') {
-                return ecdsaDerToRaw(crypto.ecdsaSignP521(keyHandle, dataBuffer), coordLen);
-            }
-            throw new Error(`Unsupported curve for ECDSA: ${keyAlg.namedCurve}`);
+            const curve = EC_CURVES[keyAlg.namedCurve];
+            if (!curve) throw new DOMException(`Unsupported curve: ${keyAlg.namedCurve}`, 'NotSupportedError');
+            return ecdsaDerToRaw(curve.sign(keyHandle, dataBuffer), curve.bytes);
         }
 
         // HMAC
         if (alg.name === 'HMAC') {
             const keyAlg = keyImpl.algorithm as HmacKeyAlgorithm;
-
-            if (keyAlg.hash.name === 'SHA-256') {
-                return crypto.hmacSha256(keyHandle, dataBuffer);
-            }
-            if (keyAlg.hash.name === 'SHA-512') {
-                return crypto.hmacSha512(keyHandle, dataBuffer);
-            }
-            if (keyAlg.hash.name === 'SHA-1') {
-                return crypto.hmacSha1(keyHandle, dataBuffer);
-            }
-            throw new Error(`Unsupported hash for HMAC: ${keyAlg.hash.name}`);
+            return getHmacFunction(keyAlg.hash.name)(keyHandle, dataBuffer);
         }
 
         throw new Error(`Unsupported signing algorithm: ${alg.name}`);
@@ -762,7 +724,8 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         // ECDSA
         if (alg.name === 'ECDSA') {
             const keyAlg = keyImpl.algorithm as EcKeyAlgorithm;
-            const coordLen = ecCoordBytes(keyAlg.namedCurve);
+            const curve = EC_CURVES[keyAlg.namedCurve];
+            if (!curve) throw new DOMException(`Unsupported curve: ${keyAlg.namedCurve}`, 'NotSupportedError');
 
             // Per spec, verify() reports false for a signature it cannot use;
             // only key, usage and algorithm problems reject. A malformed,
@@ -772,43 +735,24 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             // converts successfully and the C verifier rejects it on the merits.
             let der: ArrayBuffer;
             try {
-                der = ecdsaRawToDer(signatureBuffer, coordLen);
+                der = ecdsaRawToDer(signatureBuffer, curve.bytes);
             } catch {
                 return false;
             }
             try {
-                if (keyAlg.namedCurve === 'P-256') {
-                    return crypto.ecdsaVerifyP256(keyHandle, dataBuffer, der);
-                }
-                if (keyAlg.namedCurve === 'P-384') {
-                    return crypto.ecdsaVerifyP384(keyHandle, dataBuffer, der);
-                }
-                if (keyAlg.namedCurve === 'P-521') {
-                    return crypto.ecdsaVerifyP521(keyHandle, dataBuffer, der);
-                }
+                return curve.verify(keyHandle, dataBuffer, der);
             } catch {
                 // A public key the C layer cannot parse also yields false rather
                 // than InternalError, matching node.
                 return false;
             }
-            throw new Error(`Unsupported curve for ECDSA: ${keyAlg.namedCurve}`);
         }
 
         // HMAC
         if (alg.name === 'HMAC') {
             const keyAlg = keyImpl.algorithm as HmacKeyAlgorithm;
             const hashAlg = normalizeAlgorithm(keyAlg.hash);
-
-            let computedHmac: ArrayBuffer;
-            if (hashAlg.name === 'SHA-256') {
-                computedHmac = crypto.hmacSha256(keyHandle, dataBuffer);
-            } else if (hashAlg.name === 'SHA-512') {
-                computedHmac = crypto.hmacSha512(keyHandle, dataBuffer);
-            } else if (hashAlg.name === 'SHA-1') {
-                computedHmac = crypto.hmacSha1(keyHandle, dataBuffer);
-            } else {
-                throw new Error(`Unsupported hash for HMAC: ${hashAlg.name}`);
-            }
+            const computedHmac = getHmacFunction(hashAlg.name)(keyHandle, dataBuffer);
 
             if (computedHmac.byteLength !== signatureBuffer.byteLength) {
                 return false;
@@ -827,10 +771,10 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         if (!key.usages.includes('encrypt')) {
             throw invalidAccess('Key cannot be used for encryption');
         }
-        return this.encryptData(algorithm, key as CryptoKeyImpl, toArrayBuffer(data));
+        return this.cryptData('encrypt', algorithm, key as CryptoKeyImpl, toArrayBuffer(data));
     }
 
-    private encryptData(algorithm: AlgorithmIdentifier, keyImpl: CryptoKeyImpl, dataBuffer: ArrayBuffer): ArrayBuffer {
+    private cryptData(mode: 'encrypt' | 'decrypt', algorithm: AlgorithmIdentifier, keyImpl: CryptoKeyImpl, dataBuffer: ArrayBuffer): ArrayBuffer {
         const alg = normalizeAlgorithm(algorithm);
         const keyHandle = handleOf(keyImpl);
 
@@ -841,10 +785,14 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             const label = params.label ? toArrayBuffer(params.label) : undefined;
 
             if (keyAlg.hash.name === 'SHA-256') {
-                return runOperation(() => crypto.rsaOaepSha256Encrypt(keyHandle, dataBuffer, label), 'RSA-OAEP encryption failed');
+                return mode === 'encrypt'
+                    ? runOperation(() => crypto.rsaOaepSha256Encrypt(keyHandle, dataBuffer, label), 'RSA-OAEP encryption failed')
+                    : runOperation(() => crypto.rsaOaepSha256Decrypt(keyHandle, dataBuffer, label), 'RSA-OAEP decryption failed');
             }
             if (keyAlg.hash.name === 'SHA-512') {
-                return runOperation(() => crypto.rsaOaepSha512Encrypt(keyHandle, dataBuffer, label), 'RSA-OAEP encryption failed');
+                return mode === 'encrypt'
+                    ? runOperation(() => crypto.rsaOaepSha512Encrypt(keyHandle, dataBuffer, label), 'RSA-OAEP encryption failed')
+                    : runOperation(() => crypto.rsaOaepSha512Decrypt(keyHandle, dataBuffer, label), 'RSA-OAEP decryption failed');
             }
             throw new Error(`Unsupported hash for RSA-OAEP: ${keyAlg.hash.name}`);
         }
@@ -856,13 +804,19 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             const iv = toArrayBuffer(params.iv);
 
             if (keyAlg.length === 128) {
-                return crypto.aes128CbcEncrypt(keyHandle, iv, dataBuffer);
+                return mode === 'encrypt'
+                    ? crypto.aes128CbcEncrypt(keyHandle, iv, dataBuffer)
+                    : crypto.aes128CbcDecrypt(keyHandle, iv, dataBuffer);
             }
             if (keyAlg.length === 192) {
-                return crypto.aes192CbcEncrypt(keyHandle, iv, dataBuffer);
+                return mode === 'encrypt'
+                    ? crypto.aes192CbcEncrypt(keyHandle, iv, dataBuffer)
+                    : crypto.aes192CbcDecrypt(keyHandle, iv, dataBuffer);
             }
             if (keyAlg.length === 256) {
-                return crypto.aes256CbcEncrypt(keyHandle, iv, dataBuffer);
+                return mode === 'encrypt'
+                    ? crypto.aes256CbcEncrypt(keyHandle, iv, dataBuffer)
+                    : crypto.aes256CbcDecrypt(keyHandle, iv, dataBuffer);
             }
             throw new Error(`Unsupported AES key length: ${keyAlg.length}`);
         }
@@ -874,72 +828,16 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             const aad = params.additionalData ? toArrayBuffer(params.additionalData) : undefined;
             const tagLength = normalizeGcmTagLength(params.tagLength);
 
-            const result = crypto.gcmEncrypt(keyHandle, iv, dataBuffer, aad, tagLength);
-            const ciphertext = new Uint8Array(result.ciphertext);
-            const tag = new Uint8Array(result.tag);
-            const output = algo.bytesConcat([ciphertext, tag]);
-            return toArrayBuffer(output);
-        }
-
-        throw new Error(`Unsupported encryption algorithm: ${alg.name}`);
-    }
-
-    async decrypt(algorithm: AlgorithmIdentifier, key: CryptoKey, data: BufferSource): Promise<ArrayBuffer> {
-        handleOf(key);
-        if (!key.usages.includes('decrypt')) {
-            throw invalidAccess('Key cannot be used for decryption');
-        }
-        return this.decryptData(algorithm, key as CryptoKeyImpl, toArrayBuffer(data));
-    }
-
-    private decryptData(algorithm: AlgorithmIdentifier, keyImpl: CryptoKeyImpl, dataBuffer: ArrayBuffer): ArrayBuffer {
-        const alg = normalizeAlgorithm(algorithm);
-        const keyHandle = handleOf(keyImpl);
-
-        // RSA-OAEP
-        if (alg.name === 'RSA-OAEP') {
-            const params = algorithm as RsaOaepParams;
-            const keyAlg = keyImpl.algorithm as RsaHashedKeyAlgorithm;
-            const label = params.label ? toArrayBuffer(params.label) : undefined;
-
-            if (keyAlg.hash.name === 'SHA-256') {
-                return runOperation(() => crypto.rsaOaepSha256Decrypt(keyHandle, dataBuffer, label), 'RSA-OAEP decryption failed');
+            if (mode === 'encrypt') {
+                const result = crypto.gcmEncrypt(keyHandle, iv, dataBuffer, aad, tagLength);
+                return toArrayBuffer(algo.bytesConcat([new Uint8Array(result.ciphertext), new Uint8Array(result.tag)]));
             }
-            if (keyAlg.hash.name === 'SHA-512') {
-                return runOperation(() => crypto.rsaOaepSha512Decrypt(keyHandle, dataBuffer, label), 'RSA-OAEP decryption failed');
-            }
-            throw new Error(`Unsupported hash for RSA-OAEP: ${keyAlg.hash.name}`);
-        }
 
-        // AES-CBC
-        if (alg.name === 'AES-CBC') {
-            const params = algorithm as AesCbcParams;
-            const keyAlg = keyImpl.algorithm as AesKeyAlgorithm;
-            const iv = toArrayBuffer(params.iv);
-
-            if (keyAlg.length === 128) {
-                return crypto.aes128CbcDecrypt(keyHandle, iv, dataBuffer);
+            if (dataBuffer.byteLength < tagLength) {
+                throw new DOMException('AES-GCM ciphertext is shorter than its authentication tag', 'OperationError');
             }
-            if (keyAlg.length === 192) {
-                return crypto.aes192CbcDecrypt(keyHandle, iv, dataBuffer);
-            }
-            if (keyAlg.length === 256) {
-                return crypto.aes256CbcDecrypt(keyHandle, iv, dataBuffer);
-            }
-            throw new Error(`Unsupported AES key length: ${keyAlg.length}`);
-        }
-
-        // AES-GCM
-        if (alg.name === 'AES-GCM') {
-            const params = algorithm as AesGcmParams;
-            const keyAlg = keyImpl.algorithm as AesKeyAlgorithm;
-            const iv = toArrayBuffer(params.iv);
-            const aad = params.additionalData ? toArrayBuffer(params.additionalData) : undefined;
-
-            const ciphertextWithTag = dataBuffer;
-            const tagLength = normalizeGcmTagLength(params.tagLength);
-            const ciphertext = ciphertextWithTag.slice(0, ciphertextWithTag.byteLength - tagLength);
-            const tag = ciphertextWithTag.slice(ciphertextWithTag.byteLength - tagLength);
+            const ciphertext = dataBuffer.slice(0, dataBuffer.byteLength - tagLength);
+            const tag = dataBuffer.slice(dataBuffer.byteLength - tagLength);
 
             const result = crypto.gcmDecrypt(keyHandle, iv, ciphertext, tag, aad);
             if (!result.verified) {
@@ -948,7 +846,15 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             return result.plaintext;
         }
 
-        throw new Error(`Unsupported decryption algorithm: ${alg.name}`);
+        throw new Error(`Unsupported ${mode === 'encrypt' ? 'encryption' : 'decryption'} algorithm: ${alg.name}`);
+    }
+
+    async decrypt(algorithm: AlgorithmIdentifier, key: CryptoKey, data: BufferSource): Promise<ArrayBuffer> {
+        handleOf(key);
+        if (!key.usages.includes('decrypt')) {
+            throw invalidAccess('Key cannot be used for decryption');
+        }
+        return this.cryptData('decrypt', algorithm, key as CryptoKeyImpl, toArrayBuffer(data));
     }
 
     async deriveKey(
@@ -986,18 +892,10 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             // caller's algorithm object, so it is the easiest place to smuggle a
             // plain object in.
             const publicKeyHandle = handleOf(params.public);
-            const bits = normalizeDeriveBitsLength(length, ecCurveBits(keyAlg.namedCurve));
-
-            let sharedSecret: ArrayBuffer;
-            if (keyAlg.namedCurve === 'P-256') {
-                sharedSecret = crypto.ecdhDeriveP256(keyHandle, publicKeyHandle);
-            } else if (keyAlg.namedCurve === 'P-384') {
-                sharedSecret = crypto.ecdhDeriveP384(keyHandle, publicKeyHandle);
-            } else if (keyAlg.namedCurve === 'P-521') {
-                sharedSecret = crypto.ecdhDeriveP521(keyHandle, publicKeyHandle);
-            } else {
-                throw new Error(`Unsupported curve for ECDH: ${keyAlg.namedCurve}`);
-            }
+            const curve = EC_CURVES[keyAlg.namedCurve];
+            if (!curve) throw new Error(`Unsupported curve for ECDH: ${keyAlg.namedCurve}`);
+            const bits = normalizeDeriveBitsLength(length, curve.bits);
+            const sharedSecret = curve.derive(keyHandle, publicKeyHandle);
 
             if (bits > sharedSecret.byteLength * 8) {
                 throw new DOMException('Invalid length', 'OperationError');
@@ -1009,7 +907,6 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         // HKDF
         if (alg.name === 'HKDF') {
             const params = algorithm as HkdfParams;
-            if (length === null) throw new DOMException('Invalid length', 'OperationError');
             const bits = normalizeDeriveBitsLength(length, length);
             const salt = toArrayBuffer(params.salt);
             const info = toArrayBuffer(params.info);
@@ -1027,7 +924,6 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         // PBKDF2
         if (alg.name === 'PBKDF2') {
             const params = algorithm as Pbkdf2Params;
-            if (length === null) throw new DOMException('Invalid length', 'OperationError');
             const bits = normalizeDeriveBitsLength(length, length);
             const salt = toArrayBuffer(params.salt);
             const hashAlg = normalizeAlgorithm(params.hash);
@@ -1208,7 +1104,7 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         const exportedKey = await this.exportKey(format, key);
 
         // Encrypt the exported key data using the wrapping key
-        return this.encryptData(wrapAlgorithm, wrappingKey as CryptoKeyImpl, toArrayBuffer(exportKeyBytes(format, exportedKey)));
+        return this.cryptData('encrypt', wrapAlgorithm, wrappingKey as CryptoKeyImpl, toArrayBuffer(exportKeyBytes(format, exportedKey)));
     }
 
     async unwrapKey(
@@ -1226,7 +1122,7 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         }
 
         // Decrypt the wrapped key using the unwrapping key
-        const decryptedKey = this.decryptData(unwrapAlgorithm, unwrappingKey as CryptoKeyImpl, toArrayBuffer(wrappedKey));
+        const decryptedKey = this.cryptData('decrypt', unwrapAlgorithm, unwrappingKey as CryptoKeyImpl, toArrayBuffer(wrappedKey));
 
         // Import the decrypted key data
         return this.importKey(format, importKeyData(format, decryptedKey), unwrappedKeyAlgorithm, extractable, keyUsages);

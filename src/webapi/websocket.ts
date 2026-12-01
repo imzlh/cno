@@ -11,7 +11,7 @@ import { assert } from "../utils/assert";
 import { buildRequest, connectHttp, readHeaders } from "../utils/http";
 import { bytesToArrayBuffer, concatChunks, toOwnedBytes, sanitizeSurrogates } from "../utils/bytes";
 import { getTierLimits } from '../utils/memory-tier';
-import { captureUserNetworkCallFrames, getWebSocketHook, type NetworkCallFrame, type NetworkSource, type WSFrameInfo } from '../utils/network-hooks';
+import { captureUserNetworkCallFrames, getWebSocketHook, invokeNetworkHookQuietly, type NetworkCallFrame, type NetworkSource, type WSFrameInfo } from '../utils/network-hooks';
 import { CloseEvent, DOMException, ErrorEvent, Event, EventTarget, MessageEvent } from "./events";
 
 const engine = import.meta.use('engine');
@@ -35,34 +35,13 @@ type IWSSocket = Pick<ISocket, 'onReadable' | 'stopReading' | 'write' | 'close'>
 let _wsIdCounter = 0;
 const wsTs = () => Date.now() / 1000;
 
-function emitWebSocketHookQuietly(callback: () => void): void {
-    try {
-        callback();
-    } catch {
-        // WebSocket hooks are CDP observers; user-visible flow must continue.
-    }
-}
-
 function toError(error: unknown, fallback?: string): Error {
     if (engine.isError(error)) return error as Error;
     return new Error(fallback ?? String(error));
 }
 
-function isArrayBufferView(value: unknown): value is ArrayBufferView {
-    return ArrayBuffer.isView(value);
-}
-
 function viewBytes(value: ArrayBufferView): Uint8Array {
     return toOwnedBytes(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
-}
-
-/** Closing a handle a racing teardown already closed is expected, not an error. */
-function closeReadableControllerQuietly(handle: { close(): unknown }): void {
-    try {
-        handle.close();
-    } catch {
-        // Already closed.
-    }
 }
 
 /** Closing a handle a racing teardown already closed is expected, not an error. */
@@ -212,15 +191,12 @@ export interface ServerWebSocketConnection {
     metadata?: ServerWebSocketMeta;
 }
 
-interface WebSocketFrame { fin: boolean; opcode: OpCode; masked: boolean; payload: Uint8Array; }
+interface WebSocketFrame { fin: boolean; opcode: OpCode; payload: Uint8Array; }
 interface WebSocketEventMap { open: Event; message: MessageEvent; error: ErrorEvent; close: globalThis.CloseEvent; }
 
 const MAX_BUFFERED_AMOUNT = 8 * 1024 * 1024;
-// Fragment threshold for large sends.
-// Only payloads exceeding this are split into multiple frames; the sole purpose
-// is to prevent a single enormous frame from blocking PING/CLOSE frames in the
-// send queue for too long.  8 MB - header (14 B) means almost nothing fragments
-// in practice — the C wsMask implementation handles large payloads efficiently.
+// A masked client frame needs 14 bytes of header, leaving no room for a
+// successful fragmented message within the 8 MiB wire-byte cap.
 const SEND_FRAGMENT_SIZE = MAX_BUFFERED_AMOUNT - 14;
 
 const { streamHighWaterMark: HIGH_WATER_MARK, hookPayloadCap } = getTierLimits();
@@ -334,14 +310,8 @@ class SendQueue {
         }
     }
 
-    /**
-     * Fragment a large data message and enqueue each fragment so the total
-     * bufferedAmount at any moment is at most FRAGMENT_SIZE + existing queue.
-     * All fragments are pushed synchronously before drain() runs, so no other
-     * concurrent send can interleave frames within this message.
-     */
 	enqueueData(opcode: OpCode, payload: Uint8Array, precounted = false): Promise<void> {
-		if (payload.length <= SEND_FRAGMENT_SIZE)
+		if (this.isClient || payload.length <= SEND_FRAGMENT_SIZE)
             return this.enqueue(this.buildFrame(opcode, payload, true, this.isClient), payload.length, precounted);
 
         if (!precounted && this._bufferedAmount + payload.length > MAX_BUFFERED_AMOUNT)
@@ -410,12 +380,11 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
     private _readyState: WebSocketReadyState = WebSocketReadyState.CONNECTING;
     private connection: IWSSocket | null = null;
     private isClient: boolean;
-    // Receive-side buffer: chunks are appended; _rxOffset tracks bytes consumed in chunks[0].
+    // Receive-side buffer: chunks are appended and merged lazily.
     // The buffer is merged lazily — only when a complete frame cannot be parsed from
     // the existing chunks. After merging, the remainder is kept as a single subarray
     // (zero-copy view) to avoid repeated allocations.
     private _rxChunks: Uint8Array[] = [];
-    private _rxOffset = 0;   // bytes already consumed from _rxChunks[0]
     private _rxTotal = 0;    // total unconsumed bytes across all chunks
     private fragments: Uint8Array[] = [];
     private fragmentOpcode: OpCode | null = null;
@@ -424,8 +393,6 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
     private pongTimeout: number | null = null;
     private _wsKey: string = '';
     private _initiatorCallFrames?: NetworkCallFrame[];
-    private closeCode: number = WebSocketCloseCode.NO_STATUS;
-    private closeReason: string = '';
     private _closeTimer: number | null = null;
     private _failed = false;
     private _failureError: Error | null = null;
@@ -550,7 +517,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         if (this._netRequestId) {
             const wsHook = getWebSocketHook();
             if (wsHook) {
-                emitWebSocketHookQuietly(() => {
+                invokeNetworkHookQuietly(() => {
                     wsHook.onCreated?.({
                         source: 'fetch',
                         requestId: this._netRequestId,
@@ -602,7 +569,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         if (this._netRequestId) {
             const wsHook = getWebSocketHook();
             if (wsHook) {
-                emitWebSocketHookQuietly(() => {
+                invokeNetworkHookQuietly(() => {
                     wsHook.onHandshake?.({ source: 'fetch', requestId: this._netRequestId, status, headers, timestamp: wsTs() });
                 });
             }
@@ -657,15 +624,8 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
      * already exactly one chunk (the common case for small frames).
      */
     private _rxMerge(): Uint8Array {
-        const chunks = this._rxOffset > 0 ? this._rxChunks.slice() : this._rxChunks;
-        if (this._rxOffset > 0) {
-            const first = chunks[0];
-            assert(first, 'WebSocket receive buffer is empty');
-            chunks[0] = first.subarray(this._rxOffset);
-        }
-        const merged = concatChunks(chunks);
+        const merged = concatChunks(this._rxChunks);
         this._rxChunks = [merged];
-        this._rxOffset = 0;
         return merged;
     }
 
@@ -679,7 +639,6 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             const first = this._rxChunks[0];
             assert(first, 'WebSocket receive buffer is empty');
             buffer = first;
-            if (this._rxOffset > 0) buffer = buffer.subarray(this._rxOffset);
         } else {
             buffer = this._rxMerge();
         }
@@ -763,14 +722,12 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         // Advance cursor: keep the remainder as a subarray — no copy.
         if (frameLength === this._rxTotal) {
             this._rxChunks = [];
-            this._rxOffset = 0;
         } else {
             this._rxChunks = [buffer.subarray(frameLength)];
-            this._rxOffset = 0;
         }
         this._rxTotal -= frameLength;
 
-        return { fin, opcode, masked, payload };
+        return { fin, opcode, payload };
     }
 
     private handleFrame(frame: WebSocketFrame): void {
@@ -827,7 +784,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         } else if (engine.isArrayBuffer(data)) {
             const payload = toOwnedBytes(new Uint8Array(data as ArrayBuffer));
             this.queueData(OpCode.BINARY, payload.length, () => payload);
-        } else if (isArrayBufferView(data)) {
+        } else if (ArrayBuffer.isView(data)) {
             const payload = viewBytes(data);
             this.queueData(OpCode.BINARY, payload.length, () => payload);
         } else {
@@ -899,7 +856,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
                         payloadData: hookPayload,
                         payloadLength: payload.byteLength, timestamp: wsTs(),
                     };
-                    emitWebSocketHookQuietly(() => { wsHook.onFrameSent?.(frame); });
+                    invokeNetworkHookQuietly(() => { wsHook.onFrameSent?.(frame); });
                 }
             }
             // Data frames may be fragmented; control frames (PING/PONG/CLOSE) must not.
@@ -967,7 +924,6 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         // retaining a rejected header would parse it again when the peer's CLOSE
         // response arrives and would abort an otherwise valid close handshake.
         this._rxChunks = [];
-        this._rxOffset = 0;
         this._rxTotal = 0;
         this._failed = true;
         const failure = this._failureError ?? new Error(reason || 'WebSocket protocol error');
@@ -1026,22 +982,15 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         // from being delivered while the echo write is still pending.
         this._closeReceived = true;
         this._rxChunks = [];
-        this._rxOffset = 0;
         this._rxTotal = 0;
         if (this._readyState === WebSocketReadyState.OPEN) {
             this._readyState = WebSocketReadyState.CLOSING;
-            // The echo must reach the wire before handleClose() destroys the
-            // socket, so tear down only after the write settles.
-            this.queueCloseFrame(payload)
-                .then(() => { this.handleClose(code, reason, true); })
-                .catch(() => { this.handleConnectionFailure(new Error('WebSocket close response could not be sent')); });
-            return;
         }
         if (this._failed) {
             this.handleConnectionFailure(this._failureError ?? new Error('WebSocket protocol error'));
         } else {
-            // CLOSING does not prove that our CLOSE reached the wire: it can
-            // still be queued behind application data when the peer's arrives.
+            // CLOSING does not prove our CLOSE reached the wire; the echo must
+            // settle before handleClose() destroys the socket.
             this.queueCloseFrame(payload)
                 .then(() => { this.handleClose(code, reason, true); })
                 .catch(() => { this.handleConnectionFailure(new Error('WebSocket close response could not be sent')); });
@@ -1058,8 +1007,6 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             this._closeTimer = null;
         }
         this._readyState = WebSocketReadyState.CLOSED;
-        this.closeCode = code;
-        this.closeReason = reason;
         this.stopPingTimer();
         this.sendQueue.close();
         if (this.connection) {
@@ -1076,7 +1023,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         if (this._netRequestId) {
             const wsHook = getWebSocketHook();
             if (wsHook) {
-                emitWebSocketHookQuietly(() => {
+                invokeNetworkHookQuietly(() => {
                     wsHook.onClosed?.({ source: this.isClient ? 'fetch' : 'serve', requestId: this._netRequestId, code, reason, timestamp: wsTs() });
                 });
             }
@@ -1157,7 +1104,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
                     payloadData: hookPayload,
                     payloadLength: payload.byteLength, timestamp: wsTs(),
                 };
-                emitWebSocketHookQuietly(() => {
+                invokeNetworkHookQuietly(() => {
                     wsHook.onFrameReceived?.(frame);
                 });
             }
@@ -1179,7 +1126,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         const wsHook = getWebSocketHook();
         if (!meta || !wsHook || !this._netRequestId || this._serverHandshakeEmitted) return;
         this._serverHandshakeEmitted = true;
-        emitWebSocketHookQuietly(() => {
+        invokeNetworkHookQuietly(() => {
             wsHook.onCreated?.({
                 source: meta.source,
                 requestId: this._netRequestId,
@@ -1192,7 +1139,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         if (meta.responseStatus != null && meta.responseHeaders) {
             const responseStatus = meta.responseStatus;
             const responseHeaders = meta.responseHeaders;
-            emitWebSocketHookQuietly(() => {
+            invokeNetworkHookQuietly(() => {
                 wsHook.onHandshake?.({
                     source: meta.source,
                     requestId: this._netRequestId,
@@ -1284,7 +1231,7 @@ export class WebSocketStream {
             void this.messageChain.then(() => {
                 if (this.readableController) {
                     if (this.messageError) errorReadableControllerQuietly(this.readableController, this.messageError);
-                    else closeReadableControllerQuietly(this.readableController);
+                    else closeQuietly(this.readableController);
                     this.readableController = null;
                 }
                 if (this.messageError) this._closedReject(this.messageError);

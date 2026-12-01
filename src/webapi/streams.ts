@@ -17,10 +17,6 @@ const validateHighWaterMark = (value: number | undefined): number => {
     return hwm;
 };
 
-const extractHighWaterMark = (strategy: QueuingStrategy | undefined, defaultHWM: number): number => {
-    return validateHighWaterMark(strategy?.highWaterMark ?? defaultHWM);
-};
-
 // WebIDL converts the QueuingStrategy dictionary before the extract steps run, so a
 // present-but-not-callable `size` is a TypeError at construction rather than something
 // that blows up later on the first enqueue. `undefined` means "absent" and takes the
@@ -35,19 +31,6 @@ const extractSizeAlgorithm = <T>(strategy: QueuingStrategy<T> | undefined): (chu
     }
     return size;
 };
-
-function notifyEnqueueQuietly(callback: () => void): void {
-    try {
-        callback();
-    } catch {
-        // Backpressure callbacks are advisory; enqueue keeps its own state.
-    }
-}
-
-// Array.shift() cannot distinguish an empty queue from a valid undefined chunk.
-function shiftQueued<T>(queue: T[]): T {
-    return queue.shift() as T;
-}
 
 // ReadableStream State Machine
 class ReadableStreamController<R = unknown> implements globalThis.ReadableStreamDefaultController<R> {
@@ -78,7 +61,7 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
     constructor(source: UnderlyingSource<R>, strategy: QueuingStrategy<R>, defaultHWM = 1) {
         this.#source = source;
         this.#sizeAlgorithm = extractSizeAlgorithm(strategy);
-        this.#highWaterMark = extractHighWaterMark(strategy, defaultHWM);
+        this.#highWaterMark = validateHighWaterMark(strategy?.highWaterMark ?? defaultHWM);
         const tier = getMemoryTier();
         this.#maxBackpressureSize = tier === 'low' ? 1 * 1024 * 1024 : tier === 'normal' ? 8 * 1024 * 1024 : 32 * 1024 * 1024;
     }
@@ -101,7 +84,7 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
 
         // If there's a pending read, fulfill it directly — no queuing needed.
         if (this.#pendingReads.length > 0) {
-            const read = shiftQueued(this.#pendingReads);
+            const read = this.#pendingReads.shift()!;
             read.resolve({ value: chunk, done: false });
             this.#callPullIfNeeded();
             return;
@@ -121,7 +104,11 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
             this.#backpressureBuffer.push({ chunk, size });
             this.#backpressureBufferSize += size;
             if (this.#onEnqueue) {
-                notifyEnqueueQuietly(this.#onEnqueue);
+                try {
+                    this.#onEnqueue();
+                } catch {
+                    // Backpressure callbacks are advisory; enqueue keeps its own state.
+                }
             }
             return;
         }
@@ -158,17 +145,8 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
 
         this.#closeRequested = true;
 
-        // Drain ALL remaining backpressure buffer chunks into the main queue
-        // so they are delivered to the consumer before the stream finishes.
-        // We bypass the HWM limit here — the producer is done, so there is
-        // no risk of unbounded growth; we just need every last chunk reachable.
-        while (this.#backpressureBuffer.length > 0) {
-            const entry = shiftQueued(this.#backpressureBuffer);
-            this.#queue.push(entry);
-            this.#queueSize += entry.size;
-        }
-        // The bytes moved to #queue, so stop charging them to the side buffer too.
-        this.#backpressureBufferSize = 0;
+        // The producer is done, so deliver every buffered chunk before finishing.
+        this.#drainBuffer(true);
 
         // If queue is empty, finish immediately — any pending reads get done:true.
         // (This handles the case where close() is called from inside pull()
@@ -202,7 +180,7 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         this.#closedCallbacks = [];
     }
 
-    #start(): Promise<void> {
+    _start(): Promise<void> {
         if (this.#started) return Promise.resolve();
         if (this.#startPromise) return this.#startPromise;
 
@@ -238,7 +216,7 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         if (this.#queue.length > 0) {
             const read = this.#pendingReads.shift();
             if (!read) return;
-            const entry = shiftQueued(this.#queue);
+            const entry = this.#queue.shift()!;
             this.#queueSize -= entry.size;
 
             read.resolve({ value: entry.chunk, done: false });
@@ -260,9 +238,9 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         this.#callPullIfNeeded();
     }
 
-    #drainBuffer(): void {
-        while (this.#backpressureBuffer.length > 0 && this.#queueSize < this.#highWaterMark) {
-            const entry = shiftQueued(this.#backpressureBuffer);
+    #drainBuffer(ignoreHighWaterMark = false): void {
+        while (this.#backpressureBuffer.length > 0 && (ignoreHighWaterMark || this.#queueSize < this.#highWaterMark)) {
+            const entry = this.#backpressureBuffer.shift()!;
             this.#backpressureBufferSize -= entry.size;
             this.#queue.push(entry);
             this.#queueSize += entry.size;
@@ -311,42 +289,19 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         return true;
     }
 
-    async #cancel(reason?: unknown): Promise<void> {
+    async _cancel(reason?: unknown): Promise<void> {
         this.#disturbed = true;
         if (this.#state === 'closed') return;
         if (this.#state === 'errored') throw this.#storedError;
 
-        this.#state = 'closed';
-        this.#queue = [];
-        this.#queueSize = 0;
-        this.#backpressureBuffer = [];
-        this.#backpressureBufferSize = 0;
-        this.#onEnqueue = null;
-        this.#onDequeue = null;
-        this.#storedError = undefined;
-
-        // Save source for cancel callback, then release it.
         const source = this.#source;
-        this.#source = null;
-
-        for (const read of this.#pendingReads) {
-            read.resolve({ value: undefined, done: true });
-        }
-        this.#pendingReads = [];
-
-        for (const cb of this.#closedCallbacks) {
-            cb.resolve();
-        }
-        this.#closedCallbacks = [];
-
+        this.#finishClose();
         await source?.cancel?.(reason);
     }
 
     #finishClose(): void {
         this.#state = 'closed';
 
-        // close() already drained #backpressureBuffer into #queue before calling
-        // us, so clearing both here loses nothing.
         this.#queue = [];
         this.#queueSize = 0;
         this.#backpressureBuffer = [];
@@ -373,11 +328,14 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
     // Public API bridge for stream operations
     get _state() { return this.#state; }
     get _disturbed() { return this.#disturbed; }
-    get _storedError() { return this.#storedError; }
     get _backpressured() { return this.#backpressureBuffer.length > 0; }
     get _hasPendingReads() { return this.#pendingReads.length > 0; }
 
     _markDisturbed(): void { this.#disturbed = true; }
+
+    _throwIfErrored(): void {
+        if (this.#state === 'errored') throw this.#storedError;
+    }
 
     set _onEnqueueCallback(fn: (() => void) | null) { this.#onEnqueue = fn; }
     set _onDequeueCallback(fn: (() => void) | null) { this.#onDequeue = fn; }
@@ -386,10 +344,6 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         this.#disturbed = true;
         this.#pendingReads.push({ resolve, reject });
         this.#read();
-    }
-
-    _throwIfErrored(): void {
-        if (this.#state === 'errored') throw this.#storedError;
     }
 
     _releasePendingReads(error: TypeError): void {
@@ -409,8 +363,6 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         }
     }
 
-    _start() { return this.#start(); }
-    _cancel(reason?: unknown) { return this.#cancel(reason); }
 }
 
 // ReadableStream
@@ -498,7 +450,6 @@ export class ReadableStream<R = unknown> implements globalThis.ReadableStream<R>
             throw new TypeError('Stream is already locked');
         }
         this.#reader = new ReadableStreamDefaultReader(this);
-        this.#controller._start();
         return this.#reader as ReadableStreamReader<R>;
     }
 
@@ -630,7 +581,7 @@ export class ReadableStream<R = unknown> implements globalThis.ReadableStream<R>
             const branch = branches[branchIndex];
             if (branch.length > 0) {
                 pending[branchIndex] = false;
-                controller.enqueue(shiftQueued(branch));
+                controller.enqueue(branch.shift()!);
                 return;
             }
             if (state === 'closed') {
@@ -852,7 +803,7 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
     constructor(sink: UnderlyingSink<W>, strategy: QueuingStrategy<W>) {
         this.#sink = sink;
         this.#sizeAlgorithm = extractSizeAlgorithm(strategy);
-        this.#highWaterMark = extractHighWaterMark(strategy, 1);
+        this.#highWaterMark = validateHighWaterMark(strategy?.highWaterMark ?? 1);
 
         const startResult = sink.start?.(this);
         this.#startPromise = Promise.resolve(startResult).then(
@@ -924,7 +875,7 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
         );
     }
 
-    #getDesiredSize(): number {
+    _getDesiredSize(): number {
         return this.#highWaterMark - this.#queueSize;
     }
 
@@ -932,7 +883,7 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
         if (this.#state === 'erroring' || this.#state === 'errored') throw this.#storedError;
     }
 
-    async #write(chunk: W): Promise<void> {
+    async _write(chunk: W): Promise<void> {
         // An errored/aborted stream must reject with its stored reason — a generic
         // TypeError loses the cancel/abort cause the caller is branching on.
         this._throwIfErrored();
@@ -973,7 +924,7 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
         });
     }
 
-    async #close(): Promise<void> {
+    async _close(): Promise<void> {
         // A fully errored stream rejects close with TypeError; an erroring one
         // queues it until the active start/write finishes, preserving that error.
         if (this.#closeRequested || (this.#state !== 'writable' && this.#state !== 'erroring')) {
@@ -1011,7 +962,7 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
         return operation;
     }
 
-    async #abort(reason?: unknown): Promise<void> {
+    async _abort(reason?: unknown): Promise<void> {
         if (this.#state === 'closed') return;
         if (this.#state === 'errored') return;
         if (this.#abortPromise) return this.#abortPromise;
@@ -1032,7 +983,7 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
     }
 
     #updateReady(): void {
-        if (this.#state === 'writable' && this.#getDesiredSize() > 0) {
+        if (this.#state === 'writable' && this._getDesiredSize() > 0) {
             for (const cb of this.#readyCallbacks) {
                 cb.resolve();
             }
@@ -1040,12 +991,10 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
         }
     }
 
-    #addReadyCallback(resolve: () => void, reject: (reason?: unknown) => void): void {
+    _addReadyCallback(resolve: () => void, reject: (reason?: unknown) => void): void {
         if (this.#state === 'erroring' || this.#state === 'errored') {
             queueMicrotask(() => reject(this.#storedError));
-        } else if (this.#state !== 'writable') {
-            resolve();
-        } else if (this.#getDesiredSize() > 0) {
+        } else if (this.#state !== 'writable' || this._getDesiredSize() > 0) {
             resolve();
         } else {
             this.#readyCallbacks.push({ resolve, reject });
@@ -1056,7 +1005,7 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
         this.#onError = callback;
     }
 
-    #addClosedCallback(resolve: () => void, reject: (reason?: unknown) => void): void {
+    _addClosedCallback(resolve: () => void, reject: (reason?: unknown) => void): void {
         if (this.#state === 'closed') {
             resolve();
         } else if (this.#state === 'errored') {
@@ -1067,13 +1016,6 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
     }
 
     get _state() { return this.#state; }
-    get _storedError() { return this.#storedError; }
-    _write(chunk: W) { return this.#write(chunk); }
-    _close() { return this.#close(); }
-    _abort(reason?: unknown) { return this.#abort(reason); }
-    _getDesiredSize() { return this.#getDesiredSize(); }
-    _addReadyCallback(resolve: () => void, reject: (reason?: unknown) => void) { this.#addReadyCallback(resolve, reject); }
-    _addClosedCallback(resolve: () => void, reject: (reason?: unknown) => void) { this.#addClosedCallback(resolve, reject); }
 }
 
 // WritableStream
@@ -1422,7 +1364,6 @@ export class TextEncoderStream implements globalThis.TextEncoderStream {
     constructor() {
         const encoder = new TextEncoder();
         let controller: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
-        let writableRef: WritableStream<string>;
         // A surrogate pair may straddle a chunk boundary. Encoding each chunk
         // independently turned both halves into U+FFFD and silently destroyed
         // the character, so a trailing high surrogate is held for the next chunk.
@@ -1435,7 +1376,7 @@ export class TextEncoderStream implements globalThis.TextEncoderStream {
             // Internal controller, not the public abort(): a pipeTo writer holds
             // the lock, so abort() would throw and strand the producer.
             cancel(reason) {
-                return writableRef._controller._abort(reason);
+                return writable._controller._abort(reason);
             }
         }) as globalThis.ReadableStream<Uint8Array<ArrayBuffer>>;
 
@@ -1467,7 +1408,6 @@ export class TextEncoderStream implements globalThis.TextEncoderStream {
             }
         });
         this.writable = writable as globalThis.WritableStream<string>;
-        writableRef = writable;
     }
 }
 
@@ -1487,7 +1427,6 @@ export class TextDecoderStream implements globalThis.TextDecoderStream {
         this.encoding = this.decoder.encoding;
         this.fatal = this.decoder.fatal;
         this.ignoreBOM = this.decoder.ignoreBOM;
-        let writableRef: WritableStream<AllowSharedBufferSource>;
 
         this.readable = new ReadableStream<string>({
             start: (c) => {
@@ -1496,7 +1435,7 @@ export class TextDecoderStream implements globalThis.TextDecoderStream {
             // Internal controller, not the public abort(): a pipeTo writer holds
             // the lock, so abort() would throw and strand the producer.
             cancel(reason) {
-                return writableRef._controller._abort(reason);
+                return writable._controller._abort(reason);
             }
         }) as globalThis.ReadableStream<string>;
 
@@ -1519,7 +1458,6 @@ export class TextDecoderStream implements globalThis.TextDecoderStream {
             }
         });
         this.writable = writable as globalThis.WritableStream<AllowSharedBufferSource>;
-        writableRef = writable;
     }
 }
 
@@ -1608,19 +1546,25 @@ function createCompressionStreams(handle: CModuleZLib.Deflate | CModuleZLib.Infl
     return { readable, writable };
 }
 
+function createCompressionHandle(
+    format: CompressionFormat,
+    decompress: boolean,
+): CModuleZLib.Deflate | CModuleZLib.Inflate {
+    switch (format) {
+        case 'gzip': return decompress ? new zlib.Gunzip() : new zlib.Gzip();
+        case 'deflate': return decompress ? new zlib.Inflate() : new zlib.Deflate();
+        case 'deflate-raw': return decompress ? new zlib.InflateRaw() : new zlib.DeflateRaw();
+        default:
+            throw new TypeError(`Unsupported ${decompress ? 'decompression' : 'compression'} format: ${format}`);
+    }
+}
+
 export class CompressionStream implements globalThis.CompressionStream {
     readonly readable: globalThis.ReadableStream<Uint8Array<ArrayBuffer>>;
     readonly writable: globalThis.WritableStream<BufferSource>;
 
     constructor(format: CompressionFormat) {
-        let handle: CModuleZLib.Deflate;
-        switch (format) {
-            case 'gzip': handle = new zlib.Gzip(); break;
-            case 'deflate': handle = new zlib.Deflate(); break;
-            case 'deflate-raw': handle = new zlib.DeflateRaw(); break;
-            default: throw new TypeError(`Unsupported compression format: ${format}`);
-        }
-        const streams = createCompressionStreams(handle, format);
+        const streams = createCompressionStreams(createCompressionHandle(format, false), format);
         this.readable = streams.readable;
         this.writable = streams.writable;
     }
@@ -1631,14 +1575,7 @@ export class DecompressionStream implements globalThis.DecompressionStream {
     readonly writable: globalThis.WritableStream<BufferSource>;
 
     constructor(format: CompressionFormat) {
-        let handle: CModuleZLib.Inflate;
-        switch (format) {
-            case 'gzip': handle = new zlib.Gunzip(); break;
-            case 'deflate': handle = new zlib.Inflate(); break;
-            case 'deflate-raw': handle = new zlib.InflateRaw(); break;
-            default: throw new TypeError(`Unsupported decompression format: ${format}`);
-        }
-        const streams = createCompressionStreams(handle, format);
+        const streams = createCompressionStreams(createCompressionHandle(format, true), format);
         this.readable = streams.readable;
         this.writable = streams.writable;
     }

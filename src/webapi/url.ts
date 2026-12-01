@@ -9,7 +9,7 @@ import {
     unregisterObjectURL,
 } from './object-url';
 export { resolveObjectURL, resolveObjectURLBytes } from './object-url';
-import { sanitizeSurrogates } from '../utils/bytes';
+import { percentDecodeBytes, sanitizeSurrogates } from '../utils/bytes';
 
 const textMod = import.meta.use('text');
 const utf8Encoder = new textMod.Encoder('utf-8');
@@ -17,30 +17,7 @@ const utf8Encoder = new textMod.Encoder('utf-8');
 // Decode to bytes then UTF-8 (U+FFFD on malformed); per-byte fromCharCode would be Latin-1.
 const percentDecodeUtf8 = (str: string): string => {
     const source = utf8Encoder.encode(sanitizeSurrogates(str));
-    const out = new Uint8Array(source.length);
-    let length = 0;
-    for (let i = 0; i < source.length;) {
-        // '%' followed by two hex digits — all ASCII, so a byte scan is safe.
-        if (source[i] === 0x25 && i + 2 < source.length) {
-            const hi = hexValue(source[i + 1]!);
-            const lo = hexValue(source[i + 2]!);
-            if (hi >= 0 && lo >= 0) {
-                out[length++] = (hi << 4) | lo;
-                i += 3;
-                continue;
-            }
-        }
-        out[length++] = source[i]!;
-        i++;
-    }
-    return new textMod.Decoder().decode(out.subarray(0, length));
-};
-
-const hexValue = (byte: number): number => {
-    if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
-    if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10;
-    if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10;
-    return -1;
+    return new textMod.Decoder().decode(percentDecodeBytes(source));
 };
 
 // ==================== Utility Functions ====================
@@ -53,11 +30,8 @@ const NON_SPECIAL_PATH_ENCODE_SET = /[^\w.~!$&'()*+,;=:@\/%\\-]/gu;
 const FRAGMENT_ENCODE_SET = /[^\w.~!$&'()*+,;=:@\/?%-]/gu;
 const denoCustomInspect = Symbol.for('Deno.customInspect');
 
-const isWindowsDriveLetter = (str: string): boolean => {
-    return str.length === 2 &&
-        /[a-zA-Z]/.test(str[0]) &&
-        (str[1] === ':' || str[1] === '|');
-};
+const isWindowsDriveLetter = (str: string | undefined): str is string =>
+    typeof str === 'string' && /^[a-zA-Z][:|]$/.test(str);
 
 
 
@@ -111,10 +85,6 @@ const isIterable = (value: unknown): value is Iterable<unknown> => {
     const iterator = Reflect.get(Object(value), Symbol.iterator);
     return typeof iterator === 'function';
 };
-
-/** `C:` / `c|` — a normalized Windows drive letter as a single path segment. */
-const isWindowsDriveSegment = (segment: string | undefined): segment is string =>
-    typeof segment === 'string' && /^[a-zA-Z][:|]$/.test(segment);
 
 // Only dot forms are dot segments; '' is ordinary and carries a trailing slash.
 const SINGLE_DOT_SEGMENTS = new Set(['.', '%2e']);
@@ -373,10 +343,6 @@ class URLSearchParams implements URLSearchParams {
         this.#parseQuery(query);
     }
 
-    _getParams(): Array<[string, string]> {
-        return [...this.#params];
-    }
-    
     get [Symbol.toStringTag]() {
         return 'URLSearchParams';
     }
@@ -449,13 +415,15 @@ class URL implements globalThis.URL {
 
         // Handle special formats (only when there is no base URL)
         if (!baseUrl) {
-            if (this.#isWindowsPath(input)) {
-                this.#parseWindowsPath(input);
+            if (/^[a-zA-Z]:[\/\\]/.test(input) || /^[a-zA-Z]\|[\/\\]/.test(input)) {
+                this.#scheme = 'file';
+                this.#path = normalizeWindowsPath(input).split('/').filter(p => p);
                 return;
             }
 
-            if (this.#isUnixPath(input)) {
-                this.#parseUnixPath(input);
+            if (input.startsWith('/') && !input.startsWith('//')) {
+                this.#scheme = 'file';
+                this.#path = input.split('/').slice(1);
                 return;
             }
         }
@@ -565,28 +533,6 @@ class URL implements globalThis.URL {
         }
     }
 
-    #isWindowsPath(str: string): boolean {
-        return /^[a-zA-Z]:[\/\\]/.test(str) || /^[a-zA-Z]\|[\/\\]/.test(str);
-    }
-
-    #isUnixPath(str: string): boolean {
-        return str.startsWith('/') && !str.startsWith('//');
-    }
-
-    #parseWindowsPath(path: string): void {
-        this.#scheme = 'file';
-        path = normalizeWindowsPath(path);
-
-        // C:/aaa/bbb -> ['C:','aaa','bbb']; the pathname getter adds the leading '/'
-        this.#path = path.split('/').filter(p => p);
-    }
-
-    #parseUnixPath(path: string): void {
-        this.#scheme = 'file';
-        // Drop the leading empty segment only; the pathname getter adds the leading '/'
-        this.#path = path.split('/').slice(1);
-    }
-
     #parseAuthority(authority: string): void {
         // Extract userinfo
         const atIndex = authority.lastIndexOf('@');
@@ -651,8 +597,9 @@ class URL implements globalThis.URL {
             // base. Without this, `new URL('/x','file:///C:/dir/f.txt')` yields
             // `file:///x` instead of Node's `file:///C:/x`, silently losing the
             // drive on the Windows module-resolution path.
-            const baseDrive = this.#scheme === 'file' && isWindowsDriveSegment(this.#path[0])
-                ? this.#path[0]
+            const firstSegment = this.#path[0];
+            const baseDrive = this.#scheme === 'file' && isWindowsDriveLetter(firstSegment)
+                ? firstSegment
                 : null;
             this.#path = baseDrive !== null ? [baseDrive] : [];
             path = path.slice(1);
@@ -667,7 +614,7 @@ class URL implements globalThis.URL {
             const kind = dotSegmentKind(segment);
             if (kind === 2) {
                 const onlyDrive = this.#scheme === 'file' && this.#path.length === 1
-                    && isWindowsDriveSegment(this.#path[0]);
+                    && isWindowsDriveLetter(this.#path[0]);
                 if (this.#path.length > 0 && !onlyDrive) {
                     this.#path.pop();
                 }

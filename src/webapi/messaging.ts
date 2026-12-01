@@ -198,10 +198,6 @@ export class MessagePort extends EventTarget implements globalThis.MessagePort {
         }
     }
 
-    removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions): void {
-        super.removeEventListener(type, listener, options);
-    }
-
     get [Symbol.toStringTag](): string {
         return 'MessagePort';
     }

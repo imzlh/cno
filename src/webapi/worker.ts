@@ -312,6 +312,12 @@ function encodeMessageForPipe(
     return ports.length > 0 ? { data: encodedData, transfer: { ports } } : { data: encodedData };
 }
 
+function postEncodedMessage(pipe: CModuleWorker.MessagePipe, encoded: MessagePipePayload): void {
+    pipe.postMessage(encoded.transfer
+        ? { __cno_data: encoded.data, __cno_transfer: encoded.transfer }
+        : encoded.data);
+}
+
 function decodeMessageFromPipe(rawData: unknown, pipe: CModuleWorker.MessagePipe): { data: unknown; ports: MessagePort[] } {
     let data = rawData;
     if (isRecord(rawData) && rawData.__cno_transfer) {
@@ -529,14 +535,7 @@ class Worker extends EventTarget implements globalThis.Worker {
         }
 
         const encoded = encodeMessageForPipe(message, transferOrOptions, this.#worker.messagePipe);
-        if (encoded.transfer) {
-            this.#worker.messagePipe.postMessage({
-                __cno_data: encoded.data,
-                __cno_transfer: encoded.transfer,
-            });
-        } else {
-            this.#worker.messagePipe.postMessage(encoded.data);
-        }
+        postEncodedMessage(this.#worker.messagePipe, encoded);
     }
 
     terminate(): void {
@@ -554,10 +553,6 @@ class Worker extends EventTarget implements globalThis.Worker {
         }
     }
 
-    removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions): void {
-        super.removeEventListener(type, listener, options);
-    }
-    
     get [Symbol.toStringTag]() {
         return 'Worker';
     }
@@ -597,14 +592,7 @@ if (worker.isWorker) {
 
     Reflect.set(self, 'postMessage', (message: unknown, transferOrOptions?: Transferable[] | StructuredSerializeOptions) => {
         const encoded = encodeMessageForPipe(message, transferOrOptions, pipe);
-        if (encoded.transfer) {
-            pipe.postMessage({
-                __cno_data: encoded.data,
-                __cno_transfer: encoded.transfer,
-            });
-        } else {
-            pipe.postMessage(encoded.data);
-        }
+        postEncodedMessage(pipe, encoded);
     });
 
     const events = {
@@ -820,7 +808,7 @@ if (worker.isWorker) {
         options?: boolean | AddEventListenerOptions,
     ) => {
         if (!listener) return;
-        if (type === 'message' && listener) {
+        if (type === 'message') {
             addMessageListener(listener, options);
             return;
         }
@@ -833,7 +821,7 @@ if (worker.isWorker) {
         options?: boolean | EventListenerOptions,
     ) => {
         if (!listener) return;
-        if (type === 'message' && listener && removeMessageListener(listener, options)) return;
+        if (type === 'message' && removeMessageListener(listener, options)) return;
         removeEventListener(type, listener, options);
     });
 

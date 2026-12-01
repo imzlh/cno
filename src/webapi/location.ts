@@ -72,17 +72,7 @@ class LocationImpl implements globalThis.Location {
 // Deno leaves location undefined unless --location was given (specs/run/_071_location_unset).
 function installLocation(url: string | undefined): void {
     Reflect.set(globalThis, 'Location', LocationImpl);
-    if (!url) {
-        Object.defineProperty(globalThis, 'location', {
-            get() { return undefined; },
-            set() { notSupported('location'); },
-            enumerable: true,
-            configurable: true,
-        });
-        return;
-    }
-
-    const loc = new LocationImpl(url);
+    const loc = url ? new LocationImpl(url) : undefined;
     Object.defineProperty(globalThis, 'location', {
         get() { return loc; },
         set() { notSupported('location'); },

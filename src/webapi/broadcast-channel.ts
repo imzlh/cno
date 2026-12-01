@@ -58,14 +58,6 @@ export class BroadcastChannelImpl extends EventTarget implements BroadcastChanne
         });
     }
 
-    addEventListener(type: string, handler: EventListener | EventListenerObject | null, options?: AddEventListenerOptions): void {
-        super.addEventListener(type, handler, options);
-    }
-
-    removeEventListener(type: string, handler: EventListener | EventListenerObject | null, options?: EventListenerOptions): void {
-        super.removeEventListener(type, handler, options);
-    }
-
     #onmessage: BroadcastChannelHandler | null = null;
     #onmessageListener: EventListener | null = null;
     get onmessage(): BroadcastChannelHandler | null {

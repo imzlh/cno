@@ -302,21 +302,4 @@ export class EventSource extends EventTarget {
         this.readyState = EventSourceReadyState.CLOSED;
     }
 
-    addEventListener(
-        type: 'open' | 'message' | 'error',
-        listener: EventListenerOrEventListenerObject,
-        options?: boolean | AddEventListenerOptions
-    ): void;
-    addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void {
-        super.addEventListener(type, listener, options);
-    }
-
-    removeEventListener(
-        type: 'open' | 'message' | 'error',
-        listener: EventListenerOrEventListenerObject,
-        options?: boolean | EventListenerOptions
-    ): void;
-    removeEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions): void {
-        super.removeEventListener(type, listener, options);
-    }
 }

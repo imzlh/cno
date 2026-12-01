@@ -74,6 +74,10 @@ export class Headers implements globalThis.Headers {
         headers.#guard = guard;
     }
 
+    static copyGuard(source: Headers, target: Headers): void {
+        target.#guard = source.#guard;
+    }
+
     constructor(init?: HeadersInit | HeaderRecord | Array<HeaderPair> | Headers) {
         if (init === undefined) return;
         if (init === null) throw new TypeError('Headers init cannot be null');

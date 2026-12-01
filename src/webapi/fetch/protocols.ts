@@ -1,6 +1,6 @@
 import { Headers } from "../headers";
 import { resolveObjectURL } from "../url";
-import { sanitizeSurrogates, toOwnedBytes } from "../../utils/bytes";
+import { percentDecodeBytes as decodePercentBytes, sanitizeSurrogates, toOwnedBytes } from "../../utils/bytes";
 import { toFsPath } from "../../utils/path";
 import { asyncfs, engine } from "./helpers";
 
@@ -21,29 +21,7 @@ function percentDecodeBytes(value: string): Uint8Array {
     // non-BMP characters survive intact; only lone surrogates become FFFD,
     // matching percentDecodeUtf8 in webapi/url.ts.
     const source = engine.encodeString(sanitizeSurrogates(value));
-    const out = new Uint8Array(source.length);
-    let length = 0;
-    for (let i = 0; i < source.length;) {
-        if (source[i] === 37 && i + 2 < source.length) {
-            const hi = hexValue(source[i + 1]);
-            const lo = hexValue(source[i + 2]);
-            if (hi >= 0 && lo >= 0) {
-                out[length++] = (hi << 4) | lo;
-                i += 3;
-                continue;
-            }
-        }
-        out[length++] = source[i];
-        i++;
-    }
-    return length === out.length ? out : toOwnedBytes(out.subarray(0, length));
-}
-
-function hexValue(byte: number): number {
-    if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
-    if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10;
-    if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10;
-    return -1;
+    return decodePercentBytes(source);
 }
 
 function dataUrlBytes(url: URL, rawUrl: string): LocalProtocolResponse {

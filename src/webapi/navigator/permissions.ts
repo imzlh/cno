@@ -1,30 +1,30 @@
 import type { PermissionDescriptor, PermissionName, PermissionStatus, Permissions } from './types';
 import { EventTarget, Event } from '../events';
 
-const defaultPermissions: Record<PermissionName, string> = {
-    'geolocation': 'prompt',
-    'notifications': 'prompt',
-    'push': 'prompt',
-    'midi': 'prompt',
-    'camera': 'prompt',
-    'microphone': 'prompt',
-    'speaker': 'prompt',
-    'device-info': 'prompt',
-    'background-sync': 'prompt',
-    'bluetooth': 'prompt',
-    'persistent-storage': 'prompt',
-    'ambient-light-sensor': 'prompt',
-    'accelerometer': 'prompt',
-    'gyroscope': 'prompt',
-    'magnetometer': 'prompt',
-    'clipboard-read': 'prompt',
-    'clipboard-write': 'prompt',
-    'payment-handler': 'prompt',
-    'idle-detection': 'prompt',
-    'screen-wake-lock': 'prompt',
-    'window-management': 'prompt',
-    'local-fonts': 'prompt',
-};
+const permissionNames: ReadonlySet<string> = new Set<PermissionName>([
+    'geolocation',
+    'notifications',
+    'push',
+    'midi',
+    'camera',
+    'microphone',
+    'speaker',
+    'device-info',
+    'background-sync',
+    'bluetooth',
+    'persistent-storage',
+    'ambient-light-sensor',
+    'accelerometer',
+    'gyroscope',
+    'magnetometer',
+    'clipboard-read',
+    'clipboard-write',
+    'payment-handler',
+    'idle-detection',
+    'screen-wake-lock',
+    'window-management',
+    'local-fonts',
+]);
 
 const grantedPermissions: Set<PermissionName> = new Set([
     'persistent-storage',
@@ -34,7 +34,7 @@ const grantedPermissions: Set<PermissionName> = new Set([
 ]);
 
 const isPermissionName = (name: unknown): name is PermissionName => {
-    return typeof name === 'string' && Object.prototype.hasOwnProperty.call(defaultPermissions, name);
+    return typeof name === 'string' && permissionNames.has(name);
 };
 
 const getPermissionName = (permissionDescriptor: PermissionDescriptor): PermissionName => {
@@ -81,20 +81,15 @@ class PermissionsImpl implements Permissions {
 
     async query(permissionDescriptor: PermissionDescriptor): Promise<PermissionStatus> {
         const name = getPermissionName(permissionDescriptor);
-        const key = name;
 
-        let status = this._statuses.get(key);
+        let status = this._statuses.get(name);
         if (status) {
             return status;
         }
 
-        let state: string = defaultPermissions[name] || 'prompt';
-        if (grantedPermissions.has(name)) {
-            state = 'granted';
-        }
-
+        const state = grantedPermissions.has(name) ? 'granted' : 'prompt';
         status = new PermissionStatusImpl(name, state);
-        this._statuses.set(key, status);
+        this._statuses.set(name, status);
         return status;
     }
 }

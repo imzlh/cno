@@ -32,14 +32,15 @@ function normalizeRelativeTimeUnit(unit: Intl.RelativeTimeFormatUnit): TimeUnit 
     throw new RangeError(`Invalid relative time unit: ${unit}`);
 }
 
-function supportedLocalesOf(locales: string | string[]): string[] {
+function canonicalLocales(locales: string | string[], supportedOnly = false): string[] {
     const input = Array.isArray(locales) ? locales : [locales];
     const out: string[] = [];
     const seen = new Set<string>();
     for (const locale of input) {
         const normalized = canonicalizeLocale(locale);
-        if (!SUPPORTED_LOCALES.includes(normalized as (typeof SUPPORTED_LOCALES)[number])) continue;
+        if (!normalized) continue;
         if (seen.has(normalized)) continue;
+        if (supportedOnly && !SUPPORTED_LOCALES.includes(normalized as (typeof SUPPORTED_LOCALES)[number])) continue;
         seen.add(normalized);
         out.push(normalized);
     }
@@ -63,12 +64,6 @@ type ZoneRef =
 
 function pad2(n: number): string {
     return n < 10 ? '0' + n : String(n);
-}
-
-/** Render a minutes-east-of-UTC offset as a canonical `+HH:MM` zone name. */
-function offsetToZoneName(offsetMinutes: number): string {
-    if (offsetMinutes === 0) return 'UTC';
-    return offsetLiteralName(offsetMinutes);
 }
 
 /**
@@ -137,17 +132,14 @@ function hostZoneName(): string {
         const tz = (globalThis as { process?: { env?: Record<string, string | undefined> } })
             .process?.env?.TZ;
         if (tz) {
-            const lower = tz.toLowerCase();
-            if (UTC_ALIASES.has(lower) || parseEtcGmt(lower) !== null || parseOffsetLiteral(tz) !== null) {
-                return resolveTimeZone(tz).kind === 'fixed'
-                    ? (resolveTimeZone(tz) as { name: string }).name
-                    : 'UTC';
-            }
+            const zone = resolveTimeZone(tz);
+            return zone.kind === 'fixed' ? zone.name : 'UTC';
         }
     } catch {
         /* process may not exist in every realm */
     }
-    return offsetToZoneName(-new Date().getTimezoneOffset());
+    const offset = -new Date().getTimezoneOffset();
+    return offset === 0 ? 'UTC' : offsetLiteralName(offset);
 }
 
 interface DateFields {
@@ -304,15 +296,16 @@ function caseCompare(a: string, b: string): number {
 }
 
 // ============ Locale Data ============
+const currencySymbols: Record<CurrencyCode, string> = {
+    USD: '$', EUR: '€', GBP: '£', CNY: '¥',
+    JPY: '¥', KRW: '₩', TWD: 'NT$', HKD: 'HK$',
+};
+
 const localeData = {
     zh: {
         currency: {
             USD: '美元', EUR: '欧元', GBP: '英镑', CNY: '人民币',
             JPY: '日元', KRW: '韩元', TWD: '新台币', HKD: '港币'
-        },
-        currencySymbol: {
-            USD: '$', EUR: '€', GBP: '£', CNY: '¥',
-            JPY: '¥', KRW: '₩', TWD: 'NT$', HKD: 'HK$'
         },
         months: ['一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月'],
         monthsShort: ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'],
@@ -351,10 +344,6 @@ const localeData = {
         currency: {
             USD: 'US Dollar', EUR: 'Euro', GBP: 'British Pound', CNY: 'Chinese Yuan',
             JPY: 'Japanese Yen', KRW: 'Korean Won', TWD: 'Taiwan Dollar', HKD: 'Hong Kong Dollar'
-        },
-        currencySymbol: {
-            USD: '$', EUR: '€', GBP: '£', CNY: '¥',
-            JPY: '¥', KRW: '₩', TWD: 'NT$', HKD: 'HK$'
         },
         months: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
         monthsShort: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
@@ -522,7 +511,7 @@ class NumberFormat implements Intl.NumberFormat {
     private boundFormat: ((value: number | bigint) => string) | undefined;
 
     static supportedLocalesOf(locales: string | string[], options?: Intl.NumberFormatOptions): string[] {
-        return supportedLocalesOf(locales);
+        return canonicalLocales(locales, true);
     }
 
     constructor(locale?: string | string[], options?: Intl.NumberFormatOptions) {
@@ -627,7 +616,7 @@ class NumberFormat implements Intl.NumberFormat {
         }
 
         // Currency prefix. An unknown code renders as "CODE 12.50" (OBSERVED node).
-        const symbol = this.data.currencySymbol[currency as CurrencyCode];
+        const symbol = currencySymbols[currency as CurrencyCode];
         if (this.style === 'currency' && display !== 'name') {
             if (display === 'code' || !symbol) {
                 parts.push({ type: 'currency', value: String(currency).toUpperCase() });
@@ -818,21 +807,11 @@ function expandComponents(options: Intl.DateTimeFormatOptions, isZh: boolean): D
 
     const anyDate = DATE_KEYS.some((k) => out[k] !== undefined);
     const anyTime = TIME_KEYS.some((k) => out[k] !== undefined);
-    if (!anyDate && !anyTime && out.timeZoneName === undefined) {
-        out.year = 'numeric'; out.month = 'numeric'; out.day = 'numeric';
-    } else if (!anyDate && !anyTime) {
+    if (!anyDate && !anyTime) {
         // timeZoneName alone still gets the default date (OBSERVED "3/4/2021, UTC").
         out.year = 'numeric'; out.month = 'numeric'; out.day = 'numeric';
     }
     return out;
-}
-
-function hasDateFields(c: DTFComponents): boolean {
-    return DATE_KEYS.some((k) => c[k] !== undefined);
-}
-
-function hasTimeFields(c: DTFComponents): boolean {
-    return TIME_KEYS.some((k) => c[k] !== undefined);
 }
 
 // ============ DateTimeFormat ============
@@ -847,7 +826,7 @@ class DateTimeFormat implements Intl.DateTimeFormat {
     private boundFormat: ((date?: Date | number) => string) | undefined;
 
     static supportedLocalesOf(locales: string | string[]): string[] {
-        return supportedLocalesOf(locales);
+        return canonicalLocales(locales, true);
     }
 
     constructor(locale?: string | string[], options?: Intl.DateTimeFormatOptions) {
@@ -887,7 +866,7 @@ class DateTimeFormat implements Intl.DateTimeFormat {
     private dateParts(f: DateFields): Intl.DateTimeFormatPart[] {
         const c = this.comp;
         const out: Intl.DateTimeFormatPart[] = [];
-        if (!hasDateFields(c)) return out;
+        if (!DATE_KEYS.some((key) => c[key] !== undefined)) return out;
 
         // Era applies to the displayed year: astronomical year 0 is 1 BC, so a
         // non-positive year prints (1 - year) with the BC marker (OBSERVED node).
@@ -979,7 +958,7 @@ class DateTimeFormat implements Intl.DateTimeFormat {
     private timeParts(f: DateFields): Intl.DateTimeFormatPart[] {
         const c = this.comp;
         const out: Intl.DateTimeFormatPart[] = [];
-        if (!hasTimeFields(c)) return out;
+        if (!TIME_KEYS.some((key) => c[key] !== undefined)) return out;
         const push = (type: Intl.DateTimeFormatPartTypes, value: string) => out.push({ type, value });
         const lit = (value: string) => out.push({ type: 'literal', value });
 
@@ -1237,7 +1216,7 @@ class Collator implements Intl.Collator {
     }
 
     static supportedLocalesOf(locales: string | string[]): string[] {
-        return supportedLocalesOf(locales);
+        return canonicalLocales(locales, true);
     }
     
     /** Three-level root collation (primary base letter, secondary accents, tertiary case); not locale-tailored. */
@@ -1516,16 +1495,7 @@ export class CustomIntl {
     Segmenter = Segmenter;
 
     getCanonicalLocales(locales: string | string[]): string[] {
-        const input = Array.isArray(locales) ? locales : [locales];
-        const out: string[] = [];
-        const seen = new Set<string>();
-        for (const locale of input) {
-            const normalized = canonicalizeLocale(locale);
-            if (!normalized || seen.has(normalized)) continue;
-            seen.add(normalized);
-            out.push(normalized);
-        }
-        return out;
+        return canonicalLocales(locales);
     }
     
     /** Only the values cno can honour; an unknown key is a RangeError (node's message shape). */
@@ -1557,11 +1527,6 @@ const TIME_REQUEST_KEYS = [
     'dayPeriod', 'hour', 'minute', 'second', 'fractionalSecondDigits', 'timeStyle',
 ] as const;
 
-function hasAnyKey(options: Record<string, unknown>, keys: readonly string[]): boolean {
-    for (const key of keys) if (options[key] !== undefined) return true;
-    return false;
-}
-
 /**
  * ECMA-402 ToDateTimeOptions: defaults are filled only when the caller asked for
  * nothing in that group.
@@ -1581,8 +1546,8 @@ function toDateTimeOptions(
     }
     const wantDate = mode === 'all' || mode === 'date';
     const wantTime = mode === 'all' || mode === 'time';
-    const hasDate = hasAnyKey(out, DATE_REQUEST_KEYS);
-    const hasTime = hasAnyKey(out, TIME_REQUEST_KEYS);
+    const hasDate = DATE_REQUEST_KEYS.some(key => out[key] !== undefined);
+    const hasTime = TIME_REQUEST_KEYS.some(key => out[key] !== undefined);
     const fillDate = mode === 'all' ? !hasDate && !hasTime : wantDate && !hasDate;
     const fillTime = mode === 'all' ? !hasDate && !hasTime : wantTime && !hasTime;
     if (fillDate) {
@@ -1621,29 +1586,19 @@ function definePrototypeMethod(target: object, name: string, value: (...args: ne
     });
 }
 
-definePrototypeMethod(Date.prototype, 'toLocaleString', function (
-    this: Date,
-    locales?: Intl.LocalesArgument,
-    options?: Intl.DateTimeFormatOptions,
-): string {
-    return dateToLocaleParts(this, locales, options, 'all');
-} as (...args: never[]) => unknown);
-
-definePrototypeMethod(Date.prototype, 'toLocaleDateString', function (
-    this: Date,
-    locales?: Intl.LocalesArgument,
-    options?: Intl.DateTimeFormatOptions,
-): string {
-    return dateToLocaleParts(this, locales, options, 'date');
-} as (...args: never[]) => unknown);
-
-definePrototypeMethod(Date.prototype, 'toLocaleTimeString', function (
-    this: Date,
-    locales?: Intl.LocalesArgument,
-    options?: Intl.DateTimeFormatOptions,
-): string {
-    return dateToLocaleParts(this, locales, options, 'time');
-} as (...args: never[]) => unknown);
+for (const [name, mode] of [
+    ['toLocaleString', 'all'],
+    ['toLocaleDateString', 'date'],
+    ['toLocaleTimeString', 'time'],
+] as const) {
+    definePrototypeMethod(Date.prototype, name, function (
+        this: Date,
+        locales?: Intl.LocalesArgument,
+        options?: Intl.DateTimeFormatOptions,
+    ): string {
+        return dateToLocaleParts(this, locales, options, mode);
+    } as (...args: never[]) => unknown);
+}
 
 definePrototypeMethod(Number.prototype, 'toLocaleString', function (
     this: number,

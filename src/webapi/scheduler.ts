@@ -13,10 +13,6 @@ interface PostTaskOptions {
     delay?: number;
 }
 
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-    return !!value && typeof value === 'object' && typeof Reflect.get(value, 'then') === 'function';
-}
-
 function normalizePriority(priority: unknown, fallback: TaskPriority = 'user-visible'): TaskPriority {
     const value = priority ?? fallback;
     if (!validPriorities.has(value as TaskPriority)) {
@@ -88,8 +84,7 @@ const scheduler = {
                 }
                 try {
                     const result = callback();
-                    if (isPromiseLike<T>(result)) result.then(resolve, reject);
-                    else resolve(result);
+                    Promise.resolve(result).then(resolve, reject);
                 } catch (e) {
                     reject(e);
                 }

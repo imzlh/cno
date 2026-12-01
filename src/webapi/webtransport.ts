@@ -90,7 +90,7 @@ type SendStreamState = {
     onClosed?: () => void;
 };
 
-function finishSendState(state: SendStreamState): boolean {
+function finishStreamState(state: { closed: boolean; onClosed?: () => void }): boolean {
     if (state.closed) return false;
     state.closed = true;
     const onClosed = state.onClosed;
@@ -122,11 +122,11 @@ export class WebTransportSendStream extends WritableStream<Uint8Array<ArrayBuffe
                 state.bytesWritten += chunk.byteLength;
             },
             close() {
-                if (!finishSendState(state)) return;
+                if (!finishStreamState(state)) return;
                 conn.sendStream(streamId, new Uint8Array(0), true);
             },
             abort(reason) {
-                if (!finishSendState(state)) return;
+                if (!finishStreamState(state)) return;
                 conn.resetStream(streamId, streamErrorCode(reason));
             },
         });
@@ -137,7 +137,7 @@ export class WebTransportSendStream extends WritableStream<Uint8Array<ArrayBuffe
     }
 
     _stop(errorCode: number): void {
-        if (!finishSendState(this.#state)) return;
+        if (!finishStreamState(this.#state)) return;
         this.#state.controller?.error(new WebTransportError('Peer stopped the stream', {
             source: 'stream',
             streamErrorCode: errorCode,
@@ -145,7 +145,7 @@ export class WebTransportSendStream extends WritableStream<Uint8Array<ArrayBuffe
     }
 
     _connectionClosed(reason: string): void {
-        if (!finishSendState(this.#state)) return;
+        if (!finishStreamState(this.#state)) return;
         this.#state.controller?.error(new WebTransportError(reason || 'WebTransport session closed'));
     }
 
@@ -171,15 +171,6 @@ type ReceiveStreamState = {
     onClosed?: () => void;
 };
 
-function finishReceiveState(state: ReceiveStreamState): boolean {
-    if (state.closed) return false;
-    state.closed = true;
-    const onClosed = state.onClosed;
-    state.onClosed = undefined;
-    onClosed?.();
-    return true;
-}
-
 export class WebTransportReceiveStream extends ReadableStream<Uint8Array<ArrayBuffer>> {
     readonly id: number;
     #state: ReceiveStreamState;
@@ -191,7 +182,7 @@ export class WebTransportReceiveStream extends ReadableStream<Uint8Array<ArrayBu
                 state.controller = controller;
             },
             cancel(reason) {
-                if (!finishReceiveState(state)) return;
+                if (!finishStreamState(state)) return;
                 if (conn && streamId >= 0) conn.stopSending(streamId, streamErrorCode(reason));
             },
         });
@@ -207,12 +198,12 @@ export class WebTransportReceiveStream extends ReadableStream<Uint8Array<ArrayBu
     }
 
     _close(): void {
-        if (!finishReceiveState(this.#state)) return;
+        if (!finishStreamState(this.#state)) return;
         this.#state.controller?.close();
     }
 
     _reset(errorCode: number): void {
-        if (!finishReceiveState(this.#state)) return;
+        if (!finishStreamState(this.#state)) return;
         this.#state.controller?.error(new WebTransportError('Peer reset the stream', {
             source: 'stream',
             streamErrorCode: errorCode,
@@ -220,7 +211,7 @@ export class WebTransportReceiveStream extends ReadableStream<Uint8Array<ArrayBu
     }
 
     _connectionClosed(reason: string): void {
-        if (!finishReceiveState(this.#state)) return;
+        if (!finishStreamState(this.#state)) return;
         this.#state.controller?.error(new WebTransportError(reason || 'WebTransport session closed'));
     }
 
@@ -344,66 +335,15 @@ class IncomingStreamController {
         this.#onstream = (streamId: number, bidirectional: boolean) => {
             if (this.#closed) return;
             if (this.#receivers.has(streamId)) return;
-            const receive = new WebTransportReceiveStream(conn, streamId);
-            const kind: IncomingStreamKind = bidirectional ? 'bidirectional' : 'unidirectional';
-            this.#trackReceive(streamId, receive, kind);
-            if (bidirectional) {
-                const send = new WebTransportSendStream(conn, streamId);
-                this.#trackSend(streamId, send, true);
-                if (this.#bidiOpen) {
-                    try {
-                        this.#bidiController?.enqueue(new WebTransportBidirectionalStream(receive, send));
-                    } catch (error) {
-                        this.#terminateIncomingStream(streamId, kind, 'Incoming stream queue was closed');
-                        throw error;
-                    }
-                } else {
-                    this.#terminateIncomingStream(streamId, kind, 'Incoming stream source was canceled');
-                }
-            } else if (this.#uniOpen) {
-                try {
-                    this.#uniController?.enqueue(receive);
-                } catch (error) {
-                    this.#terminateIncomingStream(streamId, kind, 'Incoming stream queue was closed');
-                    throw error;
-                }
-            } else {
-                this.#terminateIncomingStream(streamId, kind, 'Incoming stream source was canceled');
-            }
+            this.#openIncomingStream(streamId, bidirectional);
         };
         this.#ondata = (streamId: number, chunk: NativeChunk, fin: boolean) => {
             if (this.#closed) return;
             let receive = this.#receivers.get(streamId);
             if (!receive) {
-                receive = new WebTransportReceiveStream(conn, streamId);
                 const bidirectional = (streamId & 2) === 0;
-                const kind: IncomingStreamKind = bidirectional ? 'bidirectional' : 'unidirectional';
-                this.#trackReceive(streamId, receive, kind);
-                if (bidirectional) {
-                    const send = new WebTransportSendStream(conn, streamId);
-                    this.#trackSend(streamId, send, true);
-                    if (this.#bidiOpen) {
-                        try {
-                            this.#bidiController?.enqueue(new WebTransportBidirectionalStream(receive, send));
-                        } catch (error) {
-                            this.#terminateIncomingStream(streamId, kind, 'Incoming stream queue was closed');
-                            throw error;
-                        }
-                    } else {
-                        this.#terminateIncomingStream(streamId, kind, 'Incoming stream source was canceled');
-                        return;
-                    }
-                } else if (this.#uniOpen) {
-                    try {
-                        this.#uniController?.enqueue(receive);
-                    } catch (error) {
-                        this.#terminateIncomingStream(streamId, kind, 'Incoming stream queue was closed');
-                        throw error;
-                    }
-                } else {
-                    this.#terminateIncomingStream(streamId, kind, 'Incoming stream source was canceled');
-                    return;
-                }
+                receive = this.#openIncomingStream(streamId, bidirectional);
+                if (!receive) return;
             }
             receive._push(chunk);
             if (fin) {
@@ -427,6 +367,38 @@ class IncomingStreamController {
         conn.ondata = this.#ondata;
         conn.onstreamreset = this.#onstreamreset;
         conn.onstreamstop = this.#onstreamstop;
+    }
+
+    #openIncomingStream(streamId: number, bidirectional: boolean): WebTransportReceiveStream | undefined {
+        const receive = new WebTransportReceiveStream(this.#conn, streamId);
+        const kind: IncomingStreamKind = bidirectional ? 'bidirectional' : 'unidirectional';
+        this.#trackReceive(streamId, receive, kind);
+        if (bidirectional) {
+            const send = new WebTransportSendStream(this.#conn, streamId);
+            this.#trackSend(streamId, send, true);
+            if (!this.#bidiOpen) {
+                this.#terminateIncomingStream(streamId, kind, 'Incoming stream source was canceled');
+                return undefined;
+            }
+            try {
+                this.#bidiController?.enqueue(new WebTransportBidirectionalStream(receive, send));
+            } catch (error) {
+                this.#terminateIncomingStream(streamId, kind, 'Incoming stream queue was closed');
+                throw error;
+            }
+        } else {
+            if (!this.#uniOpen) {
+                this.#terminateIncomingStream(streamId, kind, 'Incoming stream source was canceled');
+                return undefined;
+            }
+            try {
+                this.#uniController?.enqueue(receive);
+            } catch (error) {
+                this.#terminateIncomingStream(streamId, kind, 'Incoming stream queue was closed');
+                throw error;
+            }
+        }
+        return receive;
     }
 
     registerBidirectional(

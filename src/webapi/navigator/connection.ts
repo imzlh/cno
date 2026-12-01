@@ -58,37 +58,6 @@ class NetworkInformationImpl extends EventTarget implements NetworkInformation {
     }
 }
 
-class NavigatorOnLineImpl {
-    private _networkInfo: NetworkInformationImpl;
-
-    constructor(networkInfo: NetworkInformationImpl) {
-        this._networkInfo = networkInfo;
-    }
-
-    get onLine(): boolean {
-        let interfaces: ReturnType<typeof os.networkInterfaces>;
-        try {
-            interfaces = os.networkInterfaces();
-        } catch {
-            return false;
-        }
-        for (const iface of interfaces) {
-            if (!iface.internal && iface.address) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    get connection(): NetworkInformation {
-        return this._networkInfo;
-    }
-}
-
 export function createNetworkInformation(): NetworkInformation {
     return new NetworkInformationImpl();
-}
-
-export function createNavigatorOnLine(networkInfo: NetworkInformation) {
-    return new NavigatorOnLineImpl(networkInfo as NetworkInformationImpl);
 }

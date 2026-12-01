@@ -9,7 +9,6 @@ type LockRequestOptions = { mode?: LockMode; ifAvailable?: boolean; steal?: bool
 type LockQueryEntry = { name: string; mode: LockMode; clientId: string };
 
 interface LockRequest {
-    name: string;
     mode: LockMode;
     resolve: (value: unknown) => void;
     reject: (reason: unknown) => void;
@@ -39,14 +38,6 @@ function canGrantImmediately(name: string, mode: LockMode): boolean {
     const current = held.get(name);
     if (!current) return true;
     return current.mode === 'shared' && mode === 'shared';
-}
-
-function runCallbackWithoutLock<T>(cb: (lock: null) => T | PromiseLike<T>): Promise<T> {
-    try {
-        return Promise.resolve(cb(null));
-    } catch (error) {
-        return Promise.reject(error);
-    }
 }
 
 function deleteEmptyQueue(name: string, queue?: LockRequest[]): void {
@@ -162,7 +153,7 @@ export class LockManager {
         name = String(name);
 
         if (options.ifAvailable && !canGrantImmediately(name, mode)) {
-            return await runCallbackWithoutLock(cb as (lock: null) => T | PromiseLike<T>);
+            return await (cb as (lock: null) => T | PromiseLike<T>)(null);
         }
 
         if (options.steal) breakLock(name);
@@ -183,7 +174,6 @@ export class LockManager {
                 else reject(value);
             };
             const req: LockRequest = {
-                name,
                 mode,
                 resolve: (v) => settle('resolve', v),
                 reject: (e) => settle('reject', e),

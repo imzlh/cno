@@ -263,8 +263,6 @@ class Blob implements globalThis.Blob {
 
 // ==================== File ====================
 
-const filePathStore = new WeakMap<File, string>();
-
 class File extends Blob implements globalThis.File {
     #name: string;
     #lastModified: number;
@@ -325,7 +323,7 @@ class File extends Blob implements globalThis.File {
         const filePart = buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength
             ? buffer
             : buffer.slice();
-        const file = new File(
+        return new File(
             [filePart],
             fileName,
             {
@@ -333,10 +331,6 @@ class File extends Blob implements globalThis.File {
                 lastModified
             }
         );
-
-        filePathStore.set(file, path);
-
-        return file;
     }
 
     static fromPathLazy(path: string, options?: {
@@ -352,8 +346,6 @@ class File extends Blob implements globalThis.File {
                 lastModified: Date.now()
             }
         );
-
-        filePathStore.set(file, path);
 
         file.arrayBuffer = async () => {
             const loaded = await File.fromPath(path, options);
