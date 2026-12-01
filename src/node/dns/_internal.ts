@@ -475,13 +475,17 @@ function normalizeDnsError(error: unknown, syscall: string, hostname: string): N
     return result;
 }
 
-export function normalizeLookupError(error: unknown, hostname: string): NodeJS.ErrnoException {
-    const normalized = toErrnoException(error, 'getaddrinfo');
+function normalizeSystemDnsError(error: unknown, syscall: string, hostname?: string): NodeJS.ErrnoException {
+    const normalized = toErrnoException(error, syscall);
     const rawCode = normalized.code;
     const code = normalized.errno ?? errnoCode(rawCode ?? '') ?? rawCode ?? 'UNKNOWN';
-    const result = createDnsError(code, 'getaddrinfo', hostname);
+    const result = createDnsError(code, syscall, hostname);
     result.stack = normalized.stack;
     return result;
+}
+
+export function normalizeLookupError(error: unknown, hostname: string): NodeJS.ErrnoException {
+    return normalizeSystemDnsError(error, 'getaddrinfo', hostname);
 }
 
 export function normalizeLookupServiceError(
@@ -489,12 +493,7 @@ export function normalizeLookupServiceError(
     address: string,
     includeHostname = true,
 ): NodeJS.ErrnoException {
-    const normalized = toErrnoException(error, 'getnameinfo');
-    const rawCode = normalized.code;
-    const code = normalized.errno ?? errnoCode(rawCode ?? '') ?? rawCode ?? 'UNKNOWN';
-    const result = createDnsError(code, 'getnameinfo', includeHostname ? address : undefined);
-    result.stack = normalized.stack;
-    return result;
+    return normalizeSystemDnsError(error, 'getnameinfo', includeHostname ? address : undefined);
 }
 
 export interface NormalizedResolverOptions {
