@@ -159,9 +159,11 @@ function formatWithOptionsInternal(inspectOptions: InspectOptions | undefined, a
                             break;
                         case 100: { // 'd'
                             const tempNum = args[++a];
-                            if (typeof tempNum === 'bigint') tempStr = formatBigIntNoColor(tempNum, opts);
-                            else if (typeof tempNum === 'symbol') tempStr = 'NaN';
-                            else tempStr = formatNumberNoColor(Number(tempNum), opts);
+                            tempStr = formatNumericPlaceholder(
+                                tempNum,
+                                opts,
+                                value => typeof value === 'bigint' ? value : Number(value),
+                            );
                             break;
                         }
                         case 79: // 'O'
@@ -177,16 +179,17 @@ function formatWithOptionsInternal(inspectOptions: InspectOptions | undefined, a
                             break;
                         case 105: { // 'i'
                             const tempInteger = args[++a];
-                            if (typeof tempInteger === 'bigint') tempStr = formatBigIntNoColor(tempInteger, opts);
-                            else if (typeof tempInteger === 'symbol') tempStr = 'NaN';
                             // No radix: Node uses Number.parseInt, so '0x10' is 16.
-                            else tempStr = formatNumberNoColor(parseInt(tempInteger as string), opts);
+                            tempStr = formatNumericPlaceholder(
+                                tempInteger,
+                                opts,
+                                value => typeof value === 'bigint' ? value : parseInt(value as string),
+                            );
                             break;
                         }
                         case 102: { // 'f'
                             const tempFloat = args[++a];
-                            if (typeof tempFloat === 'symbol') tempStr = 'NaN';
-                            else tempStr = formatNumberNoColor(parseFloat(tempFloat as string), opts);
+                            tempStr = formatNumericPlaceholder(tempFloat, opts, value => parseFloat(value as string));
                             break;
                         }
                         case 99: // 'c'
@@ -224,6 +227,18 @@ function formatWithOptionsInternal(inspectOptions: InspectOptions | undefined, a
         a++;
     }
     return str;
+}
+
+function formatNumericPlaceholder(
+    value: unknown,
+    opts: InspectOptions,
+    convert: (value: unknown) => number | bigint,
+): string {
+    if (typeof value === 'symbol') return 'NaN';
+    const converted = convert(value);
+    return typeof converted === 'bigint'
+        ? formatBigIntNoColor(converted, opts)
+        : formatNumberNoColor(converted, opts);
 }
 
 function tryStringify(arg: unknown): string {
