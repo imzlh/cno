@@ -513,6 +513,10 @@ export class MessagePort extends EventEmitter {
         return this;
     }
 
+    addListener(event: string | symbol, listener: (...args: unknown[]) => void): this {
+        return this.on(event, listener);
+    }
+
     once(event: string | symbol, listener: (...args: unknown[]) => void): this {
         super.once(event, listener);
         if (event === 'message' && !this[startedSymbol]) this.start();
