@@ -552,18 +552,16 @@ function formatArrayBuffer(ctx: Ctx, value: ArrayBufferLike): string[] {
 }
 
 function formatPromise(ctx: Ctx, value: Promise<unknown>, recurseTimes: number): string[] {
-    let output: string[];
     const state = getPromiseState(value);
     if (state.pending) {
-        output = [ctx.stylize('<pending>', 'special')];
-    } else if (state.rejected) {
-        const err = state.value;
-        ctx.indentationLvl += 2;
-        output = [`${ctx.stylize('<rejected>', 'special')} ${formatValue(ctx, err, recurseTimes)}`];
-        ctx.indentationLvl -= 2;
-    } else {
-        output = [formatValue(ctx, state.value, recurseTimes)];
+        return [ctx.stylize('<pending>', 'special')];
     }
+
+    if (!state.rejected) return [formatValue(ctx, state.value, recurseTimes)];
+
+    ctx.indentationLvl += 2;
+    const output = [`${ctx.stylize('<rejected>', 'special')} ${formatValue(ctx, state.value, recurseTimes)}`];
+    ctx.indentationLvl -= 2;
     return output;
 }
 
