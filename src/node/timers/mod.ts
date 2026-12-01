@@ -254,13 +254,16 @@ class Immediate implements NodeJS.Immediate {
 }
 
 export function setTimeout<T>(callback: (...args: T[]) => void, ms?: number, ...args: T[]): NodeJS.Timeout {
-    assertTimerCallback(callback);
-    return new Timeout(false, callback, normalizeDelay(ms), args);
+    return createTimer(false, callback, ms, args);
 }
 
 export function setInterval<T>(callback: (...args: T[]) => void, ms?: number, ...args: T[]): NodeJS.Timeout {
+    return createTimer(true, callback, ms, args);
+}
+
+function createTimer(isInterval: boolean, callback: unknown, ms: unknown, args: unknown[]): NodeJS.Timeout {
     assertTimerCallback(callback);
-    return new Timeout(true, callback, normalizeDelay(ms), args);
+    return new Timeout(isInterval, callback, normalizeDelay(ms), args);
 }
 
 export function setImmediate<T>(callback: (...args: T[]) => void, ...args: T[]): NodeJS.Immediate {
