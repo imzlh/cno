@@ -689,23 +689,12 @@ function formatError(err: Error, constructor: string | null, tag: string, ctx: C
         const stackIdx = keys.indexOf('stack');
         if (stackIdx !== -1) keys.splice(stackIdx, 1);
 
-        let message: unknown;
-        let messageThrew = false;
-        try { message = (err as { message?: unknown }).message; } catch { messageThrew = true; }
-        if (!messageThrew) {
-            const msgIdx = keys.indexOf('message');
-            if (msgIdx !== -1 && (typeof message !== 'string' || str.includes(message))) {
-                keys.splice(msgIdx, 1);
-            }
-        }
-
-        let nameVal: unknown;
-        let nameThrew = false;
-        try { nameVal = (err as { name?: unknown }).name; } catch { nameThrew = true; }
-        if (!nameThrew) {
-            const nameIdx = keys.indexOf('name');
-            if (nameIdx !== -1 && (typeof nameVal !== 'string' || str.includes(nameVal))) {
-                keys.splice(nameIdx, 1);
+        for (const key of ['message', 'name'] as const) {
+            let property: unknown;
+            try { property = err[key]; } catch { continue; }
+            const index = keys.indexOf(key);
+            if (index !== -1 && (typeof property !== 'string' || str.includes(property))) {
+                keys.splice(index, 1);
             }
         }
     }
@@ -1156,37 +1145,31 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
             }
             formatter = ((c: Ctx, _v: object, r: number) => formatTypedArray(c, bound as never, r)) as Formatter;
             extrasType = kArrayExtrasType;
-        } else if (hasCollectionSlot(value, mapSizeGetter)) {
-            const size = Reflect.apply(mapSizeGetter, value, []) as number;
-            const prefix = getPrefix(constructor, tag, 'Map', `(${size})`);
-            keys = getKeys(value, ctx.showHidden);
-            const bound = value;
-            formatter = ((c: Ctx, _v: object, r: number) => formatCollection(c, bound, r, true)) as Formatter;
-            if (size === 0 && keys.length === 0) return `${prefix}{}`;
-            braces = [`${prefix}{`, '}'];
-        } else if (hasCollectionSlot(value, setSizeGetter)) {
-            const size = Reflect.apply(setSizeGetter, value, []) as number;
-            const prefix = getPrefix(constructor, tag, 'Set', `(${size})`);
-            keys = getKeys(value, ctx.showHidden);
-            const bound = value;
-            formatter = ((c: Ctx, _v: object, r: number) => formatCollection(c, bound, r, false)) as Formatter;
-            if (size === 0 && keys.length === 0) return `${prefix}{}`;
-            braces = [`${prefix}{`, '}'];
-        } else if (
-            objTag === '[object Map Iterator]' || objTag === '[object Set Iterator]' ||
-            objTag === '[object Array Iterator]' || objTag === '[object String Iterator]' ||
-            objTag === '[object RegExp String Iterator]'
-        ) {
-            // Iterator objects: Node uses a V8 preview API we do not have.
-            const kind = objTag.slice(8, -1);
-            const label = kind === 'Map Iterator' ? 'Map Iterator' : kind;
-            keys = getKeys(value, ctx.showHidden);
-            braces = [`[${label}] {`, '}'];
-            if (keys.length === 0) return `[${label}] {  }`.replace('{  }', '{ <items unknown> }');
-            formatter = (c: Ctx) => [c.stylize('<items unknown>', 'special')];
         } else {
-            noIterator = true;
-            braces = ['{', '}'];
+            const isMap = hasCollectionSlot(value, mapSizeGetter);
+            if (isMap || hasCollectionSlot(value, setSizeGetter)) {
+                const size = Reflect.apply(isMap ? mapSizeGetter : setSizeGetter, value, []) as number;
+                const prefix = getPrefix(constructor, tag, isMap ? 'Map' : 'Set', `(${size})`);
+                keys = getKeys(value, ctx.showHidden);
+                const bound = value;
+                formatter = ((c: Ctx, _v: object, r: number) => formatCollection(c, bound, r, isMap)) as Formatter;
+                if (size === 0 && keys.length === 0) return `${prefix}{}`;
+                braces = [`${prefix}{`, '}'];
+            } else if (
+                objTag === '[object Map Iterator]' || objTag === '[object Set Iterator]' ||
+                objTag === '[object Array Iterator]' || objTag === '[object String Iterator]' ||
+                objTag === '[object RegExp String Iterator]'
+            ) {
+                // Iterator objects: Node uses a V8 preview API we do not have.
+                const label = objTag.slice(8, -1);
+                keys = getKeys(value, ctx.showHidden);
+                braces = [`[${label}] {`, '}'];
+                if (keys.length === 0) return `[${label}] { <items unknown> }`;
+                formatter = (c: Ctx) => [c.stylize('<items unknown>', 'special')];
+            } else {
+                noIterator = true;
+                braces = ['{', '}'];
+            }
         }
     } else {
         braces = ['{', '}'];
