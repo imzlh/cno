@@ -45,7 +45,8 @@ function varyMatches(stored: Request, candidate: Request, responseHeaders: Heade
 
 interface CacheEntry {
     request: Request;
-    response: globalThis.Response;
+    status: number;
+    statusText: string;
     responseHeaders: Headers;
     body: Uint8Array;
 }
@@ -82,24 +83,17 @@ class CacheImpl implements Cache {
             throw new TypeError("Vary header must not contain '*'");
         }
 
-        let storedResponse: globalThis.Response = response;
         const body = await response.bytes();
-        // A response built on a plain byte stream is bodyUsed after the read;
-        // store a rebuilt one so the cached entry stays a usable, unconsumed Response.
-        if (response.bodyUsed) {
-            try {
-                storedResponse = new globalThis.Response(bytesToArrayBuffer(body), {
-                    status: response.status,
-                    statusText: response.statusText,
-                    headers: response.headers,
-                }) as unknown as globalThis.Response;
-            } catch {}
-        }
-
         const responseHeaders = new Headers(response.headers);
 
         const idx = this.#entries.findIndex(e => queryMatches(e, req));
-        const entry: CacheEntry = { request: req.clone(), response: storedResponse, responseHeaders, body };
+        const entry: CacheEntry = {
+            request: req.clone(),
+            status: response.status,
+            statusText: response.statusText,
+            responseHeaders,
+            body,
+        };
         if (idx >= 0) {
             this.#entries[idx] = entry;
         } else {
@@ -115,20 +109,21 @@ class CacheImpl implements Cache {
         const entry = this.#entries.find(e => queryMatches(e, req, options));
         if (!entry) return undefined;
         return new globalThis.Response(bytesToArrayBuffer(entry.body), {
-            status: entry.response.status,
-            statusText: entry.response.statusText,
+            status: entry.status,
+            statusText: entry.statusText,
             headers: entry.responseHeaders,
         });
     }
 
     async matchAll(request?: RequestInfo | URL, options?: CacheQueryOptions): Promise<globalThis.Response[]> {
-        if (request === undefined) return this.#entries.map(e =>
-            new globalThis.Response(bytesToArrayBuffer(e.body), { status: e.response.status, headers: e.responseHeaders })
-        );
-        const req = toRequestKey(request);
-        return this.#entries
-            .filter(e => queryMatches(e, req, options))
-            .map(e => new globalThis.Response(bytesToArrayBuffer(e.body), { status: e.response.status, headers: e.responseHeaders }));
+        const entries = request === undefined
+            ? this.#entries
+            : this.#entries.filter(e => queryMatches(e, toRequestKey(request), options));
+        return entries.map(e => new globalThis.Response(bytesToArrayBuffer(e.body), {
+            status: e.status,
+            statusText: e.statusText,
+            headers: e.responseHeaders,
+        }));
     }
 
     async delete(request: RequestInfo | URL, options?: CacheQueryOptions): Promise<boolean> {
