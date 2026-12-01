@@ -1193,7 +1193,7 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
             }
         }
 
-        this.readable = new ReadableStream<O>({
+        const readable = new ReadableStream<O>({
             start(c) {
                 readableController = c as ReadableStreamController<O>;
                 return start.promise;
@@ -1209,8 +1209,8 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
                 setBackpressure(false);
                 await writableRef._controller._abort(reason);
             }
-        }, readableStrategy, transformReadableDefault) as globalThis.ReadableStream<O>;
-        const readable = this.readable as ReadableStream<O>;
+        }, readableStrategy, transformReadableDefault);
+        this.readable = readable;
         readable._controller._onDequeueCallback = () => {
             if ((readableController.desiredSize ?? 0) > 0) setBackpressure(false);
         };
@@ -1251,7 +1251,7 @@ export class TransformStream<I = unknown, O = unknown> implements globalThis.Tra
                 readableController.error(reason);
             }
         }, writableStrategy);
-        this.writable = writable as globalThis.WritableStream<I>;
+        this.writable = writable;
 
         writableRef = writable;
         transformController = {
@@ -1366,7 +1366,7 @@ export class TextEncoderStream implements globalThis.TextEncoderStream {
         // the character, so a trailing high surrogate is held for the next chunk.
         let pendingHigh = '';
 
-        this.readable = new ReadableStream<Uint8Array<ArrayBuffer>>({
+        const readable = new ReadableStream<Uint8Array<ArrayBuffer>>({
             start(c) {
                 controller = c as ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
             },
@@ -1375,7 +1375,8 @@ export class TextEncoderStream implements globalThis.TextEncoderStream {
             cancel(reason) {
                 return writable._controller._abort(reason);
             }
-        }) as globalThis.ReadableStream<Uint8Array<ArrayBuffer>>;
+        });
+        this.readable = readable;
 
         const writable = new WritableStream<string>({
             write(chunk) {
@@ -1404,7 +1405,7 @@ export class TextEncoderStream implements globalThis.TextEncoderStream {
                 controller.error(reason);
             }
         });
-        this.writable = writable as globalThis.WritableStream<string>;
+        this.writable = writable;
     }
 }
 
@@ -1425,7 +1426,7 @@ export class TextDecoderStream implements globalThis.TextDecoderStream {
         this.fatal = this.decoder.fatal;
         this.ignoreBOM = this.decoder.ignoreBOM;
 
-        this.readable = new ReadableStream<string>({
+        const readable = new ReadableStream<string>({
             start: (c) => {
                 this.controller = c as ReadableStreamDefaultController<string>;
             },
@@ -1434,7 +1435,8 @@ export class TextDecoderStream implements globalThis.TextDecoderStream {
             cancel(reason) {
                 return writable._controller._abort(reason);
             }
-        }) as globalThis.ReadableStream<string>;
+        });
+        this.readable = readable;
 
         const writable = new WritableStream<AllowSharedBufferSource>({
             write: (chunk) => {
@@ -1454,7 +1456,7 @@ export class TextDecoderStream implements globalThis.TextDecoderStream {
                 this.controller?.error(reason);
             }
         });
-        this.writable = writable as globalThis.WritableStream<AllowSharedBufferSource>;
+        this.writable = writable;
     }
 }
 
