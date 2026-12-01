@@ -405,8 +405,13 @@ export class ReadableStream<R = unknown> implements globalThis.ReadableStream<R>
                     controller.error(error);
                 }
             },
-            cancel() {
-                iterator.return?.();
+            async cancel(reason) {
+                const returnMethod = iterator.return;
+                if (returnMethod === undefined || returnMethod === null) return;
+                const result: unknown = await Reflect.apply(returnMethod, iterator, [reason]);
+                if (result === null || (typeof result !== 'object' && typeof result !== 'function')) {
+                    throw new TypeError('Iterator return result must be an object');
+                }
             }
         });
     }
