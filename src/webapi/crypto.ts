@@ -198,6 +198,7 @@ function getHmacDefaultLength(algorithm: HashAlgorithmIdentifier): number {
 
 function getHmacFunction(hash: string): (key: ArrayBuffer, data: ArrayBuffer) => ArrayBuffer {
     if (hash === 'SHA-256') return crypto.hmacSha256;
+    if (hash === 'SHA-384') return crypto.hmacSha384;
     if (hash === 'SHA-512') return crypto.hmacSha512;
     if (hash === 'SHA-1') return crypto.hmacSha1;
     throw new Error(`Unsupported hash for HMAC: ${hash}`);
