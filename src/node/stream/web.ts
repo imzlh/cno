@@ -123,8 +123,10 @@ export function readableToWeb(readable: Readable): ReadableStream {
 
 export function writableFromWeb(webStream: WritableStream, options?: { decodeStrings?: boolean; highWaterMark?: number }): Writable {
     const writer = webStream.getWriter();
+    let closed = false;
+    let writable!: Writable;
 
-    const writable = new Writable({
+    writable = new Writable({
         highWaterMark: options?.highWaterMark,
         write(chunk: unknown, encoding: BufferEncoding, callback: (error?: Error | null) => void) {
             const data = chunk instanceof Uint8Array ? chunk : (options?.decodeStrings !== false ? Buffer.from(String(chunk), encoding) : chunk);
@@ -133,7 +135,32 @@ export function writableFromWeb(webStream: WritableStream, options?: { decodeStr
         final(callback: (error?: Error | null) => void) {
             writer.close().then(() => callback(), callback);
         },
+        destroy(error: Error | null, callback: (error?: Error | null) => void) {
+            if (closed) {
+                callback(error);
+                return;
+            }
+            let operation: Promise<void>;
+            try {
+                operation = error === null ? writer.close() : writer.abort(error);
+            } catch {
+                callback(error);
+                return;
+            }
+            Promise.resolve(operation).then(() => callback(error), () => callback(error));
+        },
     });
+
+    void writer.closed.then(
+        () => {
+            closed = true;
+            if (!writable.writableEnded) writable.destroy();
+        },
+        error => {
+            closed = true;
+            writable.destroy(asError(error));
+        },
+    );
 
     return writable;
 }
