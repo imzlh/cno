@@ -210,8 +210,6 @@ export const OutgoingMessageImpl: OutgoingMessageImplConstructor = function Outg
     const target: OutgoingMessageImpl = this ?? Object.create(OutgoingMessageImpl.prototype);
     Writable.call(target);
     target.socket = null;
-    target.writableEnded = false;
-    target.writableFinished = false;
     target.headersSent = false;
     target.sendDate = true;
     target.finished = false;
@@ -488,12 +486,6 @@ ServerResponseImpl.prototype.writeProcessingContinue = function writeProcessingC
 
 ServerResponseImpl.prototype.writeEarlyHints = function writeEarlyHints(this: ServerResponseImpl, _hints: Record<string, string | string[]>, callback?: () => void): void {
     callback?.();
-};
-
-ServerResponseImpl.prototype._sendHeaders = function _sendHeaders(this: ServerResponseImpl): void {
-    if (this.headersSent) return;
-    // State-only; socket I/O belongs to NodeResponseAdapter -> coreResponse (@cnojs/http).
-    OutgoingMessageImpl.prototype._sendHeaders.call(this);
 };
 
 ServerResponseImpl.prototype.write = function write(
