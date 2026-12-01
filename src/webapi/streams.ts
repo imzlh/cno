@@ -248,7 +248,9 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
     }
 
     #callPullIfNeeded(): void {
-        if (!this.#shouldPull()) return;
+        // A pending read is demand even when HWM is zero. TransformStream uses
+        // that zero default and would deadlock if pull were gated on desiredSize.
+        if (this.#state !== 'readable' || !this.#started || this.#closeRequested || this.#pendingReads.length === 0) return;
 
         if (this.#pulling) {
             this.#pullAgain = true;
@@ -277,16 +279,6 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
                 this.#pulling = false;
                 this.error(error);
             });
-    }
-
-    #shouldPull(): boolean {
-        if (this.#state !== 'readable') return false;
-        if (!this.#started) return false;
-        if (this.#closeRequested) return false;
-        if (this.#pendingReads.length === 0) return false;
-        // A pending read is demand even when HWM is zero. TransformStream uses
-        // that zero default and would deadlock if pull were gated on desiredSize.
-        return true;
     }
 
     async _cancel(reason?: unknown): Promise<void> {

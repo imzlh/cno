@@ -378,25 +378,30 @@ export function readSync(fd: number, buffer: ArrayBufferView, offset?: number | 
     return wrapSync(() => fs.read(fd, window), 'readSync');
 }
 
-function vectorView(buffer: ArrayBufferView): Uint8Array {
-    if (!ArrayBuffer.isView(buffer)) throw new TypeError('The "buffers" argument must be an ArrayBufferView[]');
-    return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+function vectorSync(
+    fd: number,
+    buffers: readonly ArrayBufferView[],
+    position: number | null | undefined,
+    transfer: (fd: number, view: Uint8Array, offset: number, length: number, position?: number | null) => number,
+): number {
+    validateFd(fd);
+    if (!Array.isArray(buffers)) throw new TypeError('The "buffers" argument must be an Array');
+    let transferred = 0;
+    let currentPosition = position;
+    for (const buffer of buffers) {
+        if (!ArrayBuffer.isView(buffer)) throw new TypeError('The "buffers" argument must be an ArrayBufferView[]');
+        const view = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        if (view.byteLength === 0) continue;
+        const count = transfer(fd, view, 0, view.byteLength, currentPosition);
+        transferred += count;
+        if (currentPosition != null) currentPosition += count;
+        if (count < view.byteLength) break;
+    }
+    return transferred;
 }
 
 export function readvSync(fd: number, buffers: readonly ArrayBufferView[], position?: number | null): number {
-    validateFd(fd);
-    if (!Array.isArray(buffers)) throw new TypeError('The "buffers" argument must be an Array');
-    let bytesRead = 0;
-    let currentPosition = position;
-    for (const buffer of buffers) {
-        const view = vectorView(buffer);
-        if (view.byteLength === 0) continue;
-        const read = readSync(fd, view, 0, view.byteLength, currentPosition);
-        bytesRead += read;
-        if (currentPosition != null) currentPosition += read;
-        if (read < view.byteLength) break;
-    }
-    return bytesRead;
+    return vectorSync(fd, buffers, position, readSync);
 }
 
 export function writeSync(fd: number, buffer: ArrayBufferView, offset?: number | null, length?: number | null, position?: number | null): number;
@@ -404,14 +409,15 @@ export function writeSync(fd: number, buffer: ArrayBufferView, options?: { offse
 export function writeSync(fd: number, string: string, position?: number | null, encoding?: BufferEncoding): number;
 export function writeSync(fd: number, buffer: ArrayBufferView | string, offsetOrPosition?: unknown, lengthOrEncoding?: unknown, position?: number | null): number {
     validateFd(fd);
+    let window: Uint8Array;
+    let pos: number | null;
     if (typeof buffer === 'string') {
         const encoding = typeof lengthOrEncoding === 'string' ? (lengthOrEncoding as BufferEncoding) : undefined;
-        const data = toUint8Array(buffer, encoding);
-        const at = offsetOrPosition === null || offsetOrPosition === undefined ? null : Number(offsetOrPosition);
-        if (at !== null) return wrapSync(() => fs.pwrite(fd, data, at), 'writeSync');
-        return wrapSync(() => fs.write(fd, data), 'writeSync');
+        window = toUint8Array(buffer, encoding);
+        pos = offsetOrPosition === null || offsetOrPosition === undefined ? null : Number(offsetOrPosition);
+    } else {
+        ({ window, position: pos } = normalizeRwArgs(buffer, offsetOrPosition, lengthOrEncoding, position));
     }
-    const { window, position: pos } = normalizeRwArgs(buffer, offsetOrPosition, lengthOrEncoding, position);
     if (pos !== null) {
         return wrapSync(() => fs.pwrite(fd, window, pos), 'writeSync');
     }
@@ -419,19 +425,7 @@ export function writeSync(fd: number, buffer: ArrayBufferView | string, offsetOr
 }
 
 export function writevSync(fd: number, buffers: readonly ArrayBufferView[], position?: number | null): number {
-    validateFd(fd);
-    if (!Array.isArray(buffers)) throw new TypeError('The "buffers" argument must be an Array');
-    let bytesWritten = 0;
-    let currentPosition = position;
-    for (const buffer of buffers) {
-        const view = vectorView(buffer);
-        if (view.byteLength === 0) continue;
-        const written = writeSync(fd, view, 0, view.byteLength, currentPosition);
-        bytesWritten += written;
-        if (currentPosition != null) currentPosition += written;
-        if (written < view.byteLength) break;
-    }
-    return bytesWritten;
+    return vectorSync(fd, buffers, position, writeSync);
 }
 
 export function fsyncSync(fd: number): void {
