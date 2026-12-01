@@ -204,7 +204,7 @@ export interface AssertionErrorOptions {
     actual?: unknown;
     expected?: unknown;
     operator?: string;
-    stackStartFn?: AssertCallable;
+    stackStartFn?: Function;
     diff?: 'simple' | 'full';
     generatedMessage?: boolean;
 }
@@ -289,17 +289,54 @@ export function fail(actual?: unknown, expected?: unknown, message?: string | Er
     });
 }
 
+type Comparison = (actual: unknown, expected: unknown) => boolean;
+
+function looseEqual(actual: unknown, expected: unknown): boolean {
+    // Node's loose equal treats NaN as equal to itself, even though NaN != NaN.
+    // eslint-disable-next-line eqeqeq
+    return actual == expected || (Number.isNaN(actual) && Number.isNaN(expected));
+}
+
+function looseNotEqual(actual: unknown, expected: unknown): boolean {
+    // eslint-disable-next-line eqeqeq
+    return actual != expected && !(Number.isNaN(actual) && Number.isNaN(expected));
+}
+
+function strictEqualValues(actual: unknown, expected: unknown): boolean {
+    return Object.is(actual, expected);
+}
+
+function strictNotEqualValues(actual: unknown, expected: unknown): boolean {
+    return !Object.is(actual, expected);
+}
+
+function deepEqualValues(actual: unknown, expected: unknown): boolean {
+    return _deepEqual(actual, expected, false);
+}
+
+function deepNotEqualValues(actual: unknown, expected: unknown): boolean {
+    return !_deepEqual(actual, expected, false);
+}
+
+function deepStrictEqualValues(actual: unknown, expected: unknown): boolean {
+    return _deepEqual(actual, expected, true);
+}
+
+function deepStrictNotEqualValues(actual: unknown, expected: unknown): boolean {
+    return !_deepEqual(actual, expected, true);
+}
+
 function assertComparison(
     actual: unknown,
     expected: unknown,
     message: string | Error | undefined,
     operator: string,
-    passes: () => boolean,
+    passes: Comparison,
     argLen: number,
     keepDetail = false,
 ): void {
     checkArgs(2, argLen);
-    if (passes()) return;
+    if (passes(actual, expected)) return;
     const custom = messageOrThrow(message);
     throw new AssertionError({
         actual,
@@ -307,49 +344,40 @@ function assertComparison(
         message: keepDetail ? withDetail(custom, actual, expected, operator) : custom,
         operator,
         generatedMessage: !message,
-        stackStartFn: assertComparison as AssertCallable,
+        stackStartFn: assertComparison,
     });
 }
 
 export function equal(actual: unknown, expected: unknown, message?: string | Error): void {
-    // Node's loose equal treats NaN as equal to itself, even though NaN != NaN.
-    assertComparison(
-        actual, expected, message, '==',
-        () => actual == expected || (Number.isNaN(actual) && Number.isNaN(expected)),
-        arguments.length,
-    );
+    assertComparison(actual, expected, message, '==', looseEqual, arguments.length);
 }
 
 export function notEqual(actual: unknown, expected: unknown, message?: string | Error): void {
-    assertComparison(
-        actual, expected, message, '!=',
-        () => actual != expected && !(Number.isNaN(actual) && Number.isNaN(expected)),
-        arguments.length,
-    );
+    assertComparison(actual, expected, message, '!=', looseNotEqual, arguments.length);
 }
 
 export function strictEqual<T>(actual: unknown, expected: T, message?: string | Error): asserts actual is T {
-    assertComparison(actual, expected, message, 'strictEqual', () => Object.is(actual, expected), arguments.length, true);
+    assertComparison(actual, expected, message, 'strictEqual', strictEqualValues, arguments.length, true);
 }
 
 export function notStrictEqual(actual: unknown, expected: unknown, message?: string | Error): void {
-    assertComparison(actual, expected, message, 'notStrictEqual', () => !Object.is(actual, expected), arguments.length);
+    assertComparison(actual, expected, message, 'notStrictEqual', strictNotEqualValues, arguments.length);
 }
 
 export function deepEqual(actual: unknown, expected: unknown, message?: string | Error): void {
-    assertComparison(actual, expected, message, 'deepEqual', () => _deepEqual(actual, expected, false), arguments.length);
+    assertComparison(actual, expected, message, 'deepEqual', deepEqualValues, arguments.length);
 }
 
 export function notDeepEqual(actual: unknown, expected: unknown, message?: string | Error): void {
-    assertComparison(actual, expected, message, 'notDeepEqual', () => !_deepEqual(actual, expected, false), arguments.length);
+    assertComparison(actual, expected, message, 'notDeepEqual', deepNotEqualValues, arguments.length);
 }
 
 export function deepStrictEqual<T>(actual: unknown, expected: T, message?: string | Error): asserts actual is T {
-    assertComparison(actual, expected, message, 'deepStrictEqual', () => _deepEqual(actual, expected, true), arguments.length, true);
+    assertComparison(actual, expected, message, 'deepStrictEqual', deepStrictEqualValues, arguments.length, true);
 }
 
 export function notDeepStrictEqual(actual: unknown, expected: unknown, message?: string | Error): void {
-    assertComparison(actual, expected, message, 'notDeepStrictEqual', () => !_deepEqual(actual, expected, true), arguments.length);
+    assertComparison(actual, expected, message, 'notDeepStrictEqual', deepStrictNotEqualValues, arguments.length);
 }
 
 function expectedErrorKeys(error: object): string[] {
@@ -369,7 +397,7 @@ function throwMatcherFailure(actual: unknown, expected: AssertPredicate, message
         message: matcherMessage(message),
         operator: 'throws',
         generatedMessage: !message,
-        stackStartFn: throwMatcherFailure as AssertCallable,
+        stackStartFn: throwMatcherFailure,
     });
 }
 
