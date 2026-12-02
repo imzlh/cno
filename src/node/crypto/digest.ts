@@ -105,13 +105,13 @@ export function createHash(algorithm: string, options?: TransformOptions & { out
         throw new RangeError('outputLength is only supported for SHAKE hash algorithms');
     }
     const shakeLength = options?.outputLength;
-    const oneshotAlgos: Record<string, (buf: Uint8Array) => ArrayBuffer> = {
-        shake128: buf => crypto.shake128(buf, shakeLength),
-        shake256: buf => crypto.shake256(buf, shakeLength),
-    };
     const factory = streamingHashFactories[a];
     if (factory) return new HashImpl(factory(), options);
-    const fn = oneshotAlgos[a];
+    const fn = a === 'shake128'
+        ? (buf: Uint8Array) => crypto.shake128(buf, shakeLength)
+        : a === 'shake256'
+            ? (buf: Uint8Array) => crypto.shake256(buf, shakeLength)
+            : undefined;
     if (fn) return new HashImpl(bufferedDigest(fn), options);
     throw new Error(`Unsupported hash algorithm: ${algorithm}`);
 }

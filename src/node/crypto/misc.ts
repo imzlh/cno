@@ -69,11 +69,7 @@ export function getHashes(): string[] {
 }
 
 export function getCiphers(): string[] {
-    return [
-        'aes-128-cbc', 'aes-192-cbc', 'aes-256-cbc',
-        'aes-128-ecb', 'aes-192-ecb', 'aes-256-ecb',
-        'aes-128-gcm', 'aes-192-gcm', 'aes-256-gcm',
-    ];
+    return Object.keys(CIPHER_INFO);
 }
 
 const CIPHER_INFO: Record<string, CipherInfo> = {

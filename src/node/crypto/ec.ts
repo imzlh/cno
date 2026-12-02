@@ -102,14 +102,12 @@ function encodeEcdhOutput(data: ArrayBuffer | Uint8Array, encoding?: string): Bu
 }
 
 export class ECDH {
-    private readonly curve: EcdhCurve;
     private readonly native: EcdhNative;
     private privateKey?: Uint8Array;
     private publicKey?: Uint8Array;
 
     constructor(curve: string) {
-        this.curve = resolveEcdhCurve(curve);
-        this.native = ecdhNative(this.curve);
+        this.native = ecdhNative(resolveEcdhCurve(curve));
     }
 
     static convertKey(key: BinaryInput, curve: string, inputEncoding?: string, outputEncoding?: string, format?: EcdhPointFormat): Buffer | string {
