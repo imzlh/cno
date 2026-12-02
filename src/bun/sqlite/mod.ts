@@ -6,6 +6,7 @@
  * those differences here instead of making the Node adapter serve two APIs.
  */
 
+import { arrayBufferViewBytes, rawBufferByteLength } from '../../utils/bytes';
 import type { Changes, DatabaseOptions } from 'bun:sqlite';
 
 export type { Changes, DatabaseOptions };
@@ -129,60 +130,31 @@ function unsupported(name: string): never {
 }
 
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
-const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get!;
-const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'undefined'
-    ? undefined
-    : Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')!.get!;
+const typedArrayTagGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag)!.get!;
 const emptyBlob = new Uint8Array(0);
 
-function bytesFromView(
-    value: unknown,
-    bufferGetter: (this: unknown) => ArrayBufferLike,
-    offsetGetter: (this: unknown) => number,
-    lengthGetter: (this: unknown) => number,
-): Uint8Array | undefined {
-    let buffer: ArrayBufferLike;
+function isBinaryView(value: unknown): value is ArrayBufferView {
+    if (value === null || typeof value !== 'object') return false;
     try {
-        buffer = Reflect.apply(bufferGetter, value, []);
+        return Reflect.apply(typedArrayTagGetter, value, []) !== undefined || engine.isDataView(value);
     } catch {
-        return undefined;
+        return false;
     }
-
-    try {
-        const byteLength = Reflect.apply(lengthGetter, value, []);
-        if (byteLength === 0) return emptyBlob;
-        return new Uint8Array(buffer, Reflect.apply(offsetGetter, value, []), byteLength);
-    } catch {
-        // Detached and out-of-bounds views bind as an empty BLOB in Bun.
-        return emptyBlob;
-    }
-}
-
-function bytesFromBuffer(
-    value: unknown,
-    lengthGetter: (this: unknown) => number,
-): Uint8Array | undefined {
-    let byteLength: number;
-    try {
-        byteLength = Reflect.apply(lengthGetter, value, []);
-    } catch {
-        return undefined;
-    }
-    if (byteLength === 0) return emptyBlob;
-    return new Uint8Array(value as ArrayBufferLike, 0, byteLength);
 }
 
 function asBlob(value: unknown): Uint8Array | undefined {
-    return bytesFromView(value, typedArrayBuffer, typedArrayByteOffset, typedArrayByteLength)
-        ?? bytesFromView(value, dataViewBuffer, dataViewByteOffset, dataViewByteLength)
-        ?? bytesFromBuffer(value, arrayBufferByteLength)
-        ?? (sharedArrayBufferByteLength && bytesFromBuffer(value, sharedArrayBufferByteLength));
+    if (isBinaryView(value)) {
+        try {
+            const bytes = arrayBufferViewBytes(value);
+            return bytes.byteLength === 0 ? emptyBlob : bytes;
+        } catch {
+            return emptyBlob;
+        }
+    }
+    const byteLength = rawBufferByteLength(value);
+    if (byteLength === undefined) return undefined;
+    if (byteLength === 0) return emptyBlob;
+    return new Uint8Array(value as ArrayBufferLike, 0, byteLength);
 }
 
 function isBindingRecord(value: unknown): value is BindingRecord {

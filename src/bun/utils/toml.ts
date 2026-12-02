@@ -1,10 +1,9 @@
-import { sanitizeSurrogates, utf8Decode } from '../../utils/bytes';
+import { rawBufferByteLength, sanitizeSurrogates, utf8Decode } from '../../utils/bytes';
 import { blobBytesOf } from '../blob-intrinsics';
 import { isBunFile } from '../file';
 
 type BrandGetter<T> = (this: unknown) => T;
 
-const arrayBufferByteLengthGetter = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get! as BrandGetter<number>;
 const sharedArrayBufferByteLengthGetter = typeof SharedArrayBuffer === 'function'
     ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get as BrandGetter<number> | undefined
     : undefined;
@@ -27,19 +26,6 @@ function hasSharedArrayBufferSlot(value: unknown): value is SharedArrayBuffer {
         return true;
     } catch {
         return false;
-    }
-}
-
-function rawBufferByteLength(value: unknown): number | undefined {
-    try {
-        return Reflect.apply(arrayBufferByteLengthGetter, value, []);
-    } catch {
-        if (!sharedArrayBufferByteLengthGetter) return undefined;
-        try {
-            return Reflect.apply(sharedArrayBufferByteLengthGetter, value, []);
-        } catch {
-            return undefined;
-        }
     }
 }
 
