@@ -261,7 +261,7 @@ for (const name of [
     if (descriptor) Object.defineProperty(SubprocessImpl.prototype, name, { ...descriptor, enumerable: true });
 }
 
-function spawnImpl(input: unknown, options?: unknown): BunSubprocess {
+export const spawn = ((input: unknown, options: unknown = undefined): BunSubprocess => {
     const parsed = parseSpawn(input, options);
     try {
         const native = processBinding.spawn(parsed.command, { ...nativeOptions(parsed), argv0: parsed.argv0 });
@@ -269,9 +269,9 @@ function spawnImpl(input: unknown, options?: unknown): BunSubprocess {
     } catch (error) {
         throw normalizeErrnoError(error, 'posix_spawn', parsed.command[0]);
     }
-}
+}) as BunSpawnFunction;
 
-function spawnSyncImpl(input: unknown, options?: unknown): BunSyncSubprocess {
+export const spawnSync = ((input: unknown, options: unknown = undefined): BunSyncSubprocess => {
     const parsed = parseSpawnSync(input, options);
     const command = parsed.command[0]!;
     assertSyncExecutable(command, parsed.cwd, parsed.env);
@@ -297,12 +297,7 @@ function spawnSyncImpl(input: unknown, options?: unknown): BunSyncSubprocess {
     output.resourceUsage = result.resourceUsage;
     output.pid = result.pid;
     return output as unknown as BunSyncSubprocess;
-}
-
-export const spawn = ((input: unknown, options: unknown = undefined) =>
-    spawnImpl(input, options)) as BunSpawnFunction;
-export const spawnSync = ((input: unknown, options: unknown = undefined) =>
-    spawnSyncImpl(input, options)) as BunSpawnSyncFunction;
+}) as BunSpawnSyncFunction;
 
 export type { BunSpawnOptions, BunSubprocess, BunSyncSubprocess } from './types';
 export { FileSink } from './streams';

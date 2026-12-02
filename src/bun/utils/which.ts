@@ -13,10 +13,6 @@ function toStringValue(value: unknown): string {
     return String(value);
 }
 
-function currentDirectory(): string {
-    return os.cwd;
-}
-
 function isExecutableFile(path: string): boolean {
     try {
         if (!fs.stat(path).isFile) return false;
@@ -56,7 +52,7 @@ export const which = (command: string, options: WhichOptions = {}): string | nul
         ? getEnv('PATH') ?? getEnv('Path') ?? ''
         : toStringValue(pathOption);
     const cwdOption = optionObject.cwd;
-    const processCwd = currentDirectory();
+    const processCwd = os.cwd;
     const cwdValue = cwdOption == null ? processCwd : toStringValue(cwdOption);
     const cwd = isWindows ? resolvePath(cwdValue, processCwd) : cwdValue;
 

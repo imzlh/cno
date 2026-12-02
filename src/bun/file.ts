@@ -799,14 +799,14 @@ export class BunFile extends Blob implements BunFileLike {
             if (bodyInput.body) {
                 return this.#backing.kind === 'path'
                     ? writeStream(this.#backing.path, bodyInput.body, {})
-                    : writeBorrowedStream(this.#backing.fd, bodyInput.body);
+                    : writeDirectStream(this.#backing.fd, bodyInput.body);
             }
             return write(this, '');
         }
         if (isReadableStream(data)) {
             return this.#backing.kind === 'path'
                 ? writeStream(this.#backing.path, data, {})
-                : writeBorrowedStream(this.#backing.fd, data);
+                : writeDirectStream(this.#backing.fd, data);
         }
         if (data == null) throw new TypeError('Bun.file.write: missing input');
         if (typeof data !== 'string' && !arrayIsArray(data) && !arrayBufferIsView(data) && !isArrayBufferLike(data)
@@ -900,14 +900,20 @@ function writeBorrowedBytes(fd: number, bytes: Uint8Array<ArrayBuffer>): number 
     return written;
 }
 
-async function writeBorrowedStream(fd: number, stream: ReadableStream): Promise<number> {
+async function writeDirectStream(destination: number | StdioFile, stream: ReadableStream): Promise<number> {
     const reader = stream.getReader();
     let written = 0;
     try {
         while (true) {
             const next = await reader.read();
-            if (next.done) break;
-            written += writeBorrowedBytes(fd, await inputBytes(next.value));
+            if (typeof destination === 'number') {
+                if (next.done) break;
+                written += writeBorrowedBytes(destination, await inputBytes(next.value));
+            } else {
+                const { value, done } = next;
+                if (done) break;
+                written += await destination.write(value as string | ArrayBufferView | ArrayBufferLike | Blob);
+            }
         }
         return written;
     } catch (error) {
@@ -970,29 +976,6 @@ async function writeStream(
     }
 }
 
-/**
- * Stream a Request body into a fixed stdio descriptor chunk by chunk. Unlike
- * file destinations there is no staging file or truncation: each read chunk is
- * written through immediately, and a mid-stream failure cancels the body.
- */
-async function writeStdioStream(stdio: StdioFile, stream: ReadableStream): Promise<number> {
-    const reader = stream.getReader();
-    let written = 0;
-    try {
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            written += await stdio.write(value as string | ArrayBufferView | ArrayBufferLike | Blob);
-        }
-        return written;
-    } catch (error) {
-        await reader.cancel(error).catch(() => {});
-        throw error;
-    } finally {
-        reader.releaseLock();
-    }
-}
-
 export async function write(
     destination: string | URL | number | BunFile | StdioFile,
     input: BunWriteInput,
@@ -1007,7 +990,7 @@ export async function write(
             }
             // Bodyless Requests truncate files; for pipes they simply write nothing.
             if (!bodyInput.body) return 0;
-            return writeStdioStream(stdio, bodyInput.body);
+            return writeDirectStream(stdio, bodyInput.body);
         }
         // mode/createPath are file-path concepts; Bun ignores them for pipes.
         if (bodyInput?.kind === 'Response' || isReadableStream(input)) {
@@ -1031,16 +1014,16 @@ export async function write(
             if (bodyInput.bodyUsed || bodyInput.body?.locked) {
                 throw new TypeError(`Bun.write: ${bodyInput.kind} body is already used or locked`);
             }
-            return bodyInput.body ? writeBorrowedStream(borrowedFd, bodyInput.body) : 0;
+            return bodyInput.body ? writeDirectStream(borrowedFd, bodyInput.body) : 0;
         }
         if (isBlob(input)) {
             const source = fileBackings.get(input);
             if (source?.kind === 'fd' && source.fd === borrowedFd) {
                 return writeStream(borrowedFd, blobInputStream(input), {});
             }
-            return writeBorrowedStream(borrowedFd, blobInputStream(input));
+            return writeDirectStream(borrowedFd, blobInputStream(input));
         }
-        if (isReadableStream(input)) return writeBorrowedStream(borrowedFd, input);
+        if (isReadableStream(input)) return writeDirectStream(borrowedFd, input);
         const bytes = await inputBytes(normalizeWriteInput(input));
         return writeBorrowedBytes(borrowedFd, bytes);
     }

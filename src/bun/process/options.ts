@@ -118,7 +118,7 @@ function isStaticInput(value: unknown): value is StaticInput {
         || (typeof ReadableStream !== 'undefined' && value instanceof ReadableStream);
 }
 
-function readableMode(value: unknown, fallback: ReadableMode, slot: 1 | 2): ReadableMode {
+function readableMode(value: unknown, fallback: ReadableMode): ReadableMode {
     if (value === undefined) return fallback;
     if (value === null) return 'ignore';
     if (value === 'pipe' || value === 'inherit' || value === 'ignore') return value;
@@ -147,9 +147,6 @@ function stdioModes(
     options: OptionsRecord,
     kind: SpawnKind,
 ): { stdin: WritableMode; stdout: ReadableMode; stderr: ReadableMode } {
-    const defaults = kind === 'spawn'
-        ? { stdin: 'ignore' as const, stdout: 'pipe' as const, stderr: 'inherit' as const }
-        : { stdin: 'ignore' as const, stdout: 'pipe' as const, stderr: 'pipe' as const };
     const stdio = options.stdio;
     if (stdio !== undefined && stdio !== null && !Array.isArray(stdio)) {
         throw codedTypeError('stdio must be an array');
@@ -158,9 +155,9 @@ function stdioModes(
     const stdout = Array.isArray(stdio) && stdio.length > 1 ? stdio[1] : options.stdout;
     const stderr = Array.isArray(stdio) && stdio.length > 2 ? stdio[2] : options.stderr;
     return {
-        stdin: writableMode(stdin, defaults.stdin),
-        stdout: readableMode(stdout, defaults.stdout, 1),
-        stderr: readableMode(stderr, defaults.stderr, 2),
+        stdin: writableMode(stdin, 'ignore'),
+        stdout: readableMode(stdout, 'pipe'),
+        stderr: readableMode(stderr, kind === 'spawn' ? 'inherit' : 'pipe'),
     };
 }
 
