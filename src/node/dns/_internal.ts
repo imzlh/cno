@@ -3,6 +3,7 @@
  */
 
 import { toErrnoException } from '../_internal/errno';
+import { describeReceived } from '../_internal/errors';
 import { errnoCode, errnoName, errorCode } from '../../utils/errno';
 
 const dns = import.meta.use('dns');
@@ -346,9 +347,14 @@ export function getAddressFamily(address: string): 0 | 4 | 6 {
 }
 
 export function validateLookupServiceAddress(address: unknown): asserts address is string {
-    if (typeof address === 'string' && getAddressFamily(address) !== 0) return;
+    if (typeof address !== 'string') {
+        throw invalidArgType(
+            `The "address" argument must be of type string. Received ${describeReceived(address)}`,
+        );
+    }
+    if (getAddressFamily(address) !== 0) return;
     throw invalidArgValue(
-        `The argument 'address' is invalid. Received ${typeof address === 'string' ? `'${address}'` : String(address)}`,
+        `The argument 'address' is invalid. Received '${address}'`,
     );
 }
 
