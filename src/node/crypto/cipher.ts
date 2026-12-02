@@ -215,11 +215,7 @@ export function gcmEncrypt(
     const ivBuf = toBuffer(iv);
     const plaintextBuf = toBuffer(plaintext);
     const aadBuf = aad ? toBuffer(aad) : undefined;
-    const result = crypto.gcmEncrypt(keyBuf, ivBuf, plaintextBuf, aadBuf, tagLength);
-    return {
-        ciphertext: result.ciphertext,
-        tag: result.tag,
-    };
+    return crypto.gcmEncrypt(keyBuf, ivBuf, plaintextBuf, aadBuf, tagLength);
 }
 
 export function gcmDecrypt(
@@ -234,11 +230,7 @@ export function gcmDecrypt(
     const ciphertextBuf = toBuffer(ciphertext);
     const tagBuf = toBuffer(tag);
     const aadBuf = aad ? toBuffer(aad) : undefined;
-    const result = crypto.gcmDecrypt(keyBuf, ivBuf, ciphertextBuf, tagBuf, aadBuf);
-    return {
-        plaintext: result.plaintext,
-        verified: result.verified,
-    };
+    return crypto.gcmDecrypt(keyBuf, ivBuf, ciphertextBuf, tagBuf, aadBuf);
 }
 
 export function aes128CbcEncrypt(
