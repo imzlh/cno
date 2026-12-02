@@ -275,6 +275,17 @@ export class CookieMap implements Iterable<[string, string]> {
         this.#changed.set(name, cookie);
     }
 
+    #removeCookies(name: string): boolean {
+        let removedAny = false;
+        for (let index = this.#cookies.length - 1; index >= 0; index--) {
+            if (this.#cookies[index].name === name) {
+                this.#cookies.splice(index, 1);
+                removedAny = true;
+            }
+        }
+        return removedAny;
+    }
+
     constructor(init?: string[][] | Record<string, string> | string) {
         cookieMapInstances.add(this);
         if (init === undefined || init === null) return;
@@ -337,22 +348,13 @@ export class CookieMap implements Iterable<[string, string]> {
         }
         const index = this.#cookies.findIndex(current => current.name === cookie.name);
         if (cookie.value === '') {
-            let removedAny = false;
-            for (let i = this.#cookies.length - 1; i >= 0; i--) {
-                if (this.#cookies[i].name === cookie.name) {
-                    this.#cookies.splice(i, 1);
-                    removedAny = true;
-                }
-            }
-            if (removedAny) this.#iterationSource.deletions++;
+            if (this.#removeCookies(cookie.name)) this.#iterationSource.deletions++;
         } else {
             // Bun lists newly changed cookies before untouched constructor entries,
             // including when an existing name is updated.
             if (index < 0) this.#cookies.unshift(cookie);
             else {
-                for (let i = this.#cookies.length - 1; i >= 0; i--) {
-                    if (this.#cookies[i].name === cookie.name) this.#cookies.splice(i, 1);
-                }
+                this.#removeCookies(cookie.name);
                 this.#cookies.unshift(cookie);
             }
         }
@@ -395,14 +397,7 @@ export class CookieMap implements Iterable<[string, string]> {
             httpOnly: false,
             partitioned: false,
         };
-        let removedAny = false;
-        for (let i = this.#cookies.length - 1; i >= 0; i--) {
-            if (this.#cookies[i].name === name) {
-                this.#cookies.splice(i, 1);
-                removedAny = true;
-            }
-        }
-        if (removedAny) this.#iterationSource.deletions++;
+        if (this.#removeCookies(name)) this.#iterationSource.deletions++;
         this.#markChanged(name, removed);
     }
 
