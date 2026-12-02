@@ -225,18 +225,7 @@ ChildProcessImpl.prototype._createWritable = function _createWritable(this: Chil
     });
 };
 
-ChildProcessImpl.prototype._createReadable = function _createReadable(this: ChildProcessImpl, pipe: CModuleStreams.Pipe): Readable {
-    const readable = new Readable({
-        read() {
-            startPipeReadQuietly(pipe);
-        },
-        destroy(error: Error | null, callback: (error?: Error | null) => void) {
-            clearHeldPipeBytes(readable);
-            try { pipe.close(); } catch { /* already closed by the exiting child */ }
-            callback(error);
-        },
-    });
-
+function attachPipeReader(readable: Readable | Duplex, pipe: CModuleStreams.Pipe): void {
     // Use callback-based read: pipe.onread pushes data into the Readable buffer.
     // The chunk is delivered without re-entering _read() — see deliverPipeChunk.
     pipe.onread = (data: Uint8Array | null | undefined, err?: unknown) => {
@@ -255,6 +244,20 @@ ChildProcessImpl.prototype._createReadable = function _createReadable(this: Chil
     // Enter flowing mode so delivered chunks reach 'data' immediately.
     // Must be after onread is set — resume() calls _read() → startRead().
     readable.resume();
+}
+
+ChildProcessImpl.prototype._createReadable = function _createReadable(this: ChildProcessImpl, pipe: CModuleStreams.Pipe): Readable {
+    const readable = new Readable({
+        read() {
+            startPipeReadQuietly(pipe);
+        },
+        destroy(error: Error | null, callback: (error?: Error | null) => void) {
+            clearHeldPipeBytes(readable);
+            try { pipe.close(); } catch { /* already closed by the exiting child */ }
+            callback(error);
+        },
+    });
+    attachPipeReader(readable, pipe);
     return readable;
 };
 
@@ -276,20 +279,7 @@ ChildProcessImpl.prototype._createDuplex = function _createDuplex(this: ChildPro
         },
     });
 
-    pipe.onread = (data: Uint8Array | null | undefined, err?: unknown) => {
-        if (err) {
-            duplex.destroy(normalizeErrnoError(err));
-            return;
-        }
-        if (data === null || data === undefined) {
-            duplex.push(null);
-            stopPipeReadQuietly(pipe);
-            return;
-        }
-        deliverPipeChunk(duplex, pipe, data);
-    };
-
-    duplex.resume();
+    attachPipeReader(duplex, pipe);
     return duplex;
 };
 
