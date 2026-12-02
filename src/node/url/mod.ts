@@ -615,6 +615,7 @@ export function domainToASCII(domain: string): string {
 export function domainToUnicode(domain: string): string {
     let input = String(domain);
     if (input === '') return '';
+    if (/^\[[0-9A-Fa-f:.]+\]$/.test(input)) return input;
 
     input = stripDomainSuffix(input);
     if (input === '') return '';
