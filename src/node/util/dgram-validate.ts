@@ -3,9 +3,9 @@
  * multicast and buffer-size paths, which expose the same checks to Node users.
  */
 
-const engine = import.meta.use('engine');
-
 import { errnoCode } from '../../utils/errno';
+
+const engine = import.meta.use('engine');
 
 type CodedError<T extends Error> = T & { code: string };
 
@@ -52,14 +52,6 @@ export function notRunning(): Error & { code: string } {
     return makeError('Not running', 'ERR_SOCKET_DGRAM_NOT_RUNNING');
 }
 
-function formatNumber(value: number): string {
-    if (value === 0) return Object.is(value, -0) ? '-0' : '0';
-    if (Number.isNaN(value)) return 'NaN';
-    if (value === Infinity) return 'Infinity';
-    if (value === -Infinity) return '-Infinity';
-    return String(value);
-}
-
 /**
  * Node's internal `determineSpecificType()`, used verbatim in its
  * argument-validation messages: primitives are rendered as
@@ -76,7 +68,7 @@ export function determineSpecificType(value: unknown): string {
             return shown.includes("'") ? `type string (${JSON.stringify(shown)})` : `type string ('${shown}')`;
         }
         case 'number':
-            return `type number (${formatNumber(value)})`;
+            return `type number (${Object.is(value, -0) ? '-0' : String(value)})`;
         case 'bigint':
             return `type bigint (${String(value)}n)`;
         case 'symbol':

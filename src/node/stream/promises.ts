@@ -2,28 +2,12 @@ import { Stream, Readable, Writable } from './mod';
 
 type PipelineStreamArg = Stream | ((source: Readable) => unknown);
 type PipelineOptions = { signal?: AbortSignal };
-type WebClosedController = {
-    _addClosedCallback(resolve: () => void, reject: (reason?: unknown) => void): void;
-};
 
 function isPipelineOptions(value: unknown): value is PipelineOptions {
     return typeof value === 'object'
         && value !== null
         && 'signal' in value
         && Reflect.get(value, 'signal') instanceof AbortSignal;
-}
-
-function webClosedController(value: unknown): WebClosedController | null {
-    if (
-        !(value instanceof globalThis.ReadableStream) &&
-        !(value instanceof globalThis.WritableStream)
-    ) return null;
-    const controller = Reflect.get(value, '_controller');
-    if (!controller || (typeof controller !== 'object' && typeof controller !== 'function')) return null;
-    const addClosedCallback = Reflect.get(controller, '_addClosedCallback');
-    return typeof addClosedCallback === 'function'
-        ? { _addClosedCallback: (resolve, reject) => addClosedCallback.call(controller, resolve, reject) }
-        : null;
 }
 
 function isReadableLike(value: unknown): value is Readable {
@@ -350,10 +334,13 @@ export async function finished(
             (readable && stream instanceof globalThis.ReadableStream) ||
             (writable && stream instanceof globalThis.WritableStream)
         ) {
-            const controller = webClosedController(stream);
-            if (controller) {
-                controller._addClosedCallback(() => done(), (reason) => done(reportErrors ? reason : undefined));
-                return;
+            const controller = Reflect.get(stream, '_controller');
+            if (controller && (typeof controller === 'object' || typeof controller === 'function')) {
+                const addClosedCallback = Reflect.get(controller, '_addClosedCallback');
+                if (typeof addClosedCallback === 'function') {
+                    addClosedCallback.call(controller, () => done(), (reason: unknown) => done(reportErrors ? reason : undefined));
+                    return;
+                }
             }
         }
 

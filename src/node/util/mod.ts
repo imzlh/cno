@@ -93,14 +93,12 @@ const POSIX_SIGNALS: Record<string, number> = {
 };
 
 export function convertProcessSignalToExitCode(signal: NodeJS.Signals): number {
-    if (typeof signal !== 'string') {
-        const error = new TypeError(`The argument 'signalCode' is invalid. Received ${String(signal)}`) as TypeError & { code: string };
-        error.code = 'ERR_INVALID_ARG_VALUE';
-        throw error;
-    }
-    const signalNumber = signalBinding?.signals[signal] ?? POSIX_SIGNALS[signal];
+    const signalNumber = typeof signal === 'string'
+        ? signalBinding?.signals[signal] ?? POSIX_SIGNALS[signal]
+        : undefined;
     if (typeof signalNumber !== 'number') {
-        const error = new TypeError(`The argument 'signalCode' is invalid. Received '${signal}'`) as TypeError & { code: string };
+        const received = typeof signal === 'string' ? `'${signal}'` : String(signal);
+        const error = new TypeError(`The argument 'signalCode' is invalid. Received ${received}`) as TypeError & { code: string };
         error.code = 'ERR_INVALID_ARG_VALUE';
         throw error;
     }
@@ -767,15 +765,6 @@ function assertMimeToken(kind: string, value: string): void {
     }
 }
 
-function assertMimeParamValue(value: string): void {
-    for (let i = 0; i < value.length; i++) {
-        const code = value.charCodeAt(i);
-        if (code === 0x0a || code === 0x0d) {
-            throw new TypeError(`Invalid MIME parameter value: ${value}`);
-        }
-    }
-}
-
 function splitMimeSections(value: string): string[] {
     const sections: string[] = [];
     let start = 0;
@@ -856,7 +845,7 @@ export class MIMEParams {
         const name = String(key).toLowerCase();
         assertMimeToken('parameter name', name);
         const next = String(value);
-        assertMimeParamValue(next);
+        if (/[\r\n]/.test(next)) throw new TypeError(`Invalid MIME parameter value: ${next}`);
         this.#map.set(name, next);
     }
 

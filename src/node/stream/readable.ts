@@ -14,6 +14,7 @@ import {
     resumeReadable,
     setReadableEncoding,
     addReadableLength,
+    asError,
     collectReadableToArray,
     createInvalidChunkError,
     createNullWriteError,
@@ -178,11 +179,11 @@ Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknow
             void closeIterator(originalError).then(
                 () => callback(originalError),
                 cleanupError => {
+                    const error = asError(cleanupError);
                     if (!originalError || originalError === cleanupError) {
-                        callback(cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError)));
+                        callback(error);
                         return;
                     }
-                    const error = cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError));
                     callback(Object.assign(new AggregateError([error, originalError], error.message), { code: (error as Error & { code?: string }).code }));
                 },
             );
@@ -191,7 +192,7 @@ Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknow
             try {
                 originalDestroy.call(this, error, finish);
             } catch (thrown) {
-                finish(thrown instanceof Error ? thrown : new Error(String(thrown)));
+                finish(asError(thrown));
             }
         } else {
             finish(error);
@@ -218,7 +219,7 @@ Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknow
                 readable.push(value);
             }
         } catch (err) {
-            readable.destroy(err instanceof Error ? err : new Error(String(err)));
+            readable.destroy(asError(err));
         } finally {
             reading = false;
         }

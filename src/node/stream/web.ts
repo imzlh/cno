@@ -1,14 +1,11 @@
 import { Readable, Writable, Duplex, destroy as destroyStream, isWritable } from './mod';
 import * as nodeBuffer from '../buffer';
+import { asError } from './_shared';
 
 const { Buffer } = nodeBuffer;
 
 function getGlobal<K extends keyof typeof globalThis>(name: K): (typeof globalThis)[K] {
     return Reflect.get(globalThis, name) as (typeof globalThis)[K];
-}
-
-function asError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }
 
 // Re-exports of Web Streams globals (for named imports)
@@ -177,7 +174,7 @@ export function writableToWeb(writable: Writable): WritableStream {
 
     // Rejects as soon as the Node writable errors or closes early, so a web
     // writer never waits on a stream that can no longer make progress.
-    const guard = <T>(body: (resolve: () => void, reject: (err: Error) => void) => void): Promise<T | void> =>
+    const guard = (body: (resolve: () => void, reject: (err: Error) => void) => void): Promise<void> =>
         new Promise<void>((resolve, reject) => {
             let settled = false;
             const cleanup = () => {
@@ -245,16 +242,8 @@ export function duplexToWeb(duplex: Duplex): { readable: ReadableStream; writabl
 // Converts a Web TransformStream / {readable,writable} into a Node.js Duplex
 
 export function duplexFromWeb(webDuplex: TransformStream | { readable: ReadableStream; writable: WritableStream }, options?: { allowHalfOpen?: boolean; highWaterMark?: number }): Duplex {
-    let webReadable: ReadableStream;
-    let webWritable: WritableStream;
-
-    if (webDuplex instanceof TransformStream) {
-        webReadable = webDuplex.readable;
-        webWritable = webDuplex.writable;
-    } else {
-        webReadable = webDuplex.readable;
-        webWritable = webDuplex.writable;
-    }
+    const webReadable = webDuplex.readable;
+    const webWritable = webDuplex.writable;
 
     const reader = webReadable.getReader();
     const writer = webWritable.getWriter();

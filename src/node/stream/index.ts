@@ -39,10 +39,6 @@ function isPipelineOptions(value: unknown): value is PipelineOptionsLike {
     return !!value && typeof value === 'object' && 'signal' in value;
 }
 
-function isFinishedOptions(value: FinishedOptions | StreamCallback | undefined): value is FinishedOptions | undefined {
-    return value === undefined || typeof value !== 'function';
-}
-
 function lastPipelineStream(args: unknown[]): unknown {
     for (let i = args.length - 1; i >= 0; i--) {
         if (!isPipelineOptions(args[i])) return args[i];
@@ -68,11 +64,8 @@ export function finished(
     options?: FinishedOptions | StreamCallback,
     callback?: StreamCallback
 ): Stream | globalThis.ReadableStream | globalThis.WritableStream {
-    let cb = callback;
-    const opts = isFinishedOptions(options) ? options : undefined;
-    if (typeof options === 'function') {
-        cb = options;
-    }
+    const cb = typeof options === 'function' ? options : callback;
+    const opts = typeof options === 'function' ? undefined : options;
     assertCallback('callback', cb);
     const promise = streamPromises.finished(streamInstance, opts);
     promise.then(

@@ -73,11 +73,10 @@ async function readAll(stream: Consumable): Promise<InstanceType<typeof Buffer>>
                 else readable.removeListener?.(event, listener);
             };
             const onData = (chunk: unknown) => {
-                pending = pending.then(async () => {
+                const append = async () => {
                     chunks.push(await chunkToBuffer(chunk));
-                }, async () => {
-                    chunks.push(await chunkToBuffer(chunk));
-                });
+                };
+                pending = pending.then(append, append);
                 pending.catch(fail);
             };
             const onEnd = () => {
@@ -88,9 +87,7 @@ async function readAll(stream: Consumable): Promise<InstanceType<typeof Buffer>>
                     resolve(Buffer.concat(chunks));
                 }, fail);
             };
-            const onError = (err: unknown) => {
-                fail(err);
-            };
+            const onError = fail;
             readable.on('data', onData);
             readable.on('end', onEnd);
             readable.on('error', onError);
