@@ -4,10 +4,8 @@ import { setInterval, clearInterval, setImmediate } from '../timers';
 import { Buffer } from '../buffer';
 import { toErrnoException } from '../_internal/errno';
 import { BigIntStats, Stats, pathToString, toNodeStat, type PathLike } from './utils';
-import { nsasfs, nsfswatch } from './syspath';
+import { nsasfs as asfs, nsfswatch as fswatch } from './syspath';
 
-const fswatch = nsfswatch;
-const asfs = nsasfs;
 const engine = import.meta.use('engine');
 
 type WatchEncoding = BufferEncoding | 'buffer';

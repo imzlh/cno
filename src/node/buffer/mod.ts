@@ -22,8 +22,7 @@ function isTypedArrayView(view: ArrayBufferView): view is TypedArrayView {
 }
 
 function normalizeEncoding(encoding?: unknown): string | undefined {
-    if (!encoding) return 'utf8';
-    if (typeof encoding !== 'string') return 'utf8';
+    if (!encoding || typeof encoding !== 'string') return 'utf8';
     switch (encoding) {
         case 'utf8': case 'utf-8': return 'utf8';
         case 'ucs2': case 'ucs-2': case 'utf16le': case 'utf-16le': return 'utf16le';
@@ -479,7 +478,7 @@ export class Buffer extends Uint8Array {
             } catch (e) {
                 // The native check has no index or `.code`; describe the member
                 // Node-style only on the error path.
-                throw concatMemberError(list, e);
+                rethrowConcatError(list, e);
             }
             return bufferFromBytes(bytes);
         }
@@ -985,15 +984,13 @@ function bufferBoundsFor(what: 'offset' | 'length'): never {
 }
 
 // The native concat check cannot name the offending entry; only on the error path.
-function concatMemberError(list: readonly Uint8Array[], fallback: unknown): unknown {
+function rethrowConcatError(list: readonly Uint8Array[], fallback: unknown): never {
     for (let i = 0; i < list.length; i++) {
         if (!(list[i] instanceof Uint8Array)) {
-            try {
-                invalidArgInstance(`list[${i}]`, 'Buffer or Uint8Array', list[i]);
-            } catch (e) { return e; }
+            invalidArgInstance(`list[${i}]`, 'Buffer or Uint8Array', list[i]);
         }
     }
-    return fallback;
+    throw fallback;
 }
 
 function assertSize(size: number): void {

@@ -28,17 +28,13 @@ export interface HashClassConstructor<Self> {
     hash<T extends HashClassOutput>(input: HashClassInput, hashInto: T): T;
 }
 
-function bytesOfBuffer(value: ArrayBufferLike | ArrayBufferView): Uint8Array {
-    if (isRawBuffer(value)) return new Uint8Array(value);
-    const slots = viewSlots(value)!;
-    return new Uint8Array(slots.buffer, slots.byteOffset, slots.byteLength);
-}
-
 function inputBytes(input: unknown): Uint8Array {
     const text = stringValue(input);
     if (text !== undefined) return engine.encodeString(sanitizeSurrogates(text));
     if (typeof input === 'object' && input !== null) {
-        if (isRawBuffer(input) || viewSlots(input)) return bytesOfBuffer(input as ArrayBufferLike | ArrayBufferView);
+        if (isRawBuffer(input)) return new Uint8Array(input);
+        const slots = viewSlots(input);
+        if (slots) return new Uint8Array(slots.buffer, slots.byteOffset, slots.byteLength);
         if (isBunFile(input)) throw invalidArgType('File blob cannot be used here');
         const bytes = blobBytesOf(input);
         if (bytes) return bytes;

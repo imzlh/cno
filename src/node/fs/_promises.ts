@@ -26,9 +26,7 @@ import type { Stats, BigIntStats, Dirent, Directory, StatsFs } from './utils';
  
 const { readBufSize: READ_BUF_SIZE } = getTierLimits();
 
-import { nsfs, nsasfs, nsfswatch } from './syspath';
-const asfs = nsasfs;
-const fs = nsfs;
+import { nsfs as fs, nsasfs as asfs, nsfswatch } from './syspath';
 
 // File read/write
 

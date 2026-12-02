@@ -66,7 +66,6 @@ interface HttpOptions {
 
 const SLASHED_PROTOCOLS = new Set(['http:', 'https:', 'ftp:', 'gopher:', 'file:', 'ws:', 'wss:']);
 const HOSTLESS_PROTOCOLS = new Set(['javascript:']);
-const UNSAFE_AUTH = /[/?#]/g;
 
 function stringifyQuery(query: Record<string, unknown>): string {
     const pairs: string[] = [];
@@ -113,10 +112,6 @@ function safeDecode(value: string): string {
     } catch {
         return value;
     }
-}
-
-function encodeAuth(value: string): string {
-    return encodeURIComponent(value).replace(/%3A/gi, ':');
 }
 
 // Node brackets a colon-bearing hostname unless it is ALREADY bracketed at both
@@ -416,7 +411,7 @@ export function format(url: string | URL | UrlObject, options?: UrlFormatOptions
     // as a prefix of a NON-EMPTY host, so `{protocol:'http:',auth:'u:p'}`
     // formats as `http:` and drops the credentials entirely.
     const auth = url.auth
-        ? `${encodeAuth(String(url.auth)).replace(UNSAFE_AUTH, encodeURIComponent)}@`
+        ? `${encodeURIComponent(String(url.auth)).replace(/%3A/gi, ':')}@`
         : '';
     let host = '';
     if (url.host) {
@@ -528,10 +523,6 @@ function stripDomainSuffix(input: string): string {
 // forbidden host code points are disallowed. `! " $ & ' ( ) * + , ; = ` { } ~`
 // are all legal in a domain label, which Node's domainToASCII confirms.
 const DISALLOWED_DOMAIN_ASCII = /[\0-\x20\x7F#%/:<>?@[\\\]^|]/;
-
-function validAsciiLabel(label: string): boolean {
-    return !DISALLOWED_DOMAIN_ASCII.test(label);
-}
 
 // UTS-46 also disallows C1 controls, so an A-label decoding to them
 // (`xn--a` → U+0080) is not a valid domain.
@@ -662,7 +653,7 @@ export function domainToASCII(domain: string): string {
         if (/^xn--/i.test(label) && decodeALabel(label) === null) return '';
         if (/^[\x00-\x7F]+$/.test(label)) {
             // Node runs UTS-46 with VerifyDnsLength=false, so a long ASCII label passes.
-            if (!validAsciiLabel(label)) return '';
+            if (DISALLOWED_DOMAIN_ASCII.test(label)) return '';
             converted.push(label.toLowerCase());
         } else if (label === '') {
             converted.push('');
@@ -695,7 +686,7 @@ export function domainToUnicode(domain: string): string {
             if (decoded === null) return '';
             converted.push(decoded);
         } else {
-            if (/^[\x00-\x7F]*$/.test(label) && !validAsciiLabel(label)) return '';
+            if (/^[\x00-\x7F]*$/.test(label) && DISALLOWED_DOMAIN_ASCII.test(label)) return '';
             converted.push(label.toLowerCase());
         }
     }
@@ -741,9 +732,7 @@ function assertFileUrl(value: URL): void {
 function runtimeSpecToLocalPath(spec: string): string | null {
     try {
         const cts = getCtsBridge();
-        const specToLocalPath = cts && (typeof cts === 'object' || typeof cts === 'function')
-            ? Reflect.get(cts, 'specToLocalPath')
-            : undefined;
+        const specToLocalPath = cts && Reflect.get(cts, 'specToLocalPath');
         if (typeof specToLocalPath === 'function') {
             const path = Reflect.apply(specToLocalPath, cts, [spec]);
             return typeof path === 'string' ? path : null;

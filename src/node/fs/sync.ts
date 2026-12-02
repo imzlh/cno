@@ -13,9 +13,7 @@ import { Buffer } from '../buffer';
 
 const { readBufSize: READ_BUF_SIZE } = getTierLimits();
 
-import { nsfs, nsasfs } from './syspath';
-const fs = nsfs;
-const asfs = nsasfs;
+import { nsfs as fs, nsasfs as asfs } from './syspath';
 const engine = import.meta.use('engine');
 
 // File read/write

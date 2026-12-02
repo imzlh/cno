@@ -13,9 +13,7 @@ import { globPaths, validateGlobOptions, validateGlobPatterns, type GlobOptions,
 import { readvSync, writevSync } from './sync';
 import { Buffer } from '../buffer';
 
-import { nsfs, nsasfs } from './syspath';
-const fs = nsfs;
-const asfs = nsasfs;
+import { nsfs as fs, nsasfs as asfs } from './syspath';
 
 type NoParamCallback = (err: NodeJS.ErrnoException | null) => void;
 type OpendirCallback = (err: NodeJS.ErrnoException | null, dir?: Directory) => void;
@@ -69,15 +67,14 @@ function callbackFromPromise(
 
 function runSyncFsCallback(callback: unknown, syscall: string, operation: () => void): void {
     assertCallback(callback);
-    const cb = callback;
     queueMicrotask(() => {
         try {
             operation();
         } catch (err) {
-            cb(toSyncErrnoException(err, syscall));
+            callback(toSyncErrnoException(err, syscall));
             return;
         }
-        cb(null);
+        callback(null);
     });
 }
 

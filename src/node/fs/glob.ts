@@ -4,9 +4,7 @@ import { withCode } from '../_internal/errors';
 import { findClosingParen, splitAlternatives } from '../_internal/glob-match';
 
 const { basename, dirname, isAbsolute, join, relative, resolve, sep } = path;
-import { nsfs, nsasfs } from './syspath';
-const fs = nsfs;
-const asfs = nsasfs;
+import { nsfs as fs, nsasfs as asfs } from './syspath';
 
 export type GlobResult = string | import('fs').Dirent;
 export type GlobExclude = readonly string[] | ((entry: GlobResult) => boolean);
@@ -32,14 +30,12 @@ interface GlobPattern {
     trailingSlash: boolean;
 }
 
-interface SyncGlobEntry {
+interface GlobEntry {
     fullPath: string;
     output: string;
     dirent: import('fs').Dirent;
     directory: boolean;
 }
-
-interface AsyncGlobEntry extends SyncGlobEntry {}
 
 function invalidArgType(name: string, expected: string, value: unknown): TypeError & { code: string } {
     return withCode(
@@ -258,8 +254,7 @@ function createGlobPattern(pattern: string, cwd: string): GlobPattern | null {
     if (pattern === '') return null;
     const input = stripLeadingCurrent(normalizeGlobPath(pattern));
     const trailingSlash = input.endsWith('/');
-    const normalized = normalizeStaticParentSegments(trailingSlash ? input.replace(/\/+$/, '') : input);
-    const matchPattern = normalized;
+    const matchPattern = normalizeStaticParentSegments(trailingSlash ? input.replace(/\/+$/, '') : input);
     const parts = matchPattern.split('/');
     const firstMagic = parts.findIndex(hasMagic);
     let base: string;
@@ -277,7 +272,7 @@ function outputPath(fullPath: string, cwd: string, absolute: boolean): string {
     return absolute ? resolve(fullPath) : relative(cwd, fullPath) || '.';
 }
 
-function isExcluded(entry: SyncGlobEntry, options: ResolvedGlobOptions): boolean {
+function isExcluded(entry: GlobEntry, options: ResolvedGlobOptions): boolean {
     const exclude = options.exclude;
     if (!exclude) return false;
     if (typeof exclude === 'function') {
@@ -295,7 +290,7 @@ function isExcluded(entry: SyncGlobEntry, options: ResolvedGlobOptions): boolean
 function addResult(
     results: GlobResult[],
     seen: Set<string>,
-    entry: SyncGlobEntry,
+    entry: GlobEntry,
     globPattern: GlobPattern,
     options: ResolvedGlobOptions,
 ): void {
@@ -306,7 +301,7 @@ function addResult(
     results.push(options.withFileTypes ? entry.dirent : entry.output);
 }
 
-function syncEntry(fullPath: string, output: string, stat: CModuleFS.Stats | CModuleFS.DirEnt): SyncGlobEntry {
+function syncEntry(fullPath: string, output: string, stat: CModuleFS.Stats | CModuleFS.DirEnt): GlobEntry {
     let directory = stat.isDirectory;
     if (!directory && stat.isSymbolicLink) {
         try {
@@ -346,7 +341,7 @@ function scanSyncPattern(
         return;
     }
 
-    const walk = (entry: SyncGlobEntry, insideUnfollowedLink: boolean, ancestors: Set<string>) => {
+    const walk = (entry: GlobEntry, insideUnfollowedLink: boolean, ancestors: Set<string>) => {
         const excluded = entry.output !== '.' && isExcluded(entry, options);
         if (excluded) return;
         addResult(results, seen, entry, globPattern, options);
@@ -392,7 +387,7 @@ async function asyncEntry(
     fullPath: string,
     output: string,
     stat: CModuleAsyncFS.StatResult | CModuleAsyncFS.DirEnt,
-): Promise<AsyncGlobEntry> {
+): Promise<GlobEntry> {
     let directory = stat.isDirectory;
     if (!directory && stat.isSymbolicLink) {
         try {
@@ -433,7 +428,7 @@ async function scanAsyncPattern(
         return;
     }
 
-    const walk = async (entry: AsyncGlobEntry, insideUnfollowedLink: boolean, ancestors: Set<string>): Promise<void> => {
+    const walk = async (entry: GlobEntry, insideUnfollowedLink: boolean, ancestors: Set<string>): Promise<void> => {
         const excluded = entry.output !== '.' && isExcluded(entry, options);
         if (excluded) return;
         addResult(results, seen, entry, globPattern, options);

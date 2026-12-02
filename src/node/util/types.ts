@@ -26,11 +26,6 @@ function typedArrayTag(value: unknown): string | undefined {
     try { return Reflect.apply(typedArrayTagGetter, value, []); } catch { return undefined; }
 }
 
-function hasArrayBufferViewSlot(value: unknown): value is ArrayBufferView {
-    if (!value || typeof value !== 'object') return false;
-    return engine.isDataView(value) || typedArrayTag(value) !== undefined;
-}
-
 function hasSharedArrayBufferSlot(value: unknown): value is SharedArrayBuffer {
     if (!value || typeof value !== 'object' || !sharedArrayBufferByteLengthGetter) return false;
     try { Reflect.apply(sharedArrayBufferByteLengthGetter, value, []); return true; } catch { return false; }
@@ -42,7 +37,10 @@ export function isArrayBuffer(value: unknown): value is ArrayBuffer { return eng
 
 export function isArgumentsObject(value: unknown): value is IArguments { return engine.isArgumentsObject(value); }
 
-export function isArrayBufferView(value: unknown): value is ArrayBufferView { return hasArrayBufferViewSlot(value); }
+export function isArrayBufferView(value: unknown): value is ArrayBufferView {
+    if (!value || typeof value !== 'object') return false;
+    return engine.isDataView(value) || typedArrayTag(value) !== undefined;
+}
 
 export function isAsyncFunction(value: unknown): value is (...args: unknown[]) => Promise<unknown> { return engine.isAsyncFunction(value); }
 

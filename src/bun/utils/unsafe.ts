@@ -13,12 +13,9 @@ const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'function'
     ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get
     : undefined;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const uint8ByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
-const uint8ByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
-const uint8Buffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
-const uint16ByteLength = uint8ByteLength;
-const uint16ByteOffset = uint8ByteOffset;
-const uint16Buffer = uint8Buffer;
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
+const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
 const typedArrayTagGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag)!.get!;
 const emptyBytes = new Uint8ArrayConstructor();
 const emptyU16 = new Uint16ArrayConstructor();
@@ -73,14 +70,14 @@ function typedArrayTag(value: unknown): string {
 
 function byteView(value: unknown): Uint8Array {
     const tag = typedArrayTag(value);
-    const byteLength = slotValue(uint8ByteLength, value);
+    const byteLength = slotValue(typedArrayByteLength, value);
     if (tag && tag !== 'Uint16Array' && byteLength !== undefined) {
         if (byteLength === 0) return emptyBytes;
         const object = value as object;
-        const buffer = Reflect.apply(uint8Buffer, object, []);
+        const buffer = Reflect.apply(typedArrayBuffer, object, []);
         return new Uint8ArrayConstructor(
             buffer,
-            Reflect.apply(uint8ByteOffset, object, []),
+            Reflect.apply(typedArrayByteOffset, object, []),
             byteLength,
         );
     }
@@ -102,13 +99,13 @@ interface ArrayBufferToString {
 
 export const arrayBufferToString = ((buffer: unknown): string => {
     const tag = typedArrayTag(buffer);
-    const byteLength = slotValue(uint16ByteLength, buffer);
+    const byteLength = slotValue(typedArrayByteLength, buffer);
     if ((tag === 'Uint16Array' || tag === 'Int16Array') && byteLength !== undefined) {
         if (byteLength === 0) return engine.decodeU16String(emptyU16);
         const object = buffer as object;
         const source = new Uint16ArrayConstructor(
-            Reflect.apply(uint16Buffer, object, []),
-            Reflect.apply(uint16ByteOffset, object, []),
+            Reflect.apply(typedArrayBuffer, object, []),
+            Reflect.apply(typedArrayByteOffset, object, []),
             byteLength / 2,
         );
         return engine.decodeU16String(source);

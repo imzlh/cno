@@ -5,9 +5,7 @@ import { mkdirRecursive, mkdirRecursiveSync } from './utils';
 import { withCode } from '../_internal/errors';
 
 const { dirname, isAbsolute, join, parse, relative, resolve } = path;
-import { nsfs, nsasfs } from './syspath';
-const fs = nsfs;
-const asfs = nsasfs;
+import { nsfs as fs, nsasfs as asfs } from './syspath';
 
 interface CopyOptionsBase {
     dereference?: boolean;

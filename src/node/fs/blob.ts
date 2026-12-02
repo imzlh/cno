@@ -1,9 +1,7 @@
 import { decodeBuffer, pathToString, type PathLike } from './utils';
 import { withCode } from '../_internal/errors';
 
-import { nsfs, nsasfs } from './syspath';
-const fs = nsfs;
-const asfs = nsasfs;
+import { nsfs as fs, nsasfs as asfs } from './syspath';
 
 interface OpenAsBlobOptions {
     type?: string;

@@ -108,16 +108,7 @@ class Storage {
         this.log('Opening database:', this.options.path);
 
         const isMemory = this.options.path === ':memory:';
-        
-        let flags: number;
-        if (isMemory) {
-            flags = sqlite3.O_READWRITE | 
-                    sqlite3.O_CREATE | 
-                    sqlite3.O_MEMORY;
-        } else {
-            flags = sqlite3.O_READWRITE | 
-                    sqlite3.O_CREATE;
-        }
+        const flags = sqlite3.O_READWRITE | sqlite3.O_CREATE | (isMemory ? sqlite3.O_MEMORY : 0);
 
         try {
             this.db = sqlite3.open(this.options.path, flags);
@@ -303,12 +294,8 @@ class Storage {
             const oldValue = this.getItem(stringKey);
 
             // Check quota before writing
-            if (oldValue === null) {
-                this.checkQuota(size);
-            } else {
-                const oldSize = (stringKey.length + oldValue.length) * 2;
-                this.checkQuota(size - oldSize);
-            }
+            const oldSize = oldValue === null ? 0 : (stringKey.length + oldValue.length) * 2;
+            this.checkQuota(size - oldSize);
 
             // For INSERT OR REPLACE, we need to preserve created_at
             const createdTime = oldValue === null ? now : this.getCreatedTimeForUpdate(stringKey, now);
@@ -589,14 +576,11 @@ function createStorageProxy(storage: Storage): Storage {
         },
 
         getOwnPropertyDescriptor(target, prop) {
-            if (isHiddenStorageProp(prop)) {
-                const value = target.getItem(prop);
-                if (value === null) return undefined;
-                return { value, writable: true, enumerable: true, configurable: true };
+            if (!isHiddenStorageProp(prop)) {
+                const descriptor = Reflect.getOwnPropertyDescriptor(target, prop);
+                if (descriptor) return descriptor;
+                if (typeof prop !== 'string' || prop in target) return undefined;
             }
-            const descriptor = Reflect.getOwnPropertyDescriptor(target, prop);
-            if (descriptor) return descriptor;
-            if (typeof prop !== 'string' || prop in target) return undefined;
             const value = target.getItem(prop);
             if (value === null) return undefined;
             return { value, writable: true, enumerable: true, configurable: true };
