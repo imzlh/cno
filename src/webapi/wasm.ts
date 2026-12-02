@@ -2,7 +2,6 @@
 const wasmModule = import.meta.use('wasm');
 if (!wasmModule) throw new Error('WASM support is not available in this build');
 const wasm = wasmModule;
-const engine = import.meta.use('engine');
 
 type BufferSource = ArrayBuffer | ArrayBufferView;
 type WasmImportObject = Record<string, Record<string, unknown>>;
@@ -318,9 +317,8 @@ class Module {
 }
 
 class Memory {
-    _instance: CModuleWASM.Instance | null;
+    _instance: CModuleWASM.Instance;
     _index: number;
-    _buffer: ArrayBuffer | null;
     _maxPages: number | undefined;
 
     constructor(descriptor: { initial: number; maximum?: number; shared?: boolean }) {
@@ -346,45 +344,16 @@ class Memory {
         }
         this._instance = createMemoryOwner(initial, maximum);
         this._index = 0;
-        this._buffer = null;
         this._maxPages = maximum;
     }
 
-    private localBuffer(): ArrayBuffer {
-        if (!this._buffer) throw new RuntimeError('WebAssembly.Memory buffer has been detached');
-        return this._buffer;
-    }
-
     get buffer(): ArrayBuffer {
-        const instance = this._instance;
-        if (instance) {
-            return wrapWasmError(() => instance.memoryBufferAt(this._index));
-        }
-        return this.localBuffer();
+        return wrapWasmError(() => this._instance.memoryBufferAt(this._index));
     }
 
     grow(delta: number): number {
         const pages = toWasmPageCount(delta, 'delta');
-        const instance = this._instance;
-        if (instance) {
-            return wrapWasmError(() => instance.growMemoryAt(this._index, pages));
-        }
-        const oldBuffer = this.localBuffer();
-        const oldPages = oldBuffer.byteLength / 65536;
-        const newPages = oldPages + pages;
-        /* The JS API specifies a RangeError when the grow cannot be satisfied;
-         * returning -1 is the wasm `memory.grow` instruction's convention, not
-         * this method's, and made an over-max grow look like success to any
-         * caller that did not compare against -1. */
-        if (this._maxPages !== undefined && newPages > this._maxPages) {
-            throw new RangeError('failed to grow memory');
-        }
-        if (newPages > 65536) throw new RangeError('failed to grow memory');
-        const newBuffer = new ArrayBuffer(newPages * 65536);
-        new Uint8Array(newBuffer).set(new Uint8Array(oldBuffer));
-        engine.detachArrayBuffer(oldBuffer);
-        this._buffer = newBuffer;
-        return oldPages;
+        return wrapWasmError(() => this._instance.growMemoryAt(this._index, pages));
     }
     
     get [Symbol.toStringTag]() {
@@ -656,10 +625,7 @@ class Instance {
         for (const binding of pendingBindings) {
             binding.owner._instance = this._instance;
             binding.owner._index = binding.index;
-            if (binding.kind === 'memory') {
-                const memory = binding.owner as Memory;
-                memory._buffer = null;
-            } else if (binding.kind === 'table') {
+            if (binding.kind === 'table') {
                 (binding.owner as Table)._array = [];
             }
         }
@@ -892,7 +858,6 @@ function createExports(
                 const mem: Memory = Object.create(Memory.prototype);
                 mem._instance = instance;
                 mem._index = exp.externIndex;
-                mem._buffer = null;
                 const info = instance.memoryInfoAt(exp.externIndex);
                 mem._maxPages = info.maximumPages;
                 exported = mem;
