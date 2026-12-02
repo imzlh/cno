@@ -19,24 +19,24 @@ import type {
     BunSubprocess,
     BunSyncSubprocess,
     ParsedSpawnOptions,
+    ParsedSpawnSyncOptions,
     StaticInput,
 } from './types';
 
 const processBinding = import.meta.use('process');
 const timers = import.meta.use('timers');
 
-function nativeOptions(options: ParsedSpawnOptions, stdinPipe: boolean): CModuleProcess.SpawnOptions<false> {
+function nativeOptions(options: ParsedSpawnSyncOptions): CModuleProcess.SpawnOptions<false> {
     return {
         cwd: options.cwd,
         env: options.env,
         clearEnv: options.env !== undefined,
-        stdin: nativeMode(options.stdin, stdinPipe),
+        stdin: nativeMode(options.stdin),
         stdout: nativeMode(options.stdout),
         stderr: nativeMode(options.stderr),
         detached: options.detached,
         uid: options.uid,
         gid: options.gid,
-        argv0: options.argv0,
         background: options.windowsHide,
         windowsVerbatimArguments: options.windowsVerbatimArguments,
     };
@@ -263,12 +263,8 @@ for (const name of [
 
 function spawnImpl(input: unknown, options?: unknown): BunSubprocess {
     const parsed = parseSpawn(input, options);
-    const staticInput = parsed.stdin !== 'pipe'
-        && parsed.stdin !== 'ignore'
-        && parsed.stdin !== 'inherit'
-        && typeof parsed.stdin !== 'number';
     try {
-        const native = processBinding.spawn(parsed.command, nativeOptions(parsed, staticInput));
+        const native = processBinding.spawn(parsed.command, { ...nativeOptions(parsed), argv0: parsed.argv0 });
         return new SubprocessImpl(native, parsed) as unknown as BunSubprocess;
     } catch (error) {
         throw normalizeErrnoError(error, 'posix_spawn', parsed.command[0]);
@@ -283,17 +279,7 @@ function spawnSyncImpl(input: unknown, options?: unknown): BunSyncSubprocess {
     let result: CModuleProcess.SpawnSyncResult;
     try {
         result = processBinding.spawnSync(parsed.command, {
-            cwd: parsed.cwd,
-            env: parsed.env,
-            clearEnv: parsed.env !== undefined,
-            stdin: nativeMode(parsed.stdin),
-            stdout: nativeMode(parsed.stdout),
-            stderr: nativeMode(parsed.stderr),
-            detached: parsed.detached,
-            uid: parsed.uid,
-            gid: parsed.gid,
-            background: parsed.windowsHide,
-            windowsVerbatimArguments: parsed.windowsVerbatimArguments,
+            ...nativeOptions(parsed),
             input: inputBytes,
         });
     } catch (error) {

@@ -333,8 +333,7 @@ export function syncInput(value: WritableMode): string | Uint8Array<ArrayBuffer>
     throw new Error('Bun.spawnSync cannot synchronously consume this stdin source in this runtime');
 }
 
-export function nativeMode(value: WritableMode | ReadableMode, staticPipe = false): CModuleProcess.StdioOption {
-    if (staticPipe) return 'pipe';
+export function nativeMode(value: WritableMode | ReadableMode): CModuleProcess.StdioOption {
     if (typeof value === 'number') return value;
     if (typeof value === 'string' && (value === 'pipe' || value === 'inherit' || value === 'ignore')) return value;
     return 'pipe';
