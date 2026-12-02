@@ -658,8 +658,9 @@ export class Buffer extends Uint8Array {
         const stop = end === undefined ? this.length : validateOffset(end, 'end', 0, this.length);
         if (stop <= start) return this;
 
+        let bytes: Uint8Array;
         if (typeof value === 'string') {
-            const bytes = stringToBytes(value, assertFillEncoding(fillEncoding));
+            bytes = stringToBytes(value, assertFillEncoding(fillEncoding));
             // Empty string fills zeros; a non-empty string encoding to nothing
             // (e.g. 'zz' as hex) is ERR_INVALID_ARG_VALUE.
             if (bytes.length === 0) {
@@ -669,27 +670,18 @@ export class Buffer extends Uint8Array {
                 }
                 invalidFillValue(value);
             }
-            if (bytes.length === 1) {
-                super.fill(bytes[0]!, start, stop);
-                return this;
-            }
-            algorithm.bytesRepeatInto(this, bytes, start, stop);
+        } else if (value instanceof Uint8Array) {
+            bytes = value;
+            if (bytes.length === 0) invalidFillValue(value);
+        } else {
+            // ToInteger then mask: -1 -> 255, 0x100 -> 0.
+            const n = Number(value);
+            super.fill(Number.isNaN(n) ? 0 : n & 0xff, start, stop);
             return this;
         }
 
-        if (value instanceof Uint8Array) {
-            if (value.length === 0) invalidFillValue(value);
-            if (value.length === 1) {
-                super.fill(value[0]!, start, stop);
-                return this;
-            }
-            algorithm.bytesRepeatInto(this, value, start, stop);
-            return this;
-        }
-
-        // ToInteger then mask: -1 -> 255, 0x100 -> 0.
-        const n = Number(value);
-        super.fill(Number.isNaN(n) ? 0 : n & 0xff, start, stop);
+        if (bytes.length === 1) super.fill(bytes[0]!, start, stop);
+        else algorithm.bytesRepeatInto(this, bytes, start, stop);
         return this;
     }
 
