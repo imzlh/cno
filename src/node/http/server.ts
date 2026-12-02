@@ -247,14 +247,10 @@ OutgoingMessageImpl.prototype._requireHeadersNotSent = function _requireHeadersN
 OutgoingMessageImpl.prototype.setHeader = function setHeader(this: OutgoingMessageImpl, name: string, value: OutgoingHttpHeader): OutgoingMessageImpl {
     this._requireHeadersNotSent();
     validateHeaderName(name);
+    validateHeaderValue(name, value);
     const key = name.toLowerCase();
     this._headerNames.set(key, name);
-    if (Array.isArray(value)) {
-        for (const v of value) validateHeaderValue(name, String(v));
-    } else {
-        validateHeaderValue(name, String(value));
-    }
-    this._headers[key] = value as OutgoingHttpHeader;
+    this._headers[key] = value;
     return this;
 };
 
@@ -269,13 +265,11 @@ OutgoingMessageImpl.prototype.setHeaders = function setHeaders(this: OutgoingMes
 OutgoingMessageImpl.prototype.appendHeader = function appendHeader(this: OutgoingMessageImpl, name: string, value: string | readonly string[]): OutgoingMessageImpl {
     this._requireHeadersNotSent();
     validateHeaderName(name);
-    const vals = Array.isArray(value) ? value : [value];
-    for (const v of vals) validateHeaderValue(name, String(v));
+    validateHeaderValue(name, value);
     const key = name.toLowerCase();
     const existing = this._headers[key];
     if (existing === undefined) {
-        this._headerNames.set(key, name);
-        this._headers[key] = Array.isArray(value) ? value : [value];
+        return this.setHeader(name, value);
     } else if (Array.isArray(existing)) {
         this._headers[key] = [...existing, ...(Array.isArray(value) ? value : [value])];
     } else {
@@ -995,8 +989,11 @@ export function validateHeaderName(name: string): void {
     }
 }
 
-export function validateHeaderValue(name: string, value: string): void {
-    if (/[\x00-\x08\x0a-\x1f\x7f]/.test(value)) {
+export function validateHeaderValue(name: string, value: unknown): void {
+    if (value === undefined) {
+        throw httpValidationError('ERR_HTTP_INVALID_HEADER_VALUE', `Invalid value "undefined" for header "${name}"`);
+    }
+    if (/[\x00-\x08\x0a-\x1f\x7f]/.test(`${value}`)) {
         throw httpValidationError('ERR_INVALID_CHAR', `Invalid character in header content ["${name}"]`);
     }
 }
