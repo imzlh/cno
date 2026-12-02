@@ -5,7 +5,9 @@
  * modules, no Socket/Server dependency, no module-level mutable state.
  */
 
-import { isIPv4, isIPv6, parseIpv6Parts } from './_shared';
+import { describeReceived, withCode } from '../_internal/errors';
+import { inspect } from '../util/inspect';
+import { isIPv4, isIPv6, parseIpv6Parts, validatePort } from './_shared';
 
 type BlockListFamily = 'ipv4' | 'ipv6';
 type BlockListRule = {
@@ -31,6 +33,36 @@ function parseIpv6(address: string): bigint | null {
         value = (value << 16n) + BigInt(part);
     }
     return value;
+}
+
+function formatIpv6(address: string): string {
+    const parts = parseIpv6Parts(address)!;
+    if (parts.slice(0, 5).every((part) => part === 0) && parts[5] === 0xffff) {
+        return `::ffff:${parts[6] >> 8}.${parts[6] & 0xff}.${parts[7] >> 8}.${parts[7] & 0xff}`;
+    }
+    if (parts.slice(0, 6).every((part) => part === 0) && (parts[6] !== 0 || parts[7] > 0xffff)) {
+        return `::${parts[6] >> 8}.${parts[6] & 0xff}.${parts[7] >> 8}.${parts[7] & 0xff}`;
+    }
+
+    let bestStart = -1;
+    let bestLength = 1;
+    for (let index = 0; index < parts.length;) {
+        if (parts[index] !== 0) {
+            index++;
+            continue;
+        }
+        let end = index + 1;
+        while (end < parts.length && parts[end] === 0) end++;
+        if (end - index > bestLength) {
+            bestStart = index;
+            bestLength = end - index;
+        }
+        index = end;
+    }
+    if (bestStart === -1) return parts.map((part) => part.toString(16)).join(':');
+    const left = parts.slice(0, bestStart).map((part) => part.toString(16)).join(':');
+    const right = parts.slice(bestStart + bestLength).map((part) => part.toString(16)).join(':');
+    return `${left}::${right}`;
 }
 
 function parseBlockListAddress(address: string, type?: string): { family: BlockListFamily; value: bigint; normalized: string } {
@@ -204,30 +236,70 @@ export class SocketAddress {
     readonly family: 'ipv4' | 'ipv6';
     readonly flowlabel: number;
 
-    constructor(options?: SocketAddressInit) {
-        const opts = options ?? {};
-        if (opts.family !== undefined && opts.family !== 'ipv4' && opts.family !== 'ipv6') {
-            throw new TypeError(`The property 'options.family' is invalid. Received ${String(opts.family)}`);
+    constructor(options: SocketAddressInit = {}) {
+        if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+            throw withCode(
+                new TypeError(`The "options" argument must be of type object. Received ${describeReceived(options)}`),
+                'ERR_INVALID_ARG_TYPE',
+            );
         }
-        const family: 'ipv4' | 'ipv6' = opts.family ?? 'ipv4';
 
-        const address = opts.address ?? (family === 'ipv6' ? '::' : '127.0.0.1');
+        let { family = 'ipv4' }: { family?: string } = options;
+        const { address = (family === 'ipv4' ? '127.0.0.1' : '::'), port = 0, flowlabel = 0 } = options;
+        if (typeof family === 'string') family = family.toLowerCase();
+        if (family !== 'ipv4' && family !== 'ipv6') {
+            throw withCode(
+                new TypeError(`The property 'options.family' is invalid. Received ${inspect(options.family)}`),
+                'ERR_INVALID_ARG_VALUE',
+            );
+        }
+        if (typeof address !== 'string') {
+            throw withCode(
+                new TypeError(`The "options.address" property must be of type string. Received ${describeReceived(address)}`),
+                'ERR_INVALID_ARG_TYPE',
+            );
+        }
+        if (typeof port !== 'number' && typeof port !== 'string') {
+            throw withCode(
+                new RangeError(`options.port should be >= 0 and < 65536. Received ${describeReceived(port)}.`),
+                'ERR_SOCKET_BAD_PORT',
+            );
+        }
+        const normalizedPort = validatePort(port, 'options.port');
+        if (typeof flowlabel !== 'number') {
+            throw withCode(
+                new TypeError(`The "options.flowlabel" property must be of type number. Received ${describeReceived(flowlabel)}`),
+                'ERR_INVALID_ARG_TYPE',
+            );
+        }
+        if (!Number.isInteger(flowlabel)) {
+            throw withCode(
+                new RangeError(`The value of "options.flowlabel" is out of range. It must be an integer. Received ${String(flowlabel)}`),
+                'ERR_OUT_OF_RANGE',
+            );
+        }
+        if (flowlabel < 0 || flowlabel > 0xffffffff) {
+            const received = Math.abs(flowlabel) > 0x100000000
+                ? inspect(flowlabel, { numericSeparator: true })
+                : String(flowlabel);
+            throw withCode(
+                new RangeError(`The value of "options.flowlabel" is out of range. It must be >= 0 && <= 4294967295. Received ${received}`),
+                'ERR_OUT_OF_RANGE',
+            );
+        }
+        if (family === 'ipv6' && flowlabel > 0xfffff) {
+            throw withCode(
+                new RangeError(`The value of "options.flowlabel" is out of range. It must be >= 0 && <= 1048575. Received ${String(flowlabel)}`),
+                'ERR_OUT_OF_RANGE',
+            );
+        }
         if ((family === 'ipv4' && !isIPv4(address)) || (family === 'ipv6' && !isIPv6(address))) {
-            throw new TypeError('Invalid socket address');
+            throw withCode(new Error('Invalid socket address'), 'ERR_INVALID_ADDRESS');
         }
 
-        const port = opts.port ?? 0;
-        if (!Number.isInteger(port) || port < 0 || port > 65535) {
-            throw new RangeError('Port should be >= 0 and < 65536');
-        }
-        const flowlabel = opts.flowlabel ?? 0;
-        if (!Number.isInteger(flowlabel) || flowlabel < 0 || flowlabel > 0xfffff) {
-            throw new RangeError('flowlabel should be >= 0 and < 1048576');
-        }
-
-        this.address = address;
-        this.port = port;
+        this.address = family === 'ipv6' ? formatIpv6(address) : address;
+        this.port = normalizedPort;
         this.family = family;
-        this.flowlabel = flowlabel;
+        this.flowlabel = family === 'ipv4' ? 0 : flowlabel | 0;
     }
 }
