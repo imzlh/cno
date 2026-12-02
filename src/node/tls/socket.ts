@@ -1,6 +1,8 @@
 /** TLSSocket: the Duplex owning the SSL pipe (shape in ./types, merged below). */
 
 import { Duplex } from '../stream';
+import { describeReceived } from '../_internal/errors';
+import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from '../timers';
 import { Socket as NetSocket } from '../net';
 import { JSStreamSocketWrapper, mergeSuppliedSecureContext } from './context';
 import { asError, checkServerIdentity, codedVerifyError, nameFailureError } from './errors';
@@ -30,6 +32,55 @@ const engine = import.meta.use('engine');
 
 export interface TLSSocket extends TLSSocketShape {}
 
+const TIMEOUT_MAX = 2 ** 31 - 1;
+
+function emitTimeoutWarning(message: string, name: string): void {
+    const process = Reflect.get(globalThis, 'process');
+    const emitWarning = process === null || process === undefined
+        ? undefined
+        : Reflect.get(Object(process), 'emitWarning');
+    if (typeof emitWarning === 'function') emitWarning.call(process, message, name);
+}
+
+function armTlsTimeout(socket: TLSSocket): void {
+    if (socket._timeoutId) clearNodeTimeout(socket._timeoutId);
+    socket._timeoutId = null;
+    if (socket._timeout === null || socket._timeout === 0 || socket._destroyed) return;
+
+    const delay = Math.min(socket._timeout, TIMEOUT_MAX);
+    if (socket._timeout > TIMEOUT_MAX) {
+        emitTimeoutWarning(
+            `${socket._timeout} does not fit into a 32-bit signed integer.\nTimeout duration was truncated to ${TIMEOUT_MAX}.`,
+            'TimeoutOverflowWarning',
+        );
+    }
+    const timer = setNodeTimeout(() => {
+        socket._timeoutId = null;
+        socket.emit('timeout');
+    }, delay);
+    timer.unref();
+    socket._timeoutId = timer;
+}
+
+function refreshTlsTimeout(socket: TLSSocket): void {
+    if (socket._timeout !== null) armTlsTimeout(socket);
+}
+
+function validateTlsTimeout(timeout: unknown): asserts timeout is number {
+    if (typeof timeout !== 'number') {
+        throw Object.assign(
+            new TypeError(`The "msecs" argument must be of type number. Received ${describeReceived(timeout)}`),
+            { code: 'ERR_INVALID_ARG_TYPE' },
+        );
+    }
+    if (!Number.isFinite(timeout) || timeout < 0) {
+        throw Object.assign(
+            new RangeError(`The value of "msecs" is out of range. It must be a non-negative finite number. Received ${String(timeout)}`),
+            { code: 'ERR_OUT_OF_RANGE' },
+        );
+    }
+}
+
 function initTLSSocket(self: TLSSocket, socket: Duplex | CModuleStreams.Stream, options?: TLSSocketOptions): void {
     Duplex.call(self, { allowHalfOpen: false });
 
@@ -38,6 +89,8 @@ function initTLSSocket(self: TLSSocket, socket: Duplex | CModuleStreams.Stream, 
     self._handshakeComplete = false;
     self._destroyed = false;
     self._connecting = false;
+    self._timeout = null;
+    self._timeoutId = null;
     // Queue plaintext writes before handshake completes
     self._writeQueue = [];
 
@@ -182,6 +235,7 @@ TLSSocket.prototype._flushOutput = function _flushOutput(this: TLSSocket): void 
         const result = this._underlying instanceof Duplex
             ? this._underlying.write(data)
             : (this._underlying as CModuleStreams.Stream).write(data);
+        refreshTlsTimeout(this);
         if (isPromiseLikeResult(result) && typeof result.catch === 'function') {
             result.catch((err) => this.destroy(err instanceof Error ? err : new Error(String(err))));
         }
@@ -282,6 +336,7 @@ TLSSocket.prototype._drainPlaintext = function _drainPlaintext(this: TLSSocket):
             if (!pipe) break;
             const plaintext = pipe.read();
             if (!plaintext) break;
+            refreshTlsTimeout(this);
             this.bytesRead += plaintext.byteLength;
             this.push(new Uint8Array(plaintext));
         }
@@ -596,11 +651,12 @@ TLSSocket.prototype.address = function address(this: TLSSocket): { address: stri
 };
 
 TLSSocket.prototype.setTimeout = function setTimeout(this: TLSSocket, timeout: number, callback?: () => void): TLSSocket {
-    if (this._underlying instanceof NetSocket) {
-        this._underlying.setTimeout(timeout, callback);
-    } else if (callback) {
-        this.once('timeout', callback);
-    }
+    if (this._destroyed) return this;
+    this.timeout = timeout;
+    validateTlsTimeout(timeout);
+    this._timeout = timeout;
+    if (timeout > 0 && callback) this.once('timeout', callback);
+    armTlsTimeout(this);
     return this;
 };
 
@@ -648,6 +704,7 @@ TLSSocket.prototype._read = function _read(this: TLSSocket, size: number): void 
 };
 
 TLSSocket.prototype._write = function _write(this: TLSSocket, chunk: unknown, encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+    refreshTlsTimeout(this);
     if (!this._sslPipe) {
         callback(new Error('SSL pipe not initialized'));
         return;
@@ -709,6 +766,8 @@ TLSSocket.prototype._final = function _final(this: TLSSocket, callback: (error?:
 TLSSocket.prototype.destroy = function destroy(this: TLSSocket, error?: Error): TLSSocket {
     if (this._destroyed) return this;
     this._destroyed = true;
+    if (this._timeoutId) clearNodeTimeout(this._timeoutId);
+    this._timeoutId = null;
     // Sync parent Duplex destroyed state
     this.destroyed = true;
     this.readyState = 'closed';

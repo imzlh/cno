@@ -4,6 +4,7 @@
 
 import type { EventEmitter } from '../events';
 import type { Duplex } from '../stream';
+import type { setTimeout as nodeSetTimeout } from '../timers';
 import type { Server as NetServer, ListenOptions as NetListenOptions } from '../net';
 import type { SecureContext } from './context';
 
@@ -162,6 +163,7 @@ export interface TLSSocket extends Duplex {
     alpnProtocol?: string | null;
     protocol?: string;
     tlsVersion?: string;
+    timeout?: number;
 
     readonly _tlsOptions: { isServer: boolean; servername: string };
     readonly _secureContext: SecureContext;
@@ -177,6 +179,8 @@ export interface TLSSocket extends Duplex {
     _servername: string;
     _destroyed: boolean;
     _connecting: boolean;
+    _timeout: number | null;
+    _timeoutId: ReturnType<typeof nodeSetTimeout> | null;
     _rejectUnauthorized: boolean;
     _requestCert: boolean;
     _checkServerIdentity?: (servername: string, cert: PeerCertificate) => Error | undefined;
