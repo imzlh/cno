@@ -6,6 +6,7 @@
  */
 
 import { resolve as resolvePath } from '../path';
+import { scanSqlParameters } from '../../utils/sqlite-params';
 
 const native = import.meta.use('sqlite3');
 const engine = import.meta.use('engine');
@@ -269,51 +270,6 @@ function resolveMainLocation(dbPath: string): string | null {
     return resolvePath(dbPath);
 }
 
-function isNameChar(ch: string | undefined): boolean {
-    return ch !== undefined && /[A-Za-z0-9_]/.test(ch);
-}
-
-function scanNamedParameters(sql: string): Set<string> {
-    const params = new Set<string>();
-    for (let i = 0; i < sql.length; i++) {
-        const ch = sql[i];
-        const next = sql[i + 1];
-
-        if (ch === '-' && next === '-') {
-            i = sql.indexOf('\n', i + 2);
-            if (i < 0) break;
-            continue;
-        }
-        if (ch === '/' && next === '*') {
-            const end = sql.indexOf('*/', i + 2);
-            if (end < 0) break;
-            i = end + 1;
-            continue;
-        }
-        if (ch === '\'' || ch === '"' || ch === '`') {
-            for (i++; i < sql.length; i++) {
-                if (sql[i] !== ch) continue;
-                if (sql[i + 1] === ch) i++;
-                else break;
-            }
-            continue;
-        }
-        if (ch === '[') {
-            const end = sql.indexOf(']', i + 1);
-            if (end < 0) break;
-            i = end;
-            continue;
-        }
-        if (!NAMED_PARAM_PREFIXES.has(ch ?? '') || !isNameChar(next)) continue;
-
-        let end = i + 2;
-        while (isNameChar(sql[end])) end++;
-        params.add(sql.slice(i, end));
-        i = end - 1;
-    }
-    return params;
-}
-
 export class StatementSync {
     private returnArrays = false;
     private readBigInts = false;
@@ -443,7 +399,7 @@ export class StatementSync {
     }
 
     private getNamedParameters(): Set<string> {
-        this.namedParameters ??= scanNamedParameters(this.sourceSQL);
+        this.namedParameters ??= scanSqlParameters(this.sourceSQL).named;
         return this.namedParameters;
     }
 
