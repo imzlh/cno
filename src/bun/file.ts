@@ -18,6 +18,7 @@ import { stdioDestination, type StdioFile } from './stdio';
 import { stat as nodeStat, unlink as nodeUnlink } from '../node/fs/_promises';
 import { toNodeStat, validateFd, type Stats } from '../node/fs/utils';
 import { wrapSync as wrapSyncFs } from '../node/fs/errno-fix';
+import { normalizeErrnoError } from '../node/_internal/errno';
 
 const fs = import.meta.use('fs');
 const asyncfs = import.meta.use('asyncfs');
@@ -601,14 +602,60 @@ export class BunFile extends Blob implements BunFileLike {
         let range: FileRange | undefined;
         let position = 0;
         let cancelled = false;
+        let fifoHandle: CModuleAsyncFS.FileHandle | undefined;
+        let active: Promise<void> | undefined;
+
+        const closeFifo = async (): Promise<void> => {
+            const handle = fifoHandle;
+            if (!handle) return;
+            fifoHandle = undefined;
+            await handle.close().catch(() => {});
+        };
+
         return new ReadableStream<Uint8Array<ArrayBuffer>>({
-            pull: controller => {
+            pull: async controller => {
                 if (cancelled) return;
                 try {
                     if (!range) {
                         const stat = wrapSyncFs(() => fs.fstat(fd), 'fstat', `fd:${fd}`);
-                        range = this.#resolveRange(stat.size);
-                        position = range.start;
+                        range = this.#resolveRange(stat.isFIFO ? Infinity : stat.size);
+                        if (stat.isFIFO) {
+                            try {
+                                fifoHandle = asyncfs.createFrom(fd);
+                            } catch (error) {
+                                throw normalizeErrnoError(error, 'fstat', `fd:${fd}`);
+                            }
+                        } else {
+                            position = range.start;
+                        }
+                    }
+                    if (fifoHandle) {
+                        const handle = fifoHandle;
+                        active = (async () => {
+                            try {
+                                while (!cancelled && position < range!.end) {
+                                    const buffer = new Uint8Array(Math.min(BUN_FILE_CHUNK_SIZE, range!.end - position));
+                                    const count = await handle.read(buffer);
+                                    if (cancelled) return;
+                                    if (count === null || count <= 0) break;
+                                    const sourceStart = position;
+                                    position += count;
+                                    const from = Math.min(count, Math.max(0, range!.start - sourceStart));
+                                    const to = Math.min(count, range!.end - sourceStart);
+                                    if (to > from) {
+                                        controller.enqueue(buffer.slice(from, to));
+                                        return;
+                                    }
+                                }
+                                await closeFifo();
+                                if (!cancelled) controller.close();
+                            } catch (error) {
+                                await closeFifo();
+                                if (!cancelled) controller.error(normalizeErrnoError(error, 'read', `fd:${fd}`));
+                            }
+                        })();
+                        await active;
+                        return;
                     }
                     if (position >= range.end) {
                         controller.close();
@@ -626,8 +673,15 @@ export class BunFile extends Blob implements BunFileLike {
                     controller.error(error);
                 }
             },
-            cancel() {
+            async cancel() {
                 cancelled = true;
+                try {
+                    fifoHandle?.cancelRead();
+                } catch {
+                    // The read may have reached EOF and closed its duplicate.
+                }
+                await active;
+                await closeFifo();
             },
         });
     }
