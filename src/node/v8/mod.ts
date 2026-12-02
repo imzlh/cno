@@ -1,4 +1,5 @@
 import { concatChunks } from '../_internal/buffer';
+import { errorConstructorByName } from '../_internal/errors';
 import { addPromiseHook, PromiseState } from '../_internal/promise-hook';
 import type { Readable } from 'node:stream';
 import type { HeapSnapshotOptions } from 'node:v8';
@@ -364,18 +365,6 @@ function cloneError(err: Error): Boxed {
     return { [BOX]: 'error', name: String(err.name), message: String(err.message), stack: err.stack, extra };
 }
 
-function errorByName(name: string): new (message?: string) => Error {
-    switch (name) {
-        case 'EvalError': return EvalError;
-        case 'RangeError': return RangeError;
-        case 'ReferenceError': return ReferenceError;
-        case 'SyntaxError': return SyntaxError;
-        case 'TypeError': return TypeError;
-        case 'URIError': return URIError;
-        default: return Error;
-    }
-}
-
 /**
  * engine.serialize cannot represent Error/DataView, throws on own accessor
  * properties, densifies sparse arrays and drops non-index array properties.
@@ -465,7 +454,7 @@ function restore(value: unknown, seen = new WeakMap<object, unknown>()): unknown
     if (isBoxed(value)) {
         const kind = Reflect.get(value, BOX);
         if (kind === 'error') {
-            const err = new (errorByName(String(value.name)))(String(value.message ?? ''));
+            const err = new (errorConstructorByName(String(value.name)))(String(value.message ?? ''));
             seen.set(value, err);
             if (typeof value.stack === 'string') {
                 Object.defineProperty(err, 'stack', { value: value.stack, writable: true, configurable: true });

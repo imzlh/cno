@@ -6,6 +6,18 @@
  * every call site even though the property is set at runtime.
  */
 
+export function errorConstructorByName(name: string): new (message?: string) => Error {
+    switch (name) {
+        case 'EvalError': return EvalError;
+        case 'RangeError': return RangeError;
+        case 'ReferenceError': return ReferenceError;
+        case 'SyntaxError': return SyntaxError;
+        case 'TypeError': return TypeError;
+        case 'URIError': return URIError;
+        default: return Error;
+    }
+}
+
 // Node attaches a `.code` to nearly every error it throws; bare Error/TypeError
 // is a detectable divergence for callers that branch on err.code.
 export function withCode<E extends Error>(error: E, code: string): E & { code: string } {

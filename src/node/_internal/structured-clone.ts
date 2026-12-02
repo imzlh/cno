@@ -1,3 +1,5 @@
+import { errorConstructorByName } from './errors';
+
 const engine = import.meta.use('engine');
 
 // The pipe is a second serialization layer (the native serializer does not know
@@ -419,18 +421,6 @@ function cloneBoxedPrimitiveByTag(
     if (!out) return undefined;
     seen.set(value, out);
     return out;
-}
-
-function errorConstructorByName(name: string): new (message?: string) => Error {
-    switch (name) {
-        case 'EvalError': return EvalError;
-        case 'RangeError': return RangeError;
-        case 'ReferenceError': return ReferenceError;
-        case 'SyntaxError': return SyntaxError;
-        case 'TypeError': return TypeError;
-        case 'URIError': return URIError;
-        default: return Error;
-    }
 }
 
 function cloneError<TPort extends object, TPortClone extends object>(
