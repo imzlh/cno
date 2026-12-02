@@ -356,10 +356,6 @@ class BunSocketImpl implements BunSocket {
         socket.#invoke(event, ...args);
     }
 
-    static dispose(socket: BunSocketImpl): void {
-        socket.end();
-    }
-
     get data(): unknown {
         return this.#data;
     }
@@ -500,9 +496,7 @@ class BunSocketImpl implements BunSocket {
         if (!this.#closed) this.#conn?.unref();
     }
 
-    [Symbol.dispose](_value?: unknown): void {
-        BunSocketImpl.dispose(this);
-    }
+    declare [Symbol.dispose]: (_value?: unknown) => void;
 
     #attach(conn: HostConn, tlsRole: 'client' | 'server' | undefined): void {
         this.#conn = conn;
@@ -699,7 +693,7 @@ Object.defineProperties(socketPrototype, {
     [Symbol.dispose]: {
         value: function dispose(this: BunSocketImpl, _value?: unknown): void {
             // Bun's `using` disposal is a graceful end, not an abrupt close.
-            BunSocketImpl.dispose(this);
+            this.end();
         },
         configurable: true,
         enumerable: false,
@@ -734,10 +728,6 @@ class BunSocketListenerImpl implements BunSocketListener {
         this.#tls = params.tls;
         this.#handlers = params.handlers;
         void this.#acceptConnections();
-    }
-
-    static dispose(listener: BunSocketListenerImpl): void {
-        listener.stop();
     }
 
     get port(): number | undefined {
@@ -785,9 +775,7 @@ class BunSocketListenerImpl implements BunSocketListener {
         if (!this.#closed) this.#hostListener.unref();
     }
 
-    [Symbol.dispose](_value?: unknown): void {
-        BunSocketListenerImpl.dispose(this);
-    }
+    declare [Symbol.dispose]: (_value?: unknown) => void;
 
     async #acceptConnections(): Promise<void> {
         try {
@@ -822,7 +810,7 @@ for (const key of ['port', 'hostname', 'unix', 'data', 'stop', 'reload', 'ref', 
 Object.defineProperties(listenerPrototype, {
     [Symbol.dispose]: {
         value: function dispose(this: BunSocketListenerImpl, _value?: unknown): void {
-            BunSocketListenerImpl.dispose(this);
+            this.stop();
         },
         configurable: true,
         enumerable: false,
