@@ -1360,51 +1360,29 @@ export class TextEncoderStream implements globalThis.TextEncoderStream {
 
     constructor() {
         const encoder = new TextEncoder();
-        let controller: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
-        // A surrogate pair may straddle a chunk boundary. Encoding each chunk
-        // independently turned both halves into U+FFFD and silently destroyed
-        // the character, so a trailing high surrogate is held for the next chunk.
         let pendingHigh = '';
-
-        this.readable = new ReadableStream<Uint8Array<ArrayBuffer>>({
-            start(c) {
-                controller = c as ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
-            },
-            // Internal controller, not the public abort(): a pipeTo writer holds
-            // the lock, so abort() would throw and strand the producer.
-            cancel(reason) {
-                return writable._controller._abort(reason);
-            }
-        });
-
-        const writable = new WritableStream<string>({
-            write(chunk) {
-                let s = pendingHigh + String(chunk);
+        const stream = new TransformStream<string, Uint8Array<ArrayBuffer>>({
+            transform(chunk, controller) {
+                // Preserve surrogate pairs split across writes; a trailing lone high
+                // surrogate is emitted as U+FFFD when the stream closes.
+                let text = pendingHigh + String(chunk);
                 pendingHigh = '';
-                // Hold back a lone trailing high surrogate; its low half, if any,
-                // arrives in the next chunk.
-                const last = s.charCodeAt(s.length - 1);
-                if (s.length > 0 && last >= 0xd800 && last <= 0xdbff) {
-                    pendingHigh = s.slice(-1);
-                    s = s.slice(0, -1);
+                const last = text.charCodeAt(text.length - 1);
+                if (text.length > 0 && last >= 0xd800 && last <= 0xdbff) {
+                    pendingHigh = text.slice(-1);
+                    text = text.slice(0, -1);
                 }
-                if (s.length === 0) return;
-                controller.enqueue(encoder.encode(s));
+                if (text) controller.enqueue(encoder.encode(text));
             },
-            close() {
-                // An unpaired high surrogate at end of stream is a replacement char.
+            flush(controller) {
                 if (pendingHigh) {
-                    const tail = encoder.encode(pendingHigh);
+                    controller.enqueue(encoder.encode(pendingHigh));
                     pendingHigh = '';
-                    controller.enqueue(tail);
                 }
-                controller.close();
-            },
-            abort(reason) {
-                controller.error(reason);
             }
         });
-        this.writable = writable;
+        this.readable = stream.readable;
+        this.writable = stream.writable;
     }
 }
 
@@ -1416,45 +1394,24 @@ export class TextDecoderStream implements globalThis.TextDecoderStream {
     readonly readable: globalThis.ReadableStream<string>;
     readonly writable: globalThis.WritableStream<AllowSharedBufferSource>;
 
-    private decoder: TextDecoder;
-    private controller: ReadableStreamDefaultController<string> | null = null;
-
     constructor(label?: string, options?: TextDecoderOptions) {
-        this.decoder = new TextDecoder(label, options);
-        this.encoding = this.decoder.encoding;
-        this.fatal = this.decoder.fatal;
-        this.ignoreBOM = this.decoder.ignoreBOM;
+        const decoder = new TextDecoder(label, options);
+        this.encoding = decoder.encoding;
+        this.fatal = decoder.fatal;
+        this.ignoreBOM = decoder.ignoreBOM;
 
-        this.readable = new ReadableStream<string>({
-            start: (c) => {
-                this.controller = c as ReadableStreamDefaultController<string>;
+        const stream = new TransformStream<AllowSharedBufferSource, string>({
+            transform(chunk, controller) {
+                const decoded = decoder.decode(chunk, { stream: true });
+                if (decoded) controller.enqueue(decoded);
             },
-            // Internal controller, not the public abort(): a pipeTo writer holds
-            // the lock, so abort() would throw and strand the producer.
-            cancel(reason) {
-                return writable._controller._abort(reason);
+            flush(controller) {
+                const decoded = decoder.decode();
+                if (decoded) controller.enqueue(decoded);
             }
         });
-
-        const writable = new WritableStream<AllowSharedBufferSource>({
-            write: (chunk) => {
-                const decoded = this.decoder.decode(chunk, { stream: true });
-                if (decoded) {
-                    this.controller?.enqueue(decoded);
-                }
-            },
-            close: () => {
-                const decoded = this.decoder.decode();
-                if (decoded) {
-                    this.controller?.enqueue(decoded);
-                }
-                this.controller?.close();
-            },
-            abort: (reason) => {
-                this.controller?.error(reason);
-            }
-        });
-        this.writable = writable;
+        this.readable = stream.readable;
+        this.writable = stream.writable;
     }
 }
 
