@@ -40,10 +40,6 @@ function toError(error: unknown, fallback?: string): Error {
     return new Error(fallback ?? String(error));
 }
 
-function viewBytes(value: ArrayBufferView): Uint8Array {
-    return toOwnedBytes(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
-}
-
 /** Closing a handle a racing teardown already closed is expected, not an error. */
 function closeQuietly(handle: { close(): unknown }): void {
     try {
@@ -618,17 +614,6 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         }
     }
 
-    /**
-     * Merge all pending chunks into one flat Uint8Array and reset the chunk list.
-     * Called only when multiple chunks are present — avoids allocation when there is
-     * already exactly one chunk (the common case for small frames).
-     */
-    private _rxMerge(): Uint8Array {
-        const merged = concatChunks(this._rxChunks);
-        this._rxChunks = [merged];
-        return merged;
-    }
-
     private parseFrame(): WebSocketFrame | null {
         if (this._rxTotal < 2) return null;
 
@@ -640,7 +625,8 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             assert(first, 'WebSocket receive buffer is empty');
             buffer = first;
         } else {
-            buffer = this._rxMerge();
+            buffer = concatChunks(this._rxChunks);
+            this._rxChunks = [buffer];
         }
 
         const byte1 = buffer[0], byte2 = buffer[1];
@@ -785,7 +771,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             const payload = toOwnedBytes(new Uint8Array(data as ArrayBuffer));
             this.queueData(OpCode.BINARY, payload.length, () => payload);
         } else if (ArrayBuffer.isView(data)) {
-            const payload = viewBytes(data);
+            const payload = toOwnedBytes(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
             this.queueData(OpCode.BINARY, payload.length, () => payload);
         } else {
             if (typeof data === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
