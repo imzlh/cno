@@ -156,11 +156,14 @@ export class MessageDecoder extends EventEmitter {
             this._chunks = rest.length > 0 ? [toOwnedBytes(rest)] : [];
             this._bufferedBytes = rest.length;
 
+            let message: unknown;
             try {
-                this.emit('message', engine.deserialize(frame));
+                message = engine.deserialize(frame);
             } catch {
                 this.emit('error', new Error('Invalid IPC message'));
+                continue;
             }
+            this.emit('message', message);
         }
     }
 
