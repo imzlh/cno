@@ -173,17 +173,6 @@ const NON_EC_ALGORITHM_OIDS = new Set<string>([
     '2b656f',             // X448            1.3.101.111
 ]);
 
-const HEX_DIGITS = '0123456789abcdef';
-
-function bytesToHex(bytes: Uint8Array): string {
-    let out = '';
-    for (let i = 0; i < bytes.length; i++) {
-        const byte = bytes[i] as number;
-        out += HEX_DIGITS[(byte >> 4) & 0x0f] + HEX_DIGITS[byte & 0x0f];
-    }
-    return out;
-}
-
 /** Must stay structural: a byte-scan can match key material (docs/node-internals.md#crypto-p1363-key-inspection). */
 function collectDerOids(der: Uint8Array, out: string[], depth: number): void {
     if (depth > 4) return;
@@ -198,7 +187,7 @@ function collectDerOids(der: Uint8Array, out: string[], depth: number): void {
         const end = parsed.offset + parsed.length;
         if (end > der.length) return;
         if (tag === 0x06) {
-            out.push(bytesToHex(der.subarray(parsed.offset, end)));
+            out.push(crypto.hexEncode(der.subarray(parsed.offset, end)));
         } else if ((tag & 0x20) !== 0) {
             collectDerOids(der.subarray(parsed.offset, end), out, depth + 1);
         }
@@ -502,13 +491,9 @@ function readRsaIntegers(der: Uint8Array, depth: number): { modulusLength: numbe
             ints.push(body);
             // PKCS#1 RSAPrivateKey leads with version 0; skip it.
             if (ints.length >= 2 && !(ints.length === 2 && ints[0]?.length === 1 && ints[0][0] === 0)) break;
-        } else if (tag === 0x04 || tag === 0x03) {
+        } else if (tag === 0x04 || tag === 0x03 || (tag & 0x20) !== 0) {
             // OCTET STRING (PKCS#8) / BIT STRING (SPKI, leading unused-bits byte).
-            const inner = tag === 0x03 ? body.subarray(1) : body;
-            const found = readRsaIntegers(inner, depth + 1);
-            if (found) return found;
-        } else if ((tag & 0x20) !== 0) {
-            const found = readRsaIntegers(body, depth + 1);
+            const found = readRsaIntegers(tag === 0x03 ? body.subarray(1) : body, depth + 1);
             if (found) return found;
         }
         offset = end;

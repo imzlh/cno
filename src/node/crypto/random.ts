@@ -419,7 +419,7 @@ const HKDF_HASH_LENGTHS: Record<string, number> = { sha256: 32, sha512: 64 };
 
 // Node validates digest, info length and keylen eagerly — even for the async
 // form, these throw synchronously rather than reaching the callback.
-function validateHkdfArgs(digest: string, salt: BinaryInput, info: BinaryInput, keylen: number): number {
+function validateHkdfArgs(digest: string, info: BinaryInput, keylen: number): void {
     assertDigestArg(digest);
     const hashLength = HKDF_HASH_LENGTHS[digest.toLowerCase()];
     if (hashLength === undefined) throw invalidDigest(digest);
@@ -431,11 +431,10 @@ function validateHkdfArgs(digest: string, salt: BinaryInput, info: BinaryInput, 
     }
     const infoBuf = info ? toBuffer(info) : undefined;
     if (infoBuf) assertHkdfInfo(infoBuf);
-    return hashLength;
 }
 
-function deriveHkdf(digest: string, ikm: BinaryInput, salt: BinaryInput, info: BinaryInput, keylen: number): ArrayBuffer {
-    validateHkdfArgs(digest, salt, info, keylen);
+export function hkdfSync(digest: string, ikm: BinaryInput, salt: BinaryInput, info: BinaryInput, keylen: number): ArrayBuffer {
+    validateHkdfArgs(digest, info, keylen);
     const ikmBuf = toBuffer(ikm);
     const saltBuf = salt ? toBuffer(salt) : undefined;
     const infoBuf = info ? toBuffer(info) : undefined;
@@ -452,21 +451,17 @@ function deriveHkdf(digest: string, ikm: BinaryInput, salt: BinaryInput, info: B
 
 export function hkdf(digest: string, ikm: BinaryInput, salt: BinaryInput, info: BinaryInput, keylen: number, callback: (err: Error | null, derivedKey?: ArrayBuffer) => void): void {
     assertCallback(callback);
-    validateHkdfArgs(digest, salt, info, keylen);
+    validateHkdfArgs(digest, info, keylen);
     queueMicrotask(() => {
         let result: ArrayBuffer;
         try {
-            result = deriveHkdf(digest, ikm, salt, info, keylen);
+            result = hkdfSync(digest, ikm, salt, info, keylen);
         } catch (err) {
             callback(asError(err));
             return;
         }
         callback(null, result);
     });
-}
-
-export function hkdfSync(digest: string, ikm: BinaryInput, salt: BinaryInput, info: BinaryInput, keylen: number): ArrayBuffer {
-    return deriveHkdf(digest, ikm, salt, info, keylen);
 }
 
 export function hkdfSha256(

@@ -4,11 +4,9 @@ import { withCode } from '../_internal/errors';
 
 export function assertCallback(callback: unknown): asserts callback is (...args: unknown[]) => void {
     if (typeof callback !== 'function') {
-        const err = new TypeError(
+        throw withCode(new TypeError(
             `The "callback" argument must be of type function. Received ${callback === undefined ? 'undefined' : typeof callback}`,
-        ) as TypeError & { code?: string };
-        err.code = 'ERR_INVALID_ARG_TYPE';
-        throw err;
+        ), 'ERR_INVALID_ARG_TYPE');
     }
 }
 
@@ -17,9 +15,7 @@ export function asError(error: unknown): Error {
 }
 
 export function createDigestAlreadyCalledError(): Error {
-    const err = new Error('Digest already called') as Error & { code?: string };
-    err.code = 'ERR_CRYPTO_HASH_FINALIZED';
-    return err;
+    return withCode(new Error('Digest already called'), 'ERR_CRYPTO_HASH_FINALIZED');
 }
 
 // Node attaches a `.code` to every crypto error; bare Error/TypeError is a
@@ -49,15 +45,11 @@ export function createCipherInvalidStateError(operation: string): Error {
         return withCode(new Error('Trying to add data in unsupported state'), 'ERR_CRYPTO_INVALID_STATE');
     }
     const message = operation === 'final' ? 'Invalid state' : `Invalid state for operation ${operation}`;
-    const err = new Error(message) as Error & { code?: string };
-    err.code = 'ERR_CRYPTO_INVALID_STATE';
-    return err;
+    return withCode(new Error(message), 'ERR_CRYPTO_INVALID_STATE');
 }
 
 export function createInvalidGcmAuthTagLengthError(length: number): TypeError {
-    const err = new TypeError(`Invalid authentication tag length: ${length}`) as TypeError & { code?: string };
-    err.code = 'ERR_CRYPTO_INVALID_AUTH_TAG';
-    return err;
+    return withCode(new TypeError(`Invalid authentication tag length: ${length}`), 'ERR_CRYPTO_INVALID_AUTH_TAG');
 }
 
 export function validateGcmAuthTagLength(length: number | undefined): number | undefined {
