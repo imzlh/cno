@@ -164,13 +164,10 @@ export function initializeClientRequest<
 
 export interface ClientHooks<TRequest extends ClientRequestState = ClientRequestState> {
     defaultPort: number;
-    defaultUserAgent: string;
-    defaultAcceptEncoding?: string;
     requestIdPrefix: string;
     waitForSecureConnect?: boolean;
     createIncomingMessage(socket: TRequest['socket']): IncomingMessageTarget;
     connect(request: TRequest): Promise<RequestTransport<TRequest>>;
-    onTransportAssigned?(request: TRequest, transport: RequestTransport<TRequest>): void;
 }
 
 type RequestTransport<TRequest extends ClientRequestState> = NonNullable<TRequest['_transport']>;
@@ -500,10 +497,9 @@ function writeToTransport(transport: ClientTransport, data: Uint8Array): Promise
     });
 }
 
-function assignRequestTransport<TRequest extends ClientRequestState>(request: TRequest, transport: RequestTransport<TRequest>, hooks: ClientHooks<TRequest>): void {
+function assignRequestTransport<TRequest extends ClientRequestState>(request: TRequest, transport: RequestTransport<TRequest>): void {
     request._transport = transport;
     request.socket = transport;
-    hooks.onTransportAssigned?.(request, transport);
 }
 
 function waitForSecureConnectIfNeeded(transport: ClientTransport, hooks: ClientHooks): Promise<void> {
@@ -534,7 +530,6 @@ function waitForSecureConnectIfNeeded(transport: ClientTransport, hooks: ClientH
 
 function applyConnectedRequestOptions<TRequest extends ClientRequestState>(request: TRequest, hooks: ClientHooks<TRequest>): void {
     const port = resolvePort(request._options.port, hooks.defaultPort);
-    const setDefaultHeaders = request._options.setDefaultHeaders !== false;
     const setHost = request._options.setHost !== false;
 
     if (setHost && !request.hasHeader('host')) {
@@ -542,14 +537,6 @@ function applyConnectedRequestOptions<TRequest extends ClientRequestState>(reque
     }
     if (request._options.auth && !request.hasHeader('authorization')) {
         request.setHeader('Authorization', `Basic ${btoa(request._options.auth)}`);
-    }
-    // Node does not inject User-Agent / Accept-Encoding / Connection: close.
-    // Connection: keep-alive is set by ClientRequest when agent.keepAlive is on.
-    if (hooks.defaultUserAgent && setDefaultHeaders && !request.hasHeader('user-agent')) {
-        request.setHeader('User-Agent', hooks.defaultUserAgent);
-    }
-    if (hooks.defaultAcceptEncoding && setDefaultHeaders && !request.hasHeader('accept-encoding')) {
-        request.setHeader('Accept-Encoding', hooks.defaultAcceptEncoding);
     }
 }
 
@@ -564,7 +551,7 @@ export function connectRequest<TRequest extends ClientRequestState>(request: TRe
             throw new Error('Request aborted');
         }
 
-        assignRequestTransport(request, transport, hooks);
+        assignRequestTransport(request, transport);
         request.emit('socket', request.socket);
         applyConnectedRequestOptions(request, hooks);
     })();
@@ -591,7 +578,7 @@ export function connectRequestWithAgent<TRequest extends ClientRequestState>(req
             };
             const onSocket = (socket: RequestTransport<TRequest>) => {
                 cleanup();
-                if (!request._transport) assignRequestTransport(request, socket, hooks);
+                if (!request._transport) assignRequestTransport(request, socket);
                 resolve(request._transport || socket);
             };
             const onError = (error: Error) => {

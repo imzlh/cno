@@ -551,8 +551,6 @@ interface HttpsClientRequestConstructor {
 
 const HTTPS_CLIENT_HOOKS: ClientHooks<HttpsClientRequest> = {
     defaultPort: 443,
-    // Node https client: Host only by default (no User-Agent).
-    defaultUserAgent: '',
     requestIdPrefix: 'https-fetch',
     waitForSecureConnect: true,
     createIncomingMessage: (socket) => new IncomingMessageImpl(socket),

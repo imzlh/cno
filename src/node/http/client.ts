@@ -72,14 +72,12 @@ export interface ClientRequestImpl extends ClientRequest, ClientRequestState<Soc
     // Narrows both bases: OutgoingMessage allows any MessageSocket, the shared
     // client state is transport-generic; a node:http request is always plain TCP.
     socket: Socket | null;
-    _tcp: CModuleStreams.TCP | null;
     _options: ClientRequestArgs;
     _callback: ((res: IncomingMessageImpl) => void) | null;
     _aborted: boolean;
     _timeoutId: number | null;
     _requestBody: ClientRequestState<Socket>['_requestBody'];
     _bodySent: boolean;
-    _socketAssigned: boolean;
     _response: IncomingMessageImpl | null;
     _requestId: string;
     _requestCallFrames: ClientRequestState<Socket>['_requestCallFrames'];
@@ -106,14 +104,9 @@ export interface ClientRequestImplConstructor {
 
 const HTTP_CLIENT_HOOKS: ClientHooks<ClientRequestImpl> = {
     defaultPort: 80,
-    // Node client sends Host only by default (no User-Agent / Accept-Encoding).
-    defaultUserAgent: '',
     requestIdPrefix: 'http-fetch',
     createIncomingMessage: (socket) => new IncomingMessageImpl(socket),
     connect: (request) => connectPlainTransport(request, 80),
-    onTransportAssigned: (request, transport) => {
-        request._tcp = (transport as Socket)._tcp ?? null;
-    },
 };
 
 function initClientRequest(self: ClientRequestImpl, url: string | URL | ClientRequestArgs, cb?: (res: IncomingMessageImpl) => void): void {
@@ -123,8 +116,6 @@ function initClientRequest(self: ClientRequestImpl, url: string | URL | ClientRe
     self.reusedSocket = false;
     // Node ClientRequest.maxHeadersCount defaults to null (unlimited until set).
     self.maxHeadersCount = null;
-    self._tcp = null;
-    self._socketAssigned = false;
     self._response = null;
 
     initializeClientRequest(
@@ -198,7 +189,6 @@ ClientRequestImpl.prototype._cleanup = function _cleanup(this: ClientRequestImpl
     if (canKeepAlive) {
         releaseRequestTransport(this);
         agent.freeSocket(transport, { ...this._options, host: this.host });
-        this._tcp = null;
         // The keep-alive branch deliberately skips cleanupRequest (the socket is
         // being returned to the pool, not destroyed), so it has to emit the
         // request's terminal 'close' itself or a pooled request never closes.
@@ -207,14 +197,11 @@ ClientRequestImpl.prototype._cleanup = function _cleanup(this: ClientRequestImpl
     }
 
     cleanupRequest(this);
-    this._tcp = null;
 };
 
 ClientRequestImpl.prototype.onSocket = function onSocket(this: ClientRequestImpl, socket: Socket): void {
     this.socket = socket;
     this._transport = socket;
-    this._socketAssigned = true;
-    this._tcp = socket._tcp ?? null;
     this.emit('socket', socket);
 };
 
