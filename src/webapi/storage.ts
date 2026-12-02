@@ -170,11 +170,6 @@ class Storage {
         `);
 
         db.exec(`
-            CREATE INDEX IF NOT EXISTS idx_storage_updated 
-            ON storage(updated_at);
-        `);
-
-        db.exec(`
             CREATE TABLE IF NOT EXISTS storage_metadata (
                 key TEXT PRIMARY KEY NOT NULL,
                 value TEXT NOT NULL
