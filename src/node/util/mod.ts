@@ -917,7 +917,7 @@ export class MIMEType {
             const index = trimmed.indexOf('=');
             if (index === -1) continue;
             const name = trimmed.slice(0, index).trim().toLowerCase();
-            if (!MIME_TOKEN_RE.test(name) || params.some(([key]) => key === name)) continue;
+            if (!MIME_TOKEN_RE.test(name)) continue;
             const paramValue = unquoteMimeParamValue(trimmed.slice(index + 1));
             if (paramValue === undefined) continue;
             params.push([name, paramValue]);
