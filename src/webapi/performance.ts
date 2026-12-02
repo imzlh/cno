@@ -427,7 +427,6 @@ class Performance extends EventTarget implements globalThis.Performance {
     #pendingEntries = new Map<PerformanceObserver, globalThis.PerformanceEntry[]>();
     #timeOrigin: number;
     #resourceTimingBufferSize: number = 250;
-    #navigationTiming: PerformanceNavigationTiming;
     #nodeTiming = new PerformanceNodeTiming();
     #onResourceTimingBufferFull: PerformanceEventHandler = null;
     #onResourceTimingBufferFullListener: EventListener | null = null;
@@ -569,8 +568,7 @@ class Performance extends EventTarget implements globalThis.Performance {
         const startTime = nativePerformanceNow();
         this.#timeOrigin = Date.now() - startTime;
 
-        this.#navigationTiming = new PerformanceNavigationTiming();
-        this.#entries.push(this.#navigationTiming);
+        this.#entries.push(new PerformanceNavigationTiming());
 
         this.timing = {
             navigationStart: 0,

@@ -505,7 +505,7 @@ ServerResponseImpl.prototype.write = function write(
     }
 
     const encoding = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
-    const data = toBodyChunkBytes(chunk, encoderForEncoding(encoding));
+    toBodyChunkBytes(chunk, encoderForEncoding(encoding));
 
     // State-only; NodeResponseAdapter rebinds this per request and must never touch the socket.
     const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;

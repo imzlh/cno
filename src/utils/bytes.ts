@@ -54,10 +54,6 @@ function byteView(bytes: globalThis.Uint8Array): { buffer: ArrayBufferLike; byte
     return { buffer: bytes.buffer, byteOffset: bytes.byteOffset, byteLength: bytes.byteLength };
 }
 
-function subarray(bytes: globalThis.Uint8Array, start: number, end?: number): globalThis.Uint8Array {
-    return bytes.subarray(start, end);
-}
-
 export function toOwnedBytes(bytes: globalThis.Uint8Array): globalThis.Uint8Array<ArrayBuffer> {
     const { byteLength } = byteView(bytes);
     const buffer = new ArrayBuffer(byteLength);
@@ -112,7 +108,7 @@ export function bytesToArrayBuffer(bytes: globalThis.Uint8Array, requestedLength
     if (engine.isArrayBuffer(buffer)) {
         return (buffer as ArrayBuffer).slice(byteOffset, byteOffset + length);
     }
-    return toOwnedBytes(subarray(bytes, 0, length)).buffer;
+    return toOwnedBytes(bytes.subarray(0, length)).buffer;
 }
 
 /**
@@ -157,11 +153,11 @@ function utf8DecodeSlow(bytes: globalThis.Uint8Array): string {
     while (i < n) {
         const blockEnd = i + 8192 <= n ? i + 8192 : n;
         if (blockEnd - i > 1) {
-            if (algorithm.bytesIsUtf8(subarray(bytes, i, blockEnd))) { i = blockEnd; continue; }
+            if (algorithm.bytesIsUtf8(bytes.subarray(i, blockEnd))) { i = blockEnd; continue; }
             // A failed check may only mean `blockEnd` split a sequence; retry aligned.
             let e = blockEnd, back = 0;
             while (back < 3 && e > i && (bytes[e]! & 0xc0) === 0x80) { e--; back++; }
-            if (e > i && e < blockEnd && algorithm.bytesIsUtf8(subarray(bytes, i, e))) { i = e; continue; }
+            if (e > i && e < blockEnd && algorithm.bytesIsUtf8(bytes.subarray(i, e))) { i = e; continue; }
         }
 
         while (i < blockEnd) {
@@ -179,7 +175,7 @@ function utf8DecodeSlow(bytes: globalThis.Uint8Array): string {
                 if (k === len) { i += len; continue; }       // whole sequence is valid
             }
 
-            if (i > runStart) out += engine.decodeString(subarray(bytes, runStart, i));
+            if (i > runStart) out += engine.decodeString(bytes.subarray(runStart, i));
             out += '�';
             i += k;         // consume the lead plus the accepted continuations only
             runStart = i;
@@ -187,7 +183,7 @@ function utf8DecodeSlow(bytes: globalThis.Uint8Array): string {
         }
     }
 
-    if (n > runStart) out += engine.decodeString(subarray(bytes, runStart, n));
+    if (n > runStart) out += engine.decodeString(bytes.subarray(runStart, n));
     return out;
 }
 
