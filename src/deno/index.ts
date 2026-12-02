@@ -522,23 +522,6 @@ Object.defineProperty(globalThis, "Deno", {
             End: 2,
         },
 
-        // permission eco
-        permissions: {
-            query(desc: Deno.PermissionDescriptor) { return Promise.resolve(this.querySync(desc)); },
-            querySync: (_desc: Deno.PermissionDescriptor) => ({
-                state: 'granted',
-                addEventListener: () => void 0,
-                removeEventListener: () => void 0,
-                dispatchEvent: () => true,
-                onchange: null,
-                partial: false,
-            }),
-            request: notSupported,
-            requestSync: notSupported,
-            revoke: notSupported,
-            revokeSync: notSupported,
-        },
-
         addSignalListener(sig: Deno.Signal, handler: () => void) {
             if (!signal) throw new Error('signal handling is unavailable outside the main thread');
             if (typeof handler !== 'function') throw new TypeError('Signal handler must be a function');
