@@ -253,7 +253,7 @@ export function parseIpv6Parts(input: string): number[] | null {
         for (let index = 0; index < parts.length; index++) {
             const part = parts[index];
             if (part.includes('.')) {
-                const isLastPart = index === parts.length - 1 && (isRight || right.length === 0);
+                const isLastPart = index === parts.length - 1 && (isRight || compression === -1);
                 if (!isLastPart || !isIPv4(part)) return null;
                 const bytes = part.split('.').map(Number);
                 values.push((bytes[0] << 8) | bytes[1], (bytes[2] << 8) | bytes[3]);

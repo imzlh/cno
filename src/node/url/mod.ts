@@ -580,6 +580,72 @@ function lenientDomainToASCII(domain: string): string {
     return out.join('.');
 }
 
+function normalizeBracketedIpv6(input: string): string | null {
+    if (!input.startsWith('[') || !input.endsWith(']')) return null;
+
+    const address = input.slice(1, -1);
+    if (!address || address.includes('%')) return '';
+    const compression = address.indexOf('::');
+    if (compression !== -1 && address.indexOf('::', compression + 2) !== -1) return '';
+
+    const leftText = compression === -1 ? address : address.slice(0, compression);
+    const rightText = compression === -1 ? '' : address.slice(compression + 2);
+    const left = leftText ? leftText.split(':') : [];
+    const right = rightText ? rightText.split(':') : [];
+    if (left.some(part => !part) || right.some(part => !part)) return '';
+    if (compression !== -1 && left.some(part => part.includes('.'))) return '';
+
+    const words: number[] = [];
+    const parts = [...left, ...right];
+    for (let index = 0; index < parts.length; index++) {
+        const part = parts[index]!;
+        if (part.includes('.')) {
+            if (index !== parts.length - 1) return '';
+            const octets = part.split('.');
+            if (octets.length !== 4) return '';
+            const bytes = octets.map(octet => {
+                if (!/^(?:0|[1-9]\d{0,2})$/.test(octet)) return -1;
+                const byte = Number(octet);
+                return byte <= 255 ? byte : -1;
+            });
+            if (bytes.some(byte => byte < 0)) return '';
+            words.push((bytes[0]! << 8) | bytes[1]!, (bytes[2]! << 8) | bytes[3]!);
+        } else {
+            if (!/^[\da-fA-F]{1,4}$/.test(part)) return '';
+            words.push(Number.parseInt(part, 16));
+        }
+    }
+
+    if (compression === -1) {
+        if (words.length !== 8) return '';
+    } else {
+        if (words.length >= 8) return '';
+        words.splice(left.length, 0, ...Array(8 - words.length).fill(0));
+    }
+
+    let bestStart = -1;
+    let bestLength = 1;
+    for (let index = 0; index < words.length;) {
+        if (words[index] !== 0) {
+            index++;
+            continue;
+        }
+        let end = index + 1;
+        while (end < words.length && words[end] === 0) end++;
+        if (end - index > bestLength) {
+            bestStart = index;
+            bestLength = end - index;
+        }
+        index = end;
+    }
+
+    const formatWords = (start: number, end: number) => words.slice(start, end).map(word => word.toString(16)).join(':');
+    const normalized = bestStart === -1
+        ? formatWords(0, words.length)
+        : `${formatWords(0, bestStart)}::${formatWords(bestStart + bestLength, words.length)}`;
+    return `[${normalized}]`;
+}
+
 export function domainToASCII(domain: string): string {
     let input = String(domain);
     if (input === '') return '';
@@ -615,10 +681,11 @@ export function domainToASCII(domain: string): string {
 export function domainToUnicode(domain: string): string {
     let input = String(domain);
     if (input === '') return '';
-    if (/^\[[0-9A-Fa-f:.]+\]$/.test(input)) return input;
 
     input = stripDomainSuffix(input);
     if (input === '') return '';
+    const ipv6 = normalizeBracketedIpv6(input);
+    if (ipv6 !== null) return ipv6;
 
     const converted: string[] = [];
     for (const label of splitDomain(input)) {
