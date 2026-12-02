@@ -47,26 +47,20 @@ function armTlsTimeout(socket: TLSSocket): void {
     socket._timeoutId = null;
     if (socket._timeout === null || socket._timeout === 0 || socket._destroyed) return;
 
-    const delay = Math.min(socket._timeout, TIMEOUT_MAX);
-    if (socket._timeout > TIMEOUT_MAX) {
-        emitTimeoutWarning(
-            `${socket._timeout} does not fit into a 32-bit signed integer.\nTimeout duration was truncated to ${TIMEOUT_MAX}.`,
-            'TimeoutOverflowWarning',
-        );
-    }
     const timer = setNodeTimeout(() => {
         socket._timeoutId = null;
         socket.emit('timeout');
-    }, delay);
+    }, socket._timeout);
     timer.unref();
     socket._timeoutId = timer;
 }
 
 function refreshTlsTimeout(socket: TLSSocket): void {
-    if (socket._timeout !== null) armTlsTimeout(socket);
+    if (socket._timeoutId) socket._timeoutId.refresh();
+    else if (socket._timeout !== null) armTlsTimeout(socket);
 }
 
-function validateTlsTimeout(timeout: unknown): asserts timeout is number {
+function normalizeTlsTimeout(timeout: unknown): number {
     if (typeof timeout !== 'number') {
         throw Object.assign(
             new TypeError(`The "msecs" argument must be of type number. Received ${describeReceived(timeout)}`),
@@ -79,6 +73,14 @@ function validateTlsTimeout(timeout: unknown): asserts timeout is number {
             { code: 'ERR_OUT_OF_RANGE' },
         );
     }
+    if (timeout > TIMEOUT_MAX) {
+        emitTimeoutWarning(
+            `${timeout} does not fit into a 32-bit signed integer.\nTimer duration was truncated to ${TIMEOUT_MAX}.`,
+            'TimeoutOverflowWarning',
+        );
+        return TIMEOUT_MAX;
+    }
+    return timeout;
 }
 
 function initTLSSocket(self: TLSSocket, socket: Duplex | CModuleStreams.Stream, options?: TLSSocketOptions): void {
@@ -653,10 +655,18 @@ TLSSocket.prototype.address = function address(this: TLSSocket): { address: stri
 TLSSocket.prototype.setTimeout = function setTimeout(this: TLSSocket, timeout: number, callback?: () => void): TLSSocket {
     if (this._destroyed) return this;
     this.timeout = timeout;
-    validateTlsTimeout(timeout);
-    this._timeout = timeout;
-    if (timeout > 0 && callback) this.once('timeout', callback);
+    this._timeout = normalizeTlsTimeout(timeout);
     armTlsTimeout(this);
+    if (callback !== undefined) {
+        if (typeof callback !== 'function') {
+            throw Object.assign(
+                new TypeError(`The "callback" argument must be of type function. Received ${describeReceived(callback)}`),
+                { code: 'ERR_INVALID_ARG_TYPE' },
+            );
+        }
+        if (this._timeout === 0) this.removeListener('timeout', callback);
+        else this.once('timeout', callback);
+    }
     return this;
 };
 
