@@ -46,7 +46,6 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
     #pulling = false;
     #pullAgain = false;
     #storedError: unknown = undefined;
-    #startPromise: Promise<void> | null = null;
     #pendingReads: Array<{
         resolve: (result: ReadableStreamReadResult<R>) => void;
         reject: (reason?: unknown) => void;
@@ -180,12 +179,9 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         this.#closedCallbacks = [];
     }
 
-    _start(): Promise<void> {
-        if (this.#started) return Promise.resolve();
-        if (this.#startPromise) return this.#startPromise;
-
+    _start(): void {
         const startResult = this.#source?.start?.(this);
-        this.#startPromise = Promise.resolve(startResult).then(
+        void Promise.resolve(startResult).then(
             () => {
                 this.#started = true;
                 this.#callPullIfNeeded();
@@ -193,10 +189,7 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
             error => {
                 this.error(error);
             },
-        ).finally(() => {
-            this.#startPromise = null;
-        });
-        return this.#startPromise;
+        );
     }
 
     #read(): void {
@@ -422,7 +415,7 @@ export class ReadableStream<R = unknown> implements globalThis.ReadableStream<R>
         }
         const defaultHWM = internalDefault === transformReadableDefault ? 0 : 1;
         this.#controller = new ReadableStreamController(source, strategy, defaultHWM);
-        void this.#controller._start();
+        this.#controller._start();
     }
 
     get locked(): boolean {
