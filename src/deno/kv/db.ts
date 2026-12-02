@@ -75,19 +75,12 @@ export class KvDatabase {
     private db: CModuleSQLite3.Sqlite3Handle | null = null;
     private openPromise: Promise<void> | null = null;
     private path: string;
-    private isMemory: boolean;
     private cleanupTimer: ReturnType<typeof setInterval> | null = null;
     private stmtCache = new Map<string, CModuleSQLite3.Sqlite3Stmt>();
     private lastCleanupAt = 0;
 
     constructor(dbPath?: string) {
-        if (dbPath === undefined || dbPath === '') {
-            this.path = ':memory:';
-            this.isMemory = true;
-        } else {
-            this.path = dbPath;
-            this.isMemory = false;
-        }
+        this.path = dbPath === undefined || dbPath === '' ? ':memory:' : dbPath;
     }
 
     async open(): Promise<void> {
@@ -104,10 +97,8 @@ export class KvDatabase {
     }
 
     private async openOnce(): Promise<void> {
-        if (!this.isMemory) {
-            const dir = dirname(this.path);
-            if (dir !== '.') ensureDirectorySync(dir, 0o755);
-        }
+        const dir = dirname(this.path);
+        if (dir !== '.') ensureDirectorySync(dir, 0o755);
 
         const flags = sqlite3.O_CREATE | sqlite3.O_READWRITE;
         const db = sqlite3.open(this.path, flags);
