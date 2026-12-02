@@ -54,6 +54,19 @@ function assertCallback(callback: unknown): asserts callback is (...args: unknow
     }
 }
 
+function callbackFromPromise(
+    promise: Promise<unknown>,
+    callback: NoParamCallback,
+    syscall: string,
+    path?: string,
+    dest?: string,
+): void {
+    promise.then(
+        () => callback(null),
+        err => callback(toErrnoException(err, syscall, path, dest)),
+    );
+}
+
 function runSyncFsCallback(callback: unknown, syscall: string, operation: () => void): void {
     assertCallback(callback);
     const cb = callback;
@@ -208,9 +221,11 @@ function writeFileCallback(
         return;
     }
 
-    withFileHandle(target.path, flag, mode, syscall, handle => writeAllHandle(handle, buffer)).then(
-        () => callback(null),
-        err => callback(toErrnoException(err, syscall, target.path)),
+    callbackFromPromise(
+        withFileHandle(target.path, flag, mode, syscall, handle => writeAllHandle(handle, buffer)),
+        callback,
+        syscall,
+        target.path,
     );
 }
 
@@ -370,7 +385,7 @@ export function mkdir(path: PathLike, options?: unknown, callback?: unknown): vo
             err => callback(toErrnoException(err, 'mkdir', pathStr)),
         );
     } else {
-        asfs.mkdir(pathStr, mode).then(() => callback(null), err => callback(toErrnoException(err, 'mkdir', pathStr)));
+        callbackFromPromise(asfs.mkdir(pathStr, mode), callback, 'mkdir', pathStr);
     }
 }
 
@@ -390,7 +405,7 @@ export function rmdir(path: PathLike, options?: unknown, callback?: unknown): vo
         // Node labels the recursive form `rm`, and honours maxRetries/retryDelay.
         removeRecursiveWithRetries(pathStr, option.maxRetries, option.retryDelay).then(() => callback(null), err => callback(err));
     } else {
-        asfs.rmdir(pathStr).then(() => callback(null), err => callback(toErrnoException(err, 'rmdir', pathStr)));
+        callbackFromPromise(asfs.rmdir(pathStr), callback, 'rmdir', pathStr);
     }
 }
 
@@ -416,7 +431,7 @@ export function rm(path: PathLike, options?: unknown, callback?: unknown): void 
                     callback(rmIsDirectoryError(pathStr));
                 }
             } else {
-                asfs.unlink(pathStr).then(() => callback(null), err => callback(toErrnoException(err, 'rm', pathStr)));
+                callbackFromPromise(asfs.unlink(pathStr), callback, 'rm', pathStr);
             }
         },
         err => {
@@ -464,17 +479,14 @@ export function readdir(path: PathLike, options?: unknown, callback?: unknown): 
 export function unlink(path: PathLike, callback: NoParamCallback): void {
     assertCallback(callback);
     const pathStr = pathToString(path);
-    asfs.unlink(pathStr).then(() => callback(null), err => callback(toErrnoException(err, 'unlink', pathStr)));
+    callbackFromPromise(asfs.unlink(pathStr), callback, 'unlink', pathStr);
 }
 
 export function rename(oldPath: PathLike, newPath: PathLike, callback: NoParamCallback): void {
     assertCallback(callback);
     const oldStr = pathToString(oldPath);
     const newStr = pathToString(newPath);
-    asfs.rename(oldStr, newStr).then(
-        () => callback(null),
-        err => callback(toErrnoException(err, 'rename', oldStr, newStr))
-    );
+    callbackFromPromise(asfs.rename(oldStr, newStr), callback, 'rename', oldStr, newStr);
 }
 
 export function copyFile(src: PathLike, dest: PathLike, callback: NoParamCallback): void;
@@ -496,10 +508,7 @@ export function copyFile(src: PathLike, dest: PathLike, mode?: unknown, callback
         queueMicrotask(() => callback(toErrnoException(err, 'copyFile', srcStr, destStr)));
         return;
     }
-    promise.then(
-        () => callback(null),
-        err => callback(toErrnoException(err, 'copyFile', srcStr, destStr))
-    );
+    callbackFromPromise(promise, callback, 'copyFile', srcStr, destStr);
 }
 
 export function cp(source: PathLike, destination: PathLike, callback: NoParamCallback): void;
@@ -513,10 +522,7 @@ export function cp(source: PathLike, destination: PathLike, options?: CopyOption
     const resolvedOptions = validateCopyOptions(options);
     const sourcePath = pathToString(source);
     const destinationPath = pathToString(destination);
-    copyPath(sourcePath, destinationPath, resolvedOptions).then(
-        () => callback(null),
-        error => callback(toErrnoException(error, 'cp', sourcePath, destinationPath)),
-    );
+    callbackFromPromise(copyPath(sourcePath, destinationPath, resolvedOptions), callback, 'cp', sourcePath, destinationPath);
 }
 
 export function glob(
@@ -580,10 +586,7 @@ export function ftruncate(fd: number, len?: unknown, callback?: unknown): void {
 export function link(existingPath: PathLike, newPath: PathLike, callback: NoParamCallback): void {
     assertCallback(callback);
     const existingStr = pathToString(existingPath);
-    asfs.link(existingStr, pathToString(newPath)).then(
-        () => callback(null),
-        err => callback(toErrnoException(err, 'link', existingStr))
-    );
+    callbackFromPromise(asfs.link(existingStr, pathToString(newPath)), callback, 'link', existingStr);
 }
 
 export function symlink(target: PathLike, path: PathLike, callback: NoParamCallback): void;
@@ -690,10 +693,7 @@ export function mkdtemp(prefix: string, options?: unknown, callback?: unknown): 
 export function chmod(path: PathLike, mode: Mode, callback: NoParamCallback): void {
     assertCallback(callback);
     const pathStr = pathToString(path);
-    asfs.chmod(pathStr, modeToNumber(mode)).then(
-        () => callback(null),
-        err => callback(toErrnoException(err, 'chmod', pathStr))
-    );
+    callbackFromPromise(asfs.chmod(pathStr, modeToNumber(mode)), callback, 'chmod', pathStr);
 }
 
 export function fchmod(fd: number, mode: Mode, callback: NoParamCallback): void {
@@ -723,7 +723,7 @@ export function lchmod(path: PathLike, mode: Mode, callback: NoParamCallback): v
 export function chown(path: PathLike, uid: number, gid: number, callback: NoParamCallback): void {
     assertCallback(callback);
     const pathStr = pathToString(path);
-    asfs.chown(pathStr, uid, gid).then(() => callback(null), err => callback(toErrnoException(err, 'chown', pathStr)));
+    callbackFromPromise(asfs.chown(pathStr, uid, gid), callback, 'chown', pathStr);
 }
 
 export function fchown(fd: number, uid: number, gid: number, callback: NoParamCallback): void {
@@ -733,7 +733,7 @@ export function fchown(fd: number, uid: number, gid: number, callback: NoParamCa
 export function lchown(path: PathLike, uid: number, gid: number, callback: NoParamCallback): void {
     assertCallback(callback);
     const pathStr = pathToString(path);
-    asfs.lchown(pathStr, uid, gid).then(() => callback(null), err => callback(toErrnoException(err, 'lchown', pathStr)));
+    callbackFromPromise(asfs.lchown(pathStr, uid, gid), callback, 'lchown', pathStr);
 }
 
 // Time operations - callback style
@@ -741,10 +741,7 @@ export function lchown(path: PathLike, uid: number, gid: number, callback: NoPar
 export function utimes(path: PathLike, atime: TimeLike, mtime: TimeLike, callback: NoParamCallback): void {
     assertCallback(callback);
     const pathStr = pathToString(path);
-    asfs.utime(
-        pathStr,
-        ...timePairToUnixMs(atime, mtime)
-    ).then(() => callback(null), err => callback(toErrnoException(err, 'utimes', pathStr)));
+    callbackFromPromise(asfs.utime(pathStr, ...timePairToUnixMs(atime, mtime)), callback, 'utimes', pathStr);
 }
 
 export function futimes(fd: number, atime: TimeLike, mtime: TimeLike, callback: NoParamCallback): void {
@@ -756,10 +753,7 @@ export function futimes(fd: number, atime: TimeLike, mtime: TimeLike, callback: 
 export function lutimes(path: PathLike, atime: TimeLike, mtime: TimeLike, callback: NoParamCallback): void {
     assertCallback(callback);
     const pathStr = pathToString(path);
-    asfs.lutime(
-        pathStr,
-        ...timePairToUnixMs(atime, mtime)
-    ).then(() => callback(null), err => callback(toErrnoException(err, 'lutimes', pathStr)));
+    callbackFromPromise(asfs.lutime(pathStr, ...timePairToUnixMs(atime, mtime)), callback, 'lutimes', pathStr);
 }
 
 // File descriptor operations - callback style
