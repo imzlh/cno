@@ -20,9 +20,6 @@ const crypto = import.meta.use('crypto');
 const timers = import.meta.use('timers');
 const textMod = import.meta.use('text');
 const failWebSocket = Symbol('cno.failWebSocket');
-function getBlobSize(value: unknown): number | undefined {
-    return value instanceof Blob ? value.size : undefined;
-}
 
 /** RFC 6455 requires invalid UTF-8 to fail the connection with status 1007.
  *  Kept separate from non-fatal decoders: different options must not share. */
@@ -200,16 +197,11 @@ const { streamHighWaterMark: HIGH_WATER_MARK, hookPayloadCap } = getTierLimits()
 class SendQueue {
     private queue: Array<{ data: Uint8Array; bufferedBytes: number; resolve: () => void; reject: (e: Error) => void }> = [];
     private pending = false;
-    private connection: IWSSocket | null;
-    private isClient: boolean;
-    private onClose: () => void;
     private _bufferedAmount = 0;
     private queuedWireBytes = 0;
     get bufferedAmount() { return this._bufferedAmount; }
 
-    constructor(connection: IWSSocket | null, isClient: boolean, onClose: () => void) {
-        this.connection = connection; this.isClient = isClient; this.onClose = onClose;
-    }
+    constructor(private connection: IWSSocket | null, private readonly isClient: boolean, private readonly onClose: () => void) {}
 
     reserveData(bytes: number): boolean {
         if (this._bufferedAmount + bytes > MAX_BUFFERED_AMOUNT) return false;
@@ -221,7 +213,7 @@ class SendQueue {
         this._bufferedAmount = Math.max(0, this._bufferedAmount - bytes);
     }
 
-    enqueue(data: Uint8Array, bufferedBytes = 0, precounted = false): Promise<void> {
+    private enqueue(data: Uint8Array, bufferedBytes = 0, precounted = false): Promise<void> {
         if ((!precounted && this._bufferedAmount + bufferedBytes > MAX_BUFFERED_AMOUNT)
             || this.queuedWireBytes + data.length > MAX_BUFFERED_AMOUNT) {
             if (precounted) this.releaseData(bufferedBytes);
@@ -256,43 +248,24 @@ class SendQueue {
         this.pending = false;
     }
 
-    private buildFrame(opcode: OpCode, payload: Uint8Array, fin: boolean, masked: boolean): Uint8Array {
+    private buildFrame(opcode: OpCode, payload: Uint8Array, fin: boolean): Uint8Array {
         const payloadLength = payload.length;
-        let headerLength = 2;
-        if (payloadLength > 65535) headerLength += 8;
-        else if (payloadLength > 125) headerLength += 2;
-        if (masked) headerLength += 4;
-
+        const lengthBytes = payloadLength <= 125 ? 0 : payloadLength <= 65535 ? 2 : 8;
+        const headerLength = 2 + lengthBytes + (this.isClient ? 4 : 0);
         const frame = new Uint8Array(headerLength + payloadLength);
-        let offset = 0;
-        frame[offset++] = (fin ? 0x80 : 0) | opcode;
-
-        let byte2 = masked ? 0x80 : 0;
-        if (payloadLength <= 125) {
-            byte2 |= payloadLength;
-            frame[offset++] = byte2;
-        }
-        else if (payloadLength <= 65535) {
-            byte2 |= 126;
-            frame[offset++] = byte2;
-            frame[offset++] = (payloadLength >> 8) & 0xFF;
-            frame[offset++] = payloadLength & 0xFF;
-        } else {
-            byte2 |= 127;
-            frame[offset++] = byte2;
-            frame[offset++] = 0; frame[offset++] = 0; frame[offset++] = 0; frame[offset++] = 0;
-            frame[offset++] = (payloadLength / 0x1000000) & 0xFF;
-            frame[offset++] = (payloadLength / 0x10000) & 0xFF;
-            frame[offset++] = (payloadLength / 0x100) & 0xFF;
-            frame[offset++] = payloadLength & 0xFF;
+        frame[0] = (fin ? 0x80 : 0) | opcode;
+        frame[1] = (this.isClient ? 0x80 : 0) | (lengthBytes === 0 ? payloadLength : lengthBytes === 2 ? 126 : 127);
+        if (lengthBytes > 0) {
+            const header = new DataView(frame.buffer);
+            if (lengthBytes === 2) header.setUint16(2, payloadLength);
+            else header.setUint32(6, payloadLength);
         }
 
-        if (masked) {
-            const maskKey = new Uint8Array(4);
+        if (this.isClient) {
+            const maskKey = frame.subarray(headerLength - 4, headerLength);
             crypto.randomFill(maskKey);
-            frame.set(maskKey, offset); offset += 4;
-            algo.wsMaskInto(payload, maskKey, frame, offset);
-        } else { frame.set(payload, offset); }
+            algo.wsMaskInto(payload, maskKey, frame, headerLength);
+        } else { frame.set(payload, headerLength); }
         return frame;
     }
 
@@ -306,9 +279,10 @@ class SendQueue {
         }
     }
 
-	enqueueData(opcode: OpCode, payload: Uint8Array, precounted = false): Promise<void> {
-		if (this.isClient || payload.length <= SEND_FRAGMENT_SIZE)
-            return this.enqueue(this.buildFrame(opcode, payload, true, this.isClient), payload.length, precounted);
+    enqueueFrame(opcode: OpCode, payload: Uint8Array, precounted = false): Promise<void> {
+        const isData = opcode === OpCode.TEXT || opcode === OpCode.BINARY;
+        if (!isData || this.isClient || payload.length <= SEND_FRAGMENT_SIZE)
+            return this.enqueue(this.buildFrame(opcode, payload, true), isData ? payload.length : 0, precounted);
 
         if (!precounted && this._bufferedAmount + payload.length > MAX_BUFFERED_AMOUNT)
             return Promise.reject(new Error('WebSocket buffer is full'));
@@ -325,7 +299,7 @@ class SendQueue {
             const chunk = payload.subarray(offset, end);
             const fin = end === payload.length;
             const frameOpcode = firstFrame ? opcode : OpCode.CONTINUATION;
-            const frame = this.buildFrame(frameOpcode, chunk, fin, this.isClient);
+            const frame = this.buildFrame(frameOpcode, chunk, fin);
             frames.push({ frame, payloadLength: chunk.length });
             wireBytes += frame.length;
             offset = end;
@@ -349,8 +323,6 @@ class SendQueue {
     }
 
     close(): void { this.connection = null; this.flushQueue(new Error('WebSocket closed')); }
-    buildControlFrame(opcode: OpCode, payload: Uint8Array): Uint8Array { return this.buildFrame(opcode, payload, true, this.isClient); }
-
 }
 
 export class WebSocket extends EventTarget implements globalThis.WebSocket {
@@ -375,7 +347,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
 
     private _readyState: WebSocketReadyState = WebSocketReadyState.CONNECTING;
     private connection: IWSSocket | null = null;
-    private isClient: boolean;
+    private readonly isClient: boolean;
     // Receive-side buffer: chunks are appended and merged lazily.
     // The buffer is merged lazily — only when a complete frame cannot be parsed from
     // the existing chunks. After merging, the remainder is kept as a single subarray
@@ -396,7 +368,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
     private _closeSendPromise: Promise<void> | null = null;
     private _openEventPending = false;
     private _deferredReadFailure: Error | null = null;
-    private sendQueue: SendQueue;
+    private readonly sendQueue: SendQueue;
     private dataSendChain: Promise<void> = Promise.resolve();
     private _netRequestId: string = '';
     private _serverMeta?: ServerWebSocketMeta;
@@ -438,17 +410,13 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
     constructor(urlOrConnection: string | URL | Promise<ServerWebSocketConnection>, protocolsOrIsServer?: string | string[] | true) {
         super();
         const isServerConnection = protocolsOrIsServer === true && engine.isPromise(urlOrConnection);
+        this.isClient = !isServerConnection;
+        this.url = isServerConnection ? '' : normalizeClientWebSocketUrl(urlOrConnection as string | URL);
+        this.sendQueue = new SendQueue(null, this.isClient, () => this.handleConnectionFailure(new Error('Connection closed')));
         if (!isServerConnection) {
-            this.url = normalizeClientWebSocketUrl(urlOrConnection as string | URL); this.isClient = true;
-            this.sendQueue = new SendQueue(null, true, () => this.handleConnectionFailure(new Error('Connection closed')));
-            const protocols = validateProtocols(protocolsOrIsServer);
-            this.requestedProtocols = protocols;
+            this.requestedProtocols = validateProtocols(protocolsOrIsServer);
             this.connectClient();
         } else {
-            this.url = '';
-            this.isClient = false;
-            this.sendQueue = new SendQueue(null, false, () => this.handleConnectionFailure(new Error('Connection closed')));
-            this._readyState = WebSocketReadyState.CONNECTING;
             (urlOrConnection as Promise<ServerWebSocketConnection>).then(({ socket: conn, metadata }) => {
                 if (this._readyState !== WebSocketReadyState.CONNECTING) {
                     closeQuietly(conn);
@@ -492,7 +460,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             }
 
             this._readyState = WebSocketReadyState.OPEN;
-            this.sendQueue = new SendQueue(this.connection, true, () => this.handleConnectionFailure(new Error('Connection closed')));
+            this.sendQueue.setConnection(connection.socket);
             this.scheduleOpen();
             this.startReceiving();
             this.startPingTimer();
@@ -629,8 +597,8 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             this._rxChunks = [buffer];
         }
 
-        const byte1 = buffer[0], byte2 = buffer[1];
-        if (byte1 === undefined || byte2 === undefined) return null;
+        const header = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        const byte1 = header.getUint8(0), byte2 = header.getUint8(1);
         const fin    = (byte1 & 0x80) !== 0;
         const opcode =  byte1 & 0x0F;
         const masked = (byte2 & 0x80) !== 0;
@@ -655,9 +623,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
 
         if (payloadLength === 126) {
             if (this._rxTotal < 4) return null;
-            const lenHi = buffer[2], lenLo = buffer[3];
-            if (lenHi === undefined || lenLo === undefined) return null;
-            payloadLength = (lenHi << 8) | lenLo;
+            payloadLength = header.getUint16(2);
             if (payloadLength < 126) {
                 this.failConnection(WebSocketCloseCode.PROTOCOL_ERROR, 'Non-minimal payload length');
                 return null;
@@ -665,19 +631,13 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             offset = 4;
         } else if (payloadLength === 127) {
             if (this._rxTotal < 10) return null;
-            const h0 = buffer[2], h1 = buffer[3], h2 = buffer[4], h3 = buffer[5];
-            const h4 = buffer[6], h5 = buffer[7], h6 = buffer[8], h7 = buffer[9];
-            if (
-                h0 === undefined || h1 === undefined || h2 === undefined || h3 === undefined
-                || h4 === undefined || h5 === undefined || h6 === undefined || h7 === undefined
-            ) return null;
-            if ((h0 & 0x80) !== 0) {
+            const high = header.getUint32(2);
+            if ((high & 0x80000000) !== 0) {
                 this.failConnection(WebSocketCloseCode.PROTOCOL_ERROR, 'Invalid payload length');
                 return null;
             }
-            if ((h0 | h1 | h2 | h3) !== 0) { this.failConnection(WebSocketCloseCode.MESSAGE_TOO_BIG, 'Frame payload too large'); return null; }
-            payloadLength = h4 * 0x1000000 + h5 * 0x10000
-                          + h6 * 0x100     + h7;
+            if (high !== 0) { this.failConnection(WebSocketCloseCode.MESSAGE_TOO_BIG, 'Frame payload too large'); return null; }
+            payloadLength = header.getUint32(6);
             if (payloadLength <= 65535) {
                 this.failConnection(WebSocketCloseCode.PROTOCOL_ERROR, 'Non-minimal payload length');
                 return null;
@@ -761,10 +721,9 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             throw new DOMException('Sent before connected.', 'InvalidStateError');
         }
         if (this._readyState !== WebSocketReadyState.OPEN) return;
-        const blobSize = getBlobSize(data);
-        if (blobSize !== undefined) {
-            this.queueData(OpCode.BINARY, blobSize, async () => {
-                const buffer = await (data as Blob).arrayBuffer();
+        if (data instanceof Blob) {
+            this.queueData(OpCode.BINARY, data.size, async () => {
+                const buffer = await data.arrayBuffer();
                 return new Uint8Array(buffer);
             });
         } else if (engine.isArrayBuffer(data)) {
@@ -830,7 +789,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         }
         let handedToQueue = false;
         try {
-            if (this._netRequestId && (opcode === OpCode.TEXT || opcode === OpCode.BINARY)) {
+            if (this._netRequestId && isData) {
                 const wsHook = getWebSocketHook();
                 if (wsHook) {
                     const hookPayload = opcode === OpCode.TEXT
@@ -846,9 +805,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
                 }
             }
             // Data frames may be fragmented; control frames (PING/PONG/CLOSE) must not.
-            const queued = isData
-                ? this.sendQueue.enqueueData(opcode, payload, precounted)
-                : this.sendQueue.enqueue(this.sendQueue.buildControlFrame(opcode, payload));
+            const queued = this.sendQueue.enqueueFrame(opcode, payload, precounted);
             handedToQueue = true;
             await queued;
         } catch (error) {
@@ -1162,45 +1119,33 @@ export interface WebSocketStreamConnection { readable: ReadableStream<Uint8Array
 
 export class WebSocketStream {
     private ws: WebSocket;
-    private readableController: ReadableStreamController<string | Uint8Array> | null = null;
+    private readableController: ReadableStreamDefaultController<string | Uint8Array> | null = null;
     private messageChain: Promise<void> = Promise.resolve();
     private messageError: Error | null = null;
-    private _openedResolve: (value: WebSocketStreamConnection) => void = () => {};
-    private _openedReject: ((reason: Error) => void) | null = null;
-    private _closedResolve: (value: { closeCode: number; reason: string }) => void = () => {};
-    private _closedReject: (reason: Error) => void = () => {};
-    readonly opened: Promise<WebSocketStreamConnection>;
-    readonly closed: Promise<{ closeCode: number; reason: string }>;
+    private readonly openState = Promise.withResolvers<WebSocketStreamConnection>();
+    private readonly closeState = Promise.withResolvers<{ closeCode: number; reason: string }>();
+    readonly opened = this.openState.promise;
+    readonly closed = this.closeState.promise;
 
     constructor(url: string | URL, options?: WebSocketStreamOptions) {
-        this.opened = new Promise((resolve, reject) => { this._openedResolve = resolve; this._openedReject = reject; });
-        this.closed = new Promise((resolve, reject) => {
-            this._closedResolve = resolve;
-            this._closedReject = reject;
-        });
         void this.closed.catch(() => {});
         this.ws = new WebSocket(url, options?.protocols);
         this.ws.binaryType = 'arraybuffer';
-        this.setupEventHandlers();
-    }
-
-    private setupEventHandlers(): void {
         this.ws.addEventListener('open', () => {
-            this._openedResolve({
+            this.openState.resolve({
                 readable: this.createReadableStream(), writable: this.createWritableStream(),
                 extensions: this.ws.extensions, protocol: this.ws.protocol
             });
-            this._openedReject = null;
         });
         this.ws.addEventListener('message', (event: MessageEvent) => {
             const data = event.data;
             this.messageChain = this.messageChain.then(async () => {
-                const controller = this.readableController as unknown as { enqueue(chunk: string | Uint8Array): void } | null;
+                const controller = this.readableController;
                 if (!controller || this.messageError) return;
                 if (typeof data === 'string') controller.enqueue(data);
                 else if (engine.isArrayBuffer(data)) controller.enqueue(new Uint8Array(data as ArrayBuffer));
-                else if (getBlobSize(data) !== undefined) {
-                    const buffer = await (data as Blob).arrayBuffer();
+                else if (data instanceof Blob) {
+                    const buffer = await data.arrayBuffer();
                     controller.enqueue(new Uint8Array(buffer));
                 }
             }).catch(err => {
@@ -1220,19 +1165,14 @@ export class WebSocketStream {
                     else closeQuietly(this.readableController);
                     this.readableController = null;
                 }
-                if (this.messageError) this._closedReject(this.messageError);
-                else if (e.wasClean) this._closedResolve({ closeCode: e.code, reason: e.reason });
-                else this._closedReject(new Error('WebSocket connection closed abnormally'));
-                this._closedResolve = () => {};
-                this._closedReject = () => {};
+                if (this.messageError) this.closeState.reject(this.messageError);
+                else if (e.wasClean) this.closeState.resolve({ closeCode: e.code, reason: e.reason });
+                else this.closeState.reject(new Error('WebSocket connection closed abnormally'));
             });
         });
         this.ws.addEventListener('error', () => {
             const error = new Error('WebSocket connection failed');
-            if (this._openedReject) {
-                this._openedReject(error);
-                this._openedReject = null;
-            }
+            this.openState.reject(error);
             if (this.readableController) {
                 errorReadableControllerQuietly(this.readableController, error);
                 this.readableController = null;
@@ -1253,27 +1193,25 @@ export class WebSocketStream {
     }
 
     private createReadableStream(): ReadableStream<Uint8Array | string> {
-        const self = this;
-        return new ReadableStream<Uint8Array | string>({
-            start(controller) { self.readableController = controller; },
-            pull() { },
-            cancel(reason) { self.close({ reason: String(reason) }); }
-        }, { highWaterMark: HIGH_WATER_MARK });
+        const source: UnderlyingDefaultSource<Uint8Array | string> = {
+            start: controller => { this.readableController = controller; },
+            cancel: reason => { this.close({ reason: String(reason) }); }
+        };
+        return new ReadableStream(source, { highWaterMark: HIGH_WATER_MARK });
     }
 
     private createWritableStream(): WritableStream<Uint8Array | string> {
-        const self = this;
         return new WritableStream<Uint8Array | string>({
-            async write(chunk, controller) {
-                if (self.ws.readyState !== WebSocketReadyState.OPEN) {
+            write: async (chunk, controller) => {
+                if (this.ws.readyState !== WebSocketReadyState.OPEN) {
                     controller.error(new Error('WebSocket is not open'));
                     return;
                 }
-                self.ws.send(chunk);
-                while (self.ws.bufferedAmount > HIGH_WATER_MARK) await new Promise<void>(resolve => timers.setTimeout(resolve, 16));
+                this.ws.send(chunk);
+                while (this.ws.bufferedAmount > HIGH_WATER_MARK) await new Promise<void>(resolve => timers.setTimeout(resolve, 16));
             },
-            close() { self.close(); },
-            abort(reason) { self.close({ reason: String(reason) }); }
+            close: () => { this.close(); },
+            abort: reason => { this.close({ reason: String(reason) }); }
         }, { highWaterMark: HIGH_WATER_MARK });
     }
 
