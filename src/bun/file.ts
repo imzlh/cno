@@ -88,7 +88,7 @@ export interface BunFileLike extends Blob {
     writer(options?: { highWaterMark?: number }): BunFileSink;
 }
 
-export type BunFileWriteInput = BunWriteInput | Request | ReadableStream;
+export type BunFileWriteInput = BunWriteInput;
 
 export type BunWriteInput =
     | string
@@ -551,7 +551,7 @@ export class BunFile extends Blob implements BunFileLike {
         if (!backing) {
             return Reflect.apply(blobStream, this, arguments) as ReadableStream<Uint8Array<ArrayBuffer>>;
         }
-        if (backing.kind === 'fd') return this.#descriptorStream ??= this.#borrowedStream();
+        if (backing.kind === 'fd') return this.#descriptorStream ??= this.#borrowedStream(backing.fd);
         if (chunkSize !== undefined && chunkSize !== null && typeof chunkSize !== 'number') {
             throw Object.assign(new TypeError('chunkSize must be a number'), { code: 'ERR_INVALID_ARG_TYPE' });
         }
@@ -597,8 +597,7 @@ export class BunFile extends Blob implements BunFileLike {
         });
     }
 
-    #borrowedStream(): ReadableStream<Uint8Array<ArrayBuffer>> {
-        const fd = this.#backing.kind === 'fd' ? this.#backing.fd : -1;
+    #borrowedStream(fd: number): ReadableStream<Uint8Array<ArrayBuffer>> {
         let range: FileRange | undefined;
         let position = 0;
         let cancelled = false;
@@ -838,17 +837,6 @@ for (const property of [
     });
 }
 
-function destinationPath(value: unknown): string {
-    if (isBunFile(value)) {
-        const backing = fileBackings.get(value)!;
-        if (backing.kind === 'fd') {
-            throw new TypeError('Bun.file(fd) is not a path destination');
-        }
-        return backing.path;
-    }
-    return pathFromValue(value);
-}
-
 async function inputBytes(value: unknown): Promise<Uint8Array<ArrayBuffer>> {
     if (typeof value === 'string') {
         return arrayBufferBackedBytes(engine.encodeString(sanitizeSurrogates(value)));
@@ -1028,7 +1016,7 @@ export async function write(
         if (arrayIsArray(input)) return stdio.write(await inputBytes(input));
         return stdio.write(input as string | ArrayBufferView | ArrayBufferLike | Blob);
     }
-    const backing = isBunFile(destination) ? fileBackings.get(destination)! : undefined;
+    const backing = isObject(destination) ? fileBackings.get(destination) : undefined;
     let borrowedFd: number | undefined;
     if (typeof destination === 'number') {
         validateFd(destination);
@@ -1046,7 +1034,7 @@ export async function write(
             return bodyInput.body ? writeBorrowedStream(borrowedFd, bodyInput.body) : 0;
         }
         if (isBlob(input)) {
-            const source = isBunFile(input) ? fileBackings.get(input) : undefined;
+            const source = fileBackings.get(input);
             if (source?.kind === 'fd' && source.fd === borrowedFd) {
                 return writeStream(borrowedFd, blobInputStream(input), {});
             }
@@ -1056,7 +1044,7 @@ export async function write(
         const bytes = await inputBytes(normalizeWriteInput(input));
         return writeBorrowedBytes(borrowedFd, bytes);
     }
-    const path = destinationPath(destination);
+    const path = backing?.kind === 'path' ? backing.path : pathFromValue(destination);
     const parsed = validateWriteOptions(options);
     const bodyInput = bodyInputOf(input);
     if (bodyInput) {

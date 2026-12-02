@@ -36,13 +36,9 @@ function isUint8Array(value: unknown): value is Uint8Array<ArrayBufferLike> {
     }
 }
 
-function isDataView(value: unknown): value is DataView<ArrayBufferLike> {
-    return hasBrand(dataViewByteLength, value);
-}
-
 export type BunBytePath = ArrayBufferLike | Uint8Array<ArrayBufferLike> | DataView<ArrayBufferLike>;
 
 export function isBunBytePath(value: unknown): value is BunBytePath {
-    return isUint8Array(value) || isDataView(value) || hasBrand(arrayBufferByteLength, value)
+    return isUint8Array(value) || hasBrand(dataViewByteLength, value) || hasBrand(arrayBufferByteLength, value)
         || hasBrand(sharedArrayBufferByteLength, value);
 }
