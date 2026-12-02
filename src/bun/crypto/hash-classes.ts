@@ -28,13 +28,6 @@ export interface HashClassConstructor<Self> {
     hash<T extends HashClassOutput>(input: HashClassInput, hashInto: T): T;
 }
 
-// Names accepted by digest()/hash(), compared case-insensitively. Notably
-// absent: 'utf-16le'. 'buffer' returns a Buffer.
-const ENCODINGS = new Set([
-    'hex', 'base64', 'base64url', 'binary', 'latin1', 'ascii',
-    'utf8', 'utf-8', 'utf16le', 'ucs2', 'ucs-2', 'buffer',
-]);
-
 function bytesOfBuffer(value: ArrayBufferLike | ArrayBufferView): Uint8Array {
     if (isRawBuffer(value)) return new Uint8Array(value);
     const slots = viewSlots(value)!;
@@ -109,7 +102,6 @@ function defineHashClass(name: string, size: number, algorithm: string): HashCla
         const state = stateOf(this);
         assertOpen(state, 'digest again');
         const render = planDigestOutput(args[0], {
-            encodings: ENCODINGS,
             minimumLength: size,
             nullMeansDefault: true,
             defaultOutput: digest => digest,
@@ -122,7 +114,6 @@ function defineHashClass(name: string, size: number, algorithm: string): HashCla
     function hash(input: unknown, output?: unknown): unknown {
         const bytes = inputBytes(input);
         const render = planDigestOutput(output, {
-            encodings: ENCODINGS,
             minimumLength: size,
             nullMeansDefault: false,
             defaultOutput: digest => digest,

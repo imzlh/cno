@@ -164,11 +164,6 @@ function createHash(algorithm: HashAlgorithm, key?: Uint8Array<ArrayBuffer>): CM
     return new HmacHash(inner, outer);
 }
 
-const ENCODINGS = new Set([
-    'hex', 'base64', 'base64url', 'utf8', 'utf-8', 'ascii', 'latin1',
-    'binary', 'buffer', 'ucs2', 'ucs-2', 'utf16le',
-]);
-
 function assertOutputType(output: unknown, nullMeansDefault: boolean): void {
     if (output === undefined || (output === null && nullMeansDefault)) return;
     if (stringValue(output) !== undefined || isRawBuffer(output) || viewSlots(output)) return;
@@ -315,7 +310,6 @@ function defineCryptoHasher(): CryptoHasherConstructor {
     function digest(this: unknown, ...args: unknown[]): unknown {
         const state = stateOf(this);
         const render = planDigestOutput(args[0], {
-            encodings: ENCODINGS,
             minimumLength: 64,
             nullMeansDefault: true,
             defaultOutput: digest => {
@@ -340,7 +334,6 @@ function defineCryptoHasher(): CryptoHasherConstructor {
         const entry = Object.hasOwn(hashes, name) ? hashes[name] : undefined;
         if (!entry) throw invalidArgType(`Unsupported algorithm "${algorithm}"`);
         const render = planDigestOutput(rest[0], {
-            encodings: ENCODINGS,
             minimumLength: entry.byteLength,
             nullMeansDefault: false,
             defaultOutput: digest => {

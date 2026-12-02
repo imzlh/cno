@@ -3,8 +3,14 @@ import { codedError, invalidArgType, isRawBuffer, stringValue, viewSlots } from 
 
 type Digest = Uint8Array<ArrayBuffer>;
 
+// Names accepted by digest()/hash(), compared case-insensitively. Notably
+// absent: 'utf-16le'. 'buffer' returns a Buffer.
+const ENCODINGS = new Set([
+    'hex', 'base64', 'base64url', 'binary', 'latin1', 'ascii',
+    'utf8', 'utf-8', 'utf16le', 'ucs2', 'ucs-2', 'buffer',
+]);
+
 export interface OutputPlanOptions {
-    encodings: ReadonlySet<string>;
     minimumLength: number;
     nullMeansDefault: boolean;
     defaultOutput: (digest: Digest) => unknown;
@@ -17,7 +23,7 @@ export function planOutput(output: unknown, options: OutputPlanOptions): (digest
     const requested = stringValue(output);
     if (requested !== undefined) {
         const encoding = requested.toLowerCase();
-        if (!options.encodings.has(encoding)) {
+        if (!ENCODINGS.has(encoding)) {
             throw codedError(new TypeError(`Unknown encoding: ${requested}`), 'ERR_INVALID_ARG_VALUE');
         }
         return digest => {
