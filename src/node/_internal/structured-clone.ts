@@ -489,6 +489,32 @@ function copyEnumerableProperties(
     }
 }
 
+function copyMap(
+    source: object,
+    seen: Map<object, unknown>,
+    visit: (value: unknown, seen: Map<object, unknown>) => unknown,
+): Map<unknown, unknown> {
+    const out = new Map<unknown, unknown>();
+    seen.set(source, out);
+    Reflect.apply(mapForEach, source, [(item: unknown, key: unknown) => {
+        Reflect.apply(mapSet, out, [visit(key, seen), visit(item, seen)]);
+    }]);
+    return out;
+}
+
+function copySet(
+    source: object,
+    seen: Map<object, unknown>,
+    visit: (value: unknown, seen: Map<object, unknown>) => unknown,
+): Set<unknown> {
+    const out = new Set<unknown>();
+    seen.set(source, out);
+    Reflect.apply(setForEach, source, [(item: unknown) => {
+        Reflect.apply(setAdd, out, [visit(item, seen)]);
+    }]);
+    return out;
+}
+
 function pipeBlobInfo(value: object): [Uint8Array<ArrayBuffer>, boolean, string, string?, number?] | null {
     const BlobCtor = globalThis.Blob;
     if (typeof BlobCtor !== 'function' || !(value instanceof BlobCtor)) return null;
@@ -585,24 +611,8 @@ function encodeForPipe(value: unknown, seen: Map<object, unknown>): unknown {
     }
     if (ArrayBuffer.isView(value)) return value;
 
-    if (engine.isMap(value)) {
-        const map = value as Map<unknown, unknown>;
-        const out = new Map<unknown, unknown>();
-        seen.set(value, out);
-        Reflect.apply(mapForEach, map, [(item: unknown, key: unknown) => {
-            Reflect.apply(mapSet, out, [encodeForPipe(key, seen), encodeForPipe(item, seen)]);
-        }]);
-        return out;
-    }
-    if (engine.isSet(value)) {
-        const set = value as Set<unknown>;
-        const out = new Set<unknown>();
-        seen.set(value, out);
-        Reflect.apply(setForEach, set, [(item: unknown) => {
-            Reflect.apply(setAdd, out, [encodeForPipe(item, seen)]);
-        }]);
-        return out;
-    }
+    if (engine.isMap(value)) return copyMap(value, seen, encodeForPipe);
+    if (engine.isSet(value)) return copySet(value, seen, encodeForPipe);
     const blob = pipeBlobInfo(value);
     if (blob) {
         const [bytes, isFile, type, name, lastModified] = blob;
@@ -746,24 +756,8 @@ function decodeFromPipe(value: unknown, seen: Map<object, unknown>): unknown {
     }
     if (ArrayBuffer.isView(value)) return value;
 
-    if (engine.isMap(value)) {
-        const map = value as Map<unknown, unknown>;
-        const out = new Map<unknown, unknown>();
-        seen.set(value, out);
-        Reflect.apply(mapForEach, map, [(item: unknown, key: unknown) => {
-            Reflect.apply(mapSet, out, [decodeFromPipe(key, seen), decodeFromPipe(item, seen)]);
-        }]);
-        return out;
-    }
-    if (engine.isSet(value)) {
-        const set = value as Set<unknown>;
-        const out = new Set<unknown>();
-        seen.set(value, out);
-        Reflect.apply(setForEach, set, [(item: unknown) => {
-            Reflect.apply(setAdd, out, [decodeFromPipe(item, seen)]);
-        }]);
-        return out;
-    }
+    if (engine.isMap(value)) return copyMap(value, seen, decodeFromPipe);
+    if (engine.isSet(value)) return copySet(value, seen, decodeFromPipe);
     const out = Array.isArray(value) ? new Array(value.length) : {};
     seen.set(value, out);
     copyEnumerableProperties(value, out, seen, decodeFromPipe);
@@ -822,20 +816,10 @@ function cloneValue<T, TPort extends object, TPortClone extends object>(
     // Before the boxed probe: slots are mutually exclusive, so order is cost only (Map/Set/Error
     // are tagged and would otherwise take the five-throw probe).
     if (engine.isMap(value)) {
-        const out = new Map();
-        seen.set(value, out);
-        Reflect.apply(mapForEach, value, [(item: unknown, key: unknown) => {
-            Reflect.apply(mapSet, out, [cloneValue(key, state, seen), cloneValue(item, state, seen)]);
-        }]);
-        return out;
+        return copyMap(value, seen, (child, seen) => cloneValue(child, state, seen));
     }
     if (engine.isSet(value)) {
-        const out = new Set();
-        seen.set(value, out);
-        Reflect.apply(setForEach, value, [(item: unknown) => {
-            Reflect.apply(setAdd, out, [cloneValue(item, state, seen)]);
-        }]);
-        return out;
+        return copySet(value, seen, (child, seen) => cloneValue(child, state, seen));
     }
     if (engine.isError(value)) {
         return cloneError(value as unknown as Error, state, seen);
