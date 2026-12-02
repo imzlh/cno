@@ -20,21 +20,17 @@ export interface Transform extends TransformShape {}
 
 export interface PassThrough extends PassThroughShape {}
 
-function initTransform(self: Transform, options?: TransformOptions): void {
-    Duplex.call(self, options);
-    if (options?.transform) {
-        self._transform = options.transform;
-    }
-    if (options?.flush) {
-        self._flush = options.flush;
-    }
-}
-
 export const Transform: TransformConstructor = function Transform(this: Transform | undefined, options?: TransformOptions) {
-    const target = isConstructCallTarget(this, Transform.prototype)
+    const target: Transform = isConstructCallTarget(this, Transform.prototype)
         ? this
         : Object.create(Transform.prototype);
-    initTransform(target, options);
+    Duplex.call(target, options);
+    if (options?.transform) {
+        target._transform = options.transform;
+    }
+    if (options?.flush) {
+        target._flush = options.flush;
+    }
     return target;
 } as TransformConstructor;
 

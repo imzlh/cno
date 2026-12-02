@@ -25,7 +25,6 @@ import {
     writableErrorOrDestroy,
 } from './_shared';
 import type {
-    DuplexOptions,
     Writable as WritableShape,
     WritableConstructor,
     WritableOptions,
@@ -33,22 +32,25 @@ import type {
 
 export interface Writable extends WritableShape {}
 
-function initWritable(self: Writable, options?: WritableOptions | DuplexOptions): void {
-    Stream.call(self);
-    self.writable = true;
-    self.writableEnded = false;
-    self.writableFinished = false;
-    self.writableObjectMode = !!(options?.objectMode || options?.writableObjectMode);
-    self.writableHighWaterMark = options?.highWaterMark
+export const Writable: WritableConstructor = function Writable(this: Writable | undefined, options?: WritableOptions) {
+    const target: Writable = isConstructCallTarget(this, Writable.prototype)
+        ? this
+        : Object.create(Writable.prototype);
+    Stream.call(target);
+    target.writable = true;
+    target.writableEnded = false;
+    target.writableFinished = false;
+    target.writableObjectMode = !!(options?.objectMode || options?.writableObjectMode);
+    target.writableHighWaterMark = options?.highWaterMark
         ?? options?.writableHighWaterMark
-        ?? defaultHighWaterMark(self.writableObjectMode);
-    self.writableLength = 0;
-    self.writableCorked = 0;
-    self.writableNeedDrain = false;
-    self.writableAborted = false;
-    self._writableState = {
-        objectMode: self.writableObjectMode,
-        highWaterMark: self.writableHighWaterMark,
+        ?? defaultHighWaterMark(target.writableObjectMode);
+    target.writableLength = 0;
+    target.writableCorked = 0;
+    target.writableNeedDrain = false;
+    target.writableAborted = false;
+    target._writableState = {
+        objectMode: target.writableObjectMode,
+        highWaterMark: target.writableHighWaterMark,
         buffer: [],
         writing: false,
         corked: 0,
@@ -71,24 +73,17 @@ function initWritable(self: Writable, options?: WritableOptions | DuplexOptions)
     };
 
     if (options?.write) {
-        self._write = options.write;
+        target._write = options.write;
     }
     if (options?.writev) {
-        self._writev = options.writev;
+        target._writev = options.writev;
     }
     if (options?.final) {
-        self._final = options.final;
+        target._final = options.final;
     }
     if (options?.destroy) {
-        self._destroy = options.destroy;
+        target._destroy = options.destroy;
     }
-}
-
-export const Writable: WritableConstructor = function Writable(this: Writable | undefined, options?: WritableOptions) {
-    const target = isConstructCallTarget(this, Writable.prototype)
-        ? this
-        : Object.create(Writable.prototype);
-    initWritable(target, options);
     return target;
 } as WritableConstructor;
 

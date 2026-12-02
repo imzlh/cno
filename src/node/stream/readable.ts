@@ -46,31 +46,27 @@ import type {
 
 export interface Readable extends ReadableShape {}
 
-function initReadable(self: Readable, options?: ReadableOptions): void {
-    Stream.call(self);
-    self.readable = true;
-    self.readableEnded = false;
-    self.readableObjectMode = options?.objectMode ?? false;
-    self.readableHighWaterMark = options?.highWaterMark ?? defaultHighWaterMark(self.readableObjectMode);
-    self.readableLength = 0;
-    self.readableEncoding = options?.encoding ?? null;
-    self.readableAborted = false;
-    self.readableDidRead = false;
-    self._readableState = createReadableState(options, self.readableObjectMode, self.readableHighWaterMark);
-
-    if (options?.read) {
-        self._read = options.read;
-    }
-    if (options?.destroy) {
-        self._destroy = options.destroy;
-    }
-}
-
 export const Readable: ReadableConstructor = function Readable(this: Readable | undefined, options?: ReadableOptions) {
-    const target = isConstructCallTarget(this, Readable.prototype)
+    const target: Readable = isConstructCallTarget(this, Readable.prototype)
         ? this
         : Object.create(Readable.prototype);
-    initReadable(target, options);
+    Stream.call(target);
+    target.readable = true;
+    target.readableEnded = false;
+    target.readableObjectMode = options?.objectMode ?? false;
+    target.readableHighWaterMark = options?.highWaterMark ?? defaultHighWaterMark(target.readableObjectMode);
+    target.readableLength = 0;
+    target.readableEncoding = options?.encoding ?? null;
+    target.readableAborted = false;
+    target.readableDidRead = false;
+    target._readableState = createReadableState(options, target.readableObjectMode, target.readableHighWaterMark);
+
+    if (options?.read) {
+        target._read = options.read;
+    }
+    if (options?.destroy) {
+        target._destroy = options.destroy;
+    }
     return target;
 } as ReadableConstructor;
 

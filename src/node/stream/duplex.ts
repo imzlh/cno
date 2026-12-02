@@ -40,47 +40,43 @@ import type {
 
 export interface Duplex extends DuplexShape {}
 
-function initDuplex(self: Duplex, options?: DuplexOptions): void {
-    Writable.call(self, options);
-    self.readable = options?.readable ?? true;
-    self.writable = options?.writable ?? true;
-    self.allowHalfOpen = options?.allowHalfOpen ?? true;
-    self.readableEnded = false;
-    self.readableObjectMode = !!(options?.objectMode || options?.readableObjectMode);
-    self.readableHighWaterMark = options?.highWaterMark
+export const Duplex: DuplexConstructor = function Duplex(this: Duplex | undefined, options?: DuplexOptions) {
+    const target: Duplex = isConstructCallTarget(this, Duplex.prototype)
+        ? this
+        : Object.create(Duplex.prototype);
+    Writable.call(target, options);
+    target.readable = options?.readable ?? true;
+    target.writable = options?.writable ?? true;
+    target.allowHalfOpen = options?.allowHalfOpen ?? true;
+    target.readableEnded = false;
+    target.readableObjectMode = !!(options?.objectMode || options?.readableObjectMode);
+    target.readableHighWaterMark = options?.highWaterMark
         ?? options?.readableHighWaterMark
-        ?? defaultHighWaterMark(self.readableObjectMode);
-    self.readableLength = 0;
-    self.readableEncoding = options?.encoding ?? null;
-    self.readableAborted = false;
-    self.readableDidRead = false;
-    self._readableState = createReadableState(options, self.readableObjectMode, self.readableHighWaterMark);
+        ?? defaultHighWaterMark(target.readableObjectMode);
+    target.readableLength = 0;
+    target.readableEncoding = options?.encoding ?? null;
+    target.readableAborted = false;
+    target.readableDidRead = false;
+    target._readableState = createReadableState(options, target.readableObjectMode, target.readableHighWaterMark);
 
     if (options?.readable === false) {
-        self.readableEnded = true;
-        self._readableState.ended = true;
-        self._readableState.endEmitted = true;
+        target.readableEnded = true;
+        target._readableState.ended = true;
+        target._readableState.endEmitted = true;
     }
     if (options?.writable === false) {
-        self.writableEnded = true;
-        self.writableFinished = true;
-        self._writableState.ended = true;
-        self._writableState.finished = true;
+        target.writableEnded = true;
+        target.writableFinished = true;
+        target._writableState.ended = true;
+        target._writableState.finished = true;
     }
 
     if (options?.read) {
-        self._read = options.read;
+        target._read = options.read;
     }
     if (options?.destroy) {
-        self._destroy = options.destroy;
+        target._destroy = options.destroy;
     }
-}
-
-export const Duplex: DuplexConstructor = function Duplex(this: Duplex | undefined, options?: DuplexOptions) {
-    const target = isConstructCallTarget(this, Duplex.prototype)
-        ? this
-        : Object.create(Duplex.prototype);
-    initDuplex(target, options);
     return target;
 } as DuplexConstructor;
 
