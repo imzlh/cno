@@ -233,8 +233,7 @@ class SendQueue {
         if (this.pending || !this.connection || this.queue.length === 0) return;
         this.pending = true;
         while (this.queue.length > 0 && this.connection) {
-            const item = this.queue.shift();
-            if (!item) break;
+            const item = this.queue.shift()!;
             try {
                 await this.connection.write(item.data);
                 this._bufferedAmount -= item.bufferedBytes; item.resolve();
@@ -271,8 +270,7 @@ class SendQueue {
 
     private flushQueue(error: Error): void {
         while (this.queue.length > 0) {
-            const item = this.queue.shift();
-            if (!item) break;
+            const item = this.queue.shift()!;
             this._bufferedAmount -= item.bufferedBytes;
             this.queuedWireBytes -= item.data.length;
             item.reject(error);
