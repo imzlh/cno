@@ -68,10 +68,6 @@ function denoChdir(dir: string | URL): void {
     }
 }
 
-function notSupported(): never {
-    throw new errors.NotSupported("Not supported");
-}
-
 function toDenoSystemName(name: string): string {
     if (name.includes('MINGW') || name == 'Windows_NT') return 'windows';
     // uname reports 'Darwin' on macOS — 'macOS' is never a uname sysname.
