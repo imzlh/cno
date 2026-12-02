@@ -88,14 +88,17 @@ function parseOffsetLiteral(input: string): number | null {
 }
 
 /** Parse `Etc/GMT+N` / `Etc/GMT-N`. POSIX sign is INVERTED: Etc/GMT+5 is UTC-5. */
-function parseEtcGmt(lower: string): number | null {
+function parseEtcGmt(lower: string): { offsetMinutes: number; name: string } | null {
     const m = /^(?:etc\/)?gmt([+-])([0-9]{1,2})$/.exec(lower);
     if (!m) return null;
     const n = Number(m[2]);
     // node's real tzdata range is asymmetric: +0..+12 but -0..-14 (OBSERVED)
     if (m[1] === '+' ? n > 12 : n > 14) return null;
     // sign inversion
-    return m[1] === '+' ? -n * 60 : n * 60;
+    return {
+        offsetMinutes: m[1] === '+' ? -n * 60 : n * 60,
+        name: 'Etc/GMT' + m[1] + n,
+    };
 }
 
 function unsupportedZone(raw: string): never {
@@ -112,11 +115,7 @@ function resolveTimeZone(tz: unknown): ZoneRef {
     if (UTC_ALIASES.has(lower)) return { kind: 'fixed', offsetMinutes: 0, name: 'UTC' };
 
     const etc = parseEtcGmt(lower);
-    if (etc !== null) {
-        // canonical form keeps the tzdata spelling, e.g. Etc/GMT+5
-        const m = /^(?:etc\/)?gmt([+-])([0-9]{1,2})$/.exec(lower)!;
-        return { kind: 'fixed', offsetMinutes: etc, name: 'Etc/GMT' + m[1] + Number(m[2]) };
-    }
+    if (etc !== null) return { kind: 'fixed', ...etc };
 
     const lit = parseOffsetLiteral(raw);
     if (lit !== null) {
@@ -784,8 +783,9 @@ function expandComponents(options: Intl.DateTimeFormatOptions, isZh: boolean): D
 
     const ds = options.dateStyle;
     if (ds === 'full') {
-        out.weekday = 'long'; out.year = 'numeric'; out.month = 'long'; out.day = 'numeric';
-    } else if (ds === 'long') {
+        out.weekday = 'long';
+    }
+    if (ds === 'full' || ds === 'long') {
         out.year = 'numeric'; out.month = 'long'; out.day = 'numeric';
     } else if (ds === 'medium') {
         out.year = 'numeric'; out.month = 'short'; out.day = 'numeric';
