@@ -649,12 +649,13 @@ function normalizeBracketedIpv6(input: string): string | null {
 export function domainToASCII(domain: string): string {
     let input = String(domain);
     if (input === '') return '';
-    if (/^\[[0-9A-Fa-f:.]+\]$/.test(input)) return input;
 
     // The URL host parser strips tab/LF/CR and stops at a path/query/fragment
     // delimiter, so `a/b` yields `a` rather than failing outright.
     input = stripDomainSuffix(input);
     if (input === '') return '';
+    const ipv6 = normalizeBracketedIpv6(input);
+    if (ipv6 !== null) return ipv6;
 
     const converted: string[] = [];
     for (const label of splitDomain(input)) {
