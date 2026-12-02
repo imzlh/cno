@@ -389,14 +389,6 @@ class TlsConn implements Deno.TlsConn {
         this.wakeTlsWaiters();
     }
 
-    private waitForRead(): Promise<void> {
-        if (this.$readError) return Promise.reject(this.$readError);
-        if (this.$readQueueSize > 0 || this.$eof) return Promise.resolve();
-        const waiter = Promise.withResolvers<void>();
-        this.$readWaiters.push(waiter);
-        return waiter.promise;
-    }
-
     private waitForTlsProgress(): Promise<void> {
         if (this.$readError) return Promise.reject(this.$readError);
         if (this.$eof) return Promise.resolve();
@@ -471,7 +463,9 @@ class TlsConn implements Deno.TlsConn {
         while (this.$readQueueSize === 0) {
             if (this.$readError) throw this.$readError;
             if (this.$eof) return null;
-            await this.waitForRead();
+            const waiter = Promise.withResolvers<void>();
+            this.$readWaiters.push(waiter);
+            await waiter.promise;
         }
 
         let copied = 0;
