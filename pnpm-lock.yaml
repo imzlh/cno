@@ -11,21 +11,6 @@ importers:
       '@cnojs/http':
         specifier: workspace:../http
         version: link:../http
-      '@formatjs/intl':
-        specifier: ^4.0.6
-        version: 4.1.17
-      '@formatjs/intl-datetimeformat':
-        specifier: ^7.0.6
-        version: 7.5.2
-      '@formatjs/intl-displaynames':
-        specifier: ^7.0.6
-        version: 7.3.13
-      '@formatjs/intl-numberformat':
-        specifier: ^9.0.7
-        version: 9.3.14
-      '@formatjs/intl-relativetimeformat':
-        specifier: ^12.0.7
-        version: 12.3.13
       buffer:
         specifier: ^6.0.3
         version: 6.0.3
@@ -213,36 +198,6 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@formatjs/bigdecimal@0.2.7':
-    resolution: {integrity: sha512-B4+XY/e4u5v261r3a37Kq2ax91gPZSKGyVpx8X5dygAggLlUz+6MeBpmAhaBFGB8WQ4JB1qD+QtKHk9aJkEb9Q==}
-
-  '@formatjs/fast-memoize@3.1.7':
-    resolution: {integrity: sha512-zXfhLpvA6T7+efdt9JLbBwZ00tT7NsBMDVnDu8rpHeNNv8KfRZAMo2gkG0k9lK/Nzc//3kJ9pImsfuJxk3KhUA==}
-
-  '@formatjs/icu-messageformat-parser@3.5.15':
-    resolution: {integrity: sha512-5o4grXKotAB3JqQuisLApHG43g17N+paoRTa92Jiz35Zvfemq0cVf4EDvuxyHAzmsJji7igaEowicLO/VmfJ8Q==}
-
-  '@formatjs/icu-skeleton-parser@2.1.11':
-    resolution: {integrity: sha512-j8cUmOJzVgkHuS0QiQ6ga76UIoLOFSAMWhs7aZJztH3aAdCOAE6vpC8KVvFB4cU10ON0y2/5oOVmPJ43s2lTwA==}
-
-  '@formatjs/intl-datetimeformat@7.5.2':
-    resolution: {integrity: sha512-V9r8Rlk+30y/TR8t/zlw9HAxRZomzaSbBRbJuELlBo0Vxvsze8NsY1bU+9e6lh75js9M/5lgu2Kpn06RdUTvZg==}
-
-  '@formatjs/intl-displaynames@7.3.13':
-    resolution: {integrity: sha512-p+rSpn96AeUS5qW5sBAkvGFyw6oYcg8y2NNI7mrqfuyfRbIeHRLzO0+fdcKLqdXoLTHBfr3iZc/v6NPWWSdkmg==}
-
-  '@formatjs/intl-localematcher@0.8.13':
-    resolution: {integrity: sha512-kHEAFOkeJSPNi7c5PaKaRjxcBrJwzzt81ifUu+8uve1EDW/VJl83KsxmqgqNZLzcFEhSliZGvx3+pk/RH0IOmg==}
-
-  '@formatjs/intl-numberformat@9.3.14':
-    resolution: {integrity: sha512-Fk6Bg6pEHNXGcnHNl+JoqoJMqkN2J8sw55flwH8aIloTIsCbiICPmyxf/6mQVrxCEuQXJK5geXlLJW2511JFBw==}
-
-  '@formatjs/intl-relativetimeformat@12.3.13':
-    resolution: {integrity: sha512-qgH6XQugzCrFyZIMvhi5xlk6JcJxyF87kcWzH8XT6X8oJQpdljt4xQSsF55TjaRHhi+iK1Nu7YAI9QkNGF7L2g==}
-
-  '@formatjs/intl@4.1.17':
-    resolution: {integrity: sha512-IxluRkzOZH8ahaDip5g8YH9kJi1munUZi9i1BJs1wVFQIY2pROoCSiOlybZegyiPsZlMaYfADkD99zP2xmBfjQ==}
-
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
 
@@ -294,9 +249,6 @@ packages:
 
   ieee754@1.2.1:
     resolution: {integrity: sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA==}
-
-  intl-messageformat@11.2.12:
-    resolution: {integrity: sha512-KW70Xxfcvy7vV3qODfvShWkFDPMqKDAa4N+hSyVBWGNtVhTUFYaqlD/l88DaYPKiVcPP4rPQ3qnH7i5K82Mg7g==}
 
   lines-and-columns@1.2.4:
     resolution: {integrity: sha512-7ylylesZQ/PV29jhEDl3Ufjo6ZX7gCqJr5F7PKrqc93v7fzSymt1BpwEU8nAUXs8qzzvqhbjhK5QZg6Mt/HkBg==}
@@ -432,44 +384,6 @@ snapshots:
   '@esbuild/win32-x64@0.27.7':
     optional: true
 
-  '@formatjs/bigdecimal@0.2.7': {}
-
-  '@formatjs/fast-memoize@3.1.7': {}
-
-  '@formatjs/icu-messageformat-parser@3.5.15':
-    dependencies:
-      '@formatjs/icu-skeleton-parser': 2.1.11
-
-  '@formatjs/icu-skeleton-parser@2.1.11': {}
-
-  '@formatjs/intl-datetimeformat@7.5.2':
-    dependencies:
-      '@formatjs/bigdecimal': 0.2.7
-      '@formatjs/intl-localematcher': 0.8.13
-
-  '@formatjs/intl-displaynames@7.3.13':
-    dependencies:
-      '@formatjs/intl-localematcher': 0.8.13
-
-  '@formatjs/intl-localematcher@0.8.13':
-    dependencies:
-      '@formatjs/fast-memoize': 3.1.7
-
-  '@formatjs/intl-numberformat@9.3.14':
-    dependencies:
-      '@formatjs/bigdecimal': 0.2.7
-      '@formatjs/intl-localematcher': 0.8.13
-
-  '@formatjs/intl-relativetimeformat@12.3.13':
-    dependencies:
-      '@formatjs/intl-localematcher': 0.8.13
-
-  '@formatjs/intl@4.1.17':
-    dependencies:
-      '@formatjs/fast-memoize': 3.1.7
-      '@formatjs/icu-messageformat-parser': 3.5.15
-      intl-messageformat: 11.2.12
-
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
       '@jridgewell/sourcemap-codec': 1.5.5
@@ -540,11 +454,6 @@ snapshots:
   headers-polyfill@4.0.3: {}
 
   ieee754@1.2.1: {}
-
-  intl-messageformat@11.2.12:
-    dependencies:
-      '@formatjs/fast-memoize': 3.1.7
-      '@formatjs/icu-messageformat-parser': 3.5.15
 
   lines-and-columns@1.2.4: {}
 
