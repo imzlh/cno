@@ -38,15 +38,6 @@ export function parseNodeEnvEntries(content: string): Map<string, string> {
         }
 
         const quote = remaining[0];
-        if (quote === '"') {
-            const closingQuote = remaining.indexOf(quote, 1);
-            if (closingQuote !== -1) {
-                variables.set(key, remaining.slice(1, closingQuote).replace(/\\n/g, '\n'));
-                remaining = discardAfterQuote(remaining, closingQuote);
-                continue;
-            }
-        }
-
         if (quote === "'" || quote === '"' || quote === '`') {
             const closingQuote = remaining.indexOf(quote, 1);
             if (closingQuote === -1) {
@@ -58,7 +49,8 @@ export function parseNodeEnvEntries(content: string): Map<string, string> {
                 variables.set(key, remaining.slice(0, newline));
                 remaining = remaining.slice(newline + 1);
             } else {
-                variables.set(key, remaining.slice(1, closingQuote));
+                const value = remaining.slice(1, closingQuote);
+                variables.set(key, quote === '"' ? value.replace(/\\n/g, '\n') : value);
                 remaining = discardAfterQuote(remaining, closingQuote);
                 continue;
             }
