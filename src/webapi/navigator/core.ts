@@ -4,48 +4,6 @@ const os = import.meta.use('os');
 const engine = import.meta.use('engine');
 
 const uname = os.uname();
-function getPlatform(): string {
-    const platform = uname.sysname;
-    const machine = uname.machine;
-
-    switch (platform) {
-        case 'Linux':
-            return `Linux ${machine}`;
-        case 'Darwin':
-            return 'MacIntel';
-        case 'Windows_NT':
-            return 'win32';
-        default:
-            if (machine.includes('MSYS') || machine.includes('MINGW')) {
-                return 'win32';
-            }
-            return `${platform} ${machine}`;
-    }
-}
-
-function getUserAgent(): string {
-    const platform = uname.sysname;
-    const machine = uname.machine;
-    const version = engine.versions.core;
-
-    const archMap: Record<string, string> = {
-        x86_64: 'x86_64',
-        amd64: 'x86_64',
-        aarch64: 'arm64',
-        arm64: 'arm64',
-        i386: 'i686',
-        i686: 'i686',
-    };
-
-    const arch = archMap[machine] || machine;
-
-    const platformInfo = platform === 'Linux' ? `X11; Linux ${arch}`
-        : platform === 'Darwin' ? 'Macintosh; Intel Mac OS X 10_15_7'
-        : platform === 'Windows_NT' ? 'Windows NT 10.0; Win64; x64'
-        : `${platform}; ${arch}`;
-    return `Mozilla/5.0 (${platformInfo}) AppleWebKit/537.36 (KHTML, like Gecko) deno/2.8 cno/${version} Safari/537.36`;
-}
-
 function getLanguage(): string {
     const lang = getEnv('LANG') || getEnv('LC_ALL') || getEnv('LC_MESSAGES');
     if (lang) {
@@ -61,31 +19,47 @@ function getLanguage(): string {
     return 'en-US';
 }
 
-function getLanguages(): string[] {
-    const lang = getLanguage();
-    const baseLang = lang.split('-')[0];
-    return [lang, baseLang];
-}
-
-function getDeviceMemory(): number {
-    const memory = os.memoryUsage();
-    const totalGB = memory['os.total'] / (1024 * 1024 * 1024);
-    const memorySteps = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
-    for (const step of memorySteps) {
-        if (totalGB <= step) {
-            return step;
-        }
-    }
-    return 512;
-}
-
 export class NavigatorCoreImpl{
     get platform(): string {
-        return getPlatform();
+        const platform = uname.sysname;
+        const machine = uname.machine;
+
+        switch (platform) {
+            case 'Linux':
+                return `Linux ${machine}`;
+            case 'Darwin':
+                return 'MacIntel';
+            case 'Windows_NT':
+                return 'win32';
+            default:
+                if (machine.includes('MSYS') || machine.includes('MINGW')) {
+                    return 'win32';
+                }
+                return `${platform} ${machine}`;
+        }
     }
 
     get userAgent(): string {
-        return getUserAgent();
+        const platform = uname.sysname;
+        const machine = uname.machine;
+        const version = engine.versions.core;
+
+        const archMap: Record<string, string> = {
+            x86_64: 'x86_64',
+            amd64: 'x86_64',
+            aarch64: 'arm64',
+            arm64: 'arm64',
+            i386: 'i686',
+            i686: 'i686',
+        };
+
+        const arch = archMap[machine] || machine;
+
+        const platformInfo = platform === 'Linux' ? `X11; Linux ${arch}`
+            : platform === 'Darwin' ? 'Macintosh; Intel Mac OS X 10_15_7'
+            : platform === 'Windows_NT' ? 'Windows NT 10.0; Win64; x64'
+            : `${platform}; ${arch}`;
+        return `Mozilla/5.0 (${platformInfo}) AppleWebKit/537.36 (KHTML, like Gecko) deno/2.8 cno/${version} Safari/537.36`;
     }
 
     get vendor(): string {
@@ -105,7 +79,9 @@ export class NavigatorCoreImpl{
     }
 
     get languages(): string[] {
-        return getLanguages();
+        const lang = getLanguage();
+        const baseLang = lang.split('-')[0];
+        return [lang, baseLang];
     }
 
     get hardwareConcurrency(): number {
@@ -113,7 +89,15 @@ export class NavigatorCoreImpl{
     }
 
     get deviceMemory(): number {
-        return getDeviceMemory();
+        const memory = os.memoryUsage();
+        const totalGB = memory['os.total'] / (1024 * 1024 * 1024);
+        const memorySteps = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
+        for (const step of memorySteps) {
+            if (totalGB <= step) {
+                return step;
+            }
+        }
+        return 512;
     }
 
     get cookieEnabled(): boolean {
