@@ -42,11 +42,7 @@ function collectSync(source: Iterable<Batch>): Buffer {
 async function collect(source: AsyncIterable<Batch>, signal: AbortSignal): Promise<Buffer> {
     const chunks: Buffer[] = [];
     for await (const batch of source) {
-        if (signal.aborted) {
-            const error = new Error('The operation was aborted', { cause: signal.reason });
-            error.name = 'AbortError';
-            throw error;
-        }
+        if (signal.aborted) throw abortError(signal.reason);
         if (batch) for (const chunk of batch) chunks.push(Buffer.from(chunk));
     }
     return Buffer.concat(chunks);
