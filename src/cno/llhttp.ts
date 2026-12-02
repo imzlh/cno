@@ -35,10 +35,6 @@ function mapState(raw: CModuleHTTP.ParserState, parserType: 0 | 1): CNO.HttpPars
     };
 }
 
-function concat(...parts: Uint8Array[]): Uint8Array {
-    return algorithm.bytesConcat(parts);
-}
-
 const encode = engine.encodeString;
 
 // Low-level: event-driven parser
@@ -402,9 +398,7 @@ function parseResponse(data: Uint8Array | ArrayBuffer): CNO.HttpResponseMessage 
 
 // Format: structured data → raw HTTP bytes
 
-function formatRequestHead(method: CNO.HttpMethod, url: string, headers: Headers, options?: CNO.HttpFormatOptions): Uint8Array {
-    const ver = options?.httpVersion ?? '1.1';
-    const line = `${method} ${url} HTTP/${ver}\r\n`;
+function formatHead(line: string, headers: Headers): Uint8Array {
     const parts: Uint8Array[] = [encode(line)];
 
     for (const [key, value] of headers) {
@@ -412,20 +406,17 @@ function formatRequestHead(method: CNO.HttpMethod, url: string, headers: Headers
     }
 
     parts.push(CRLF);
-    return concat(...parts);
+    return algorithm.bytesConcat(parts);
+}
+
+function formatRequestHead(method: CNO.HttpMethod, url: string, headers: Headers, options?: CNO.HttpFormatOptions): Uint8Array {
+    const ver = options?.httpVersion ?? '1.1';
+    return formatHead(`${method} ${url} HTTP/${ver}\r\n`, headers);
 }
 
 function formatResponseHead(statusCode: number, statusText: string, headers: Headers, options?: CNO.HttpFormatOptions): Uint8Array {
     const ver = options?.httpVersion ?? '1.1';
-    const line = `HTTP/${ver} ${statusCode} ${statusText}\r\n`;
-    const parts: Uint8Array[] = [encode(line)];
-
-    for (const [key, value] of headers) {
-        parts.push(encode(`${key}: ${value}\r\n`));
-    }
-
-    parts.push(CRLF);
-    return concat(...parts);
+    return formatHead(`HTTP/${ver} ${statusCode} ${statusText}\r\n`, headers);
 }
 
 function formatRequest(method: CNO.HttpMethod, url: string, headers: Headers, body?: Uint8Array | string, options?: CNO.HttpFormatOptions): Uint8Array {
@@ -437,7 +428,7 @@ function formatRequest(method: CNO.HttpMethod, url: string, headers: Headers, bo
     }
 
     const head = formatRequestHead(method, url, h, options);
-    return bodyBytes ? concat(head, bodyBytes) : head;
+    return bodyBytes ? algorithm.bytesConcat([head, bodyBytes]) : head;
 }
 
 function formatResponse(statusCode: number, statusText: string, headers: Headers, body?: Uint8Array | string, options?: CNO.HttpFormatOptions): Uint8Array {
@@ -449,7 +440,7 @@ function formatResponse(statusCode: number, statusText: string, headers: Headers
     }
 
     const head = formatResponseHead(statusCode, statusText, h, options);
-    return bodyBytes ? concat(head, bodyBytes) : head;
+    return bodyBytes ? algorithm.bytesConcat([head, bodyBytes]) : head;
 }
 
 // Web API interop
