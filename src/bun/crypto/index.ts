@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { toBuffer } from '../../node/crypto/helpers';
-import { arrayBufferBackedBytes, nativeLittleEndian, sanitizeSurrogates } from '../../utils/bytes';
+import { arrayBufferBackedBytes, concatChunks, nativeLittleEndian, sanitizeSurrogates } from '../../utils/bytes';
 import { blobBytesOf } from '../blob-intrinsics';
 import { blake2b, blake2b256 } from './blake2b';
 import { hmacMd4, md4 } from './md4';
@@ -88,7 +88,6 @@ class BufferedHash implements CModuleCrypto.Hash {
     #algorithm: HashAlgorithm;
     #key?: Uint8Array<ArrayBuffer>;
     #chunks: Uint8Array<ArrayBuffer>[] = [];
-    #length = 0;
 
     constructor(algorithm: HashAlgorithm, key?: Uint8Array<ArrayBuffer>) {
         this.#algorithm = algorithm;
@@ -99,7 +98,6 @@ class BufferedHash implements CModuleCrypto.Hash {
         const bytes = inputBytes(data);
         if (bytes.byteLength > 0) {
             this.#chunks.push(bytes.slice());
-            this.#length += bytes.byteLength;
         }
         return this;
     }
@@ -108,22 +106,15 @@ class BufferedHash implements CModuleCrypto.Hash {
         const copy = new BufferedHash(this.#algorithm, this.#key);
         // Chunks are private snapshots and remain immutable across branches.
         copy.#chunks = this.#chunks.slice();
-        copy.#length = this.#length;
         return copy;
     }
 
     digest(): ArrayBuffer {
-        const joined = new Uint8Array(this.#length);
-        let offset = 0;
-        for (const chunk of this.#chunks) {
-            joined.set(chunk, offset);
-            offset += chunk.byteLength;
-        }
+        const joined = concatChunks(this.#chunks);
         const result = this.#key === undefined
             ? this.#algorithm.hash(joined)
             : this.#algorithm.hmac!(this.#key, joined);
         this.#chunks = [];
-        this.#length = 0;
         return result;
     }
 }
