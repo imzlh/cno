@@ -1,4 +1,4 @@
-function splitAlternatives(value: string): string[] {
+export function splitAlternatives(value: string): string[] {
     const alternatives: string[] = [];
     let depth = 0;
     let start = 0;
@@ -37,7 +37,7 @@ function expandBraces(pattern: string): string[] {
     return [pattern];
 }
 
-function findClosingParen(pattern: string, start: number): number {
+export function findClosingParen(pattern: string, start: number): number {
     let depth = 0;
     for (let index = start; index < pattern.length; index++) {
         if (pattern[index] === '(') depth++;

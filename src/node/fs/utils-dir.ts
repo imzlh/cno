@@ -23,7 +23,6 @@ import {
     prepareWalkRoot,
     timePairToUnixMs,
     toNodeDirent,
-    toNodeDirentAsync,
     toNodeStat,
     toUint8Array,
     toWalkEntry,
@@ -774,7 +773,8 @@ export function createAsyncDir(
             exhausted = true;
             return null;
         }
-        return toNodeDirentAsync(result.value, pathStr);
+        const entry = result.value;
+        return toNodeDirent(entry.name, entry, pathStr);
     }
     return createAsyncDirectory(pathStr, readNext, () => Promise.resolve().then(() => dirHandle.close()));
 }
@@ -790,7 +790,8 @@ export function createEagerAsyncDir(
         if (closed) throw dirClosedError();
         if (index >= entries.length) return null;
         const entry = entries[index++];
-        return toNodeDirentAsync(entry, entry.parentPath);
+        const parentPath = entry.parentPath;
+        return toNodeDirent(entry.name, entry, parentPath);
     }
     return createAsyncDirectory(pathStr, readNext, () => {
         entries = [];

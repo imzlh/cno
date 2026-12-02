@@ -623,30 +623,10 @@ export class Dirent<Name extends string | Buffer = string> {
 
 export function toNodeDirent<Name extends string | Buffer>(
     name: Name,
-    stat: Pick<CModuleFS.Stats, 'isFile' | 'isDirectory' | 'isSymbolicLink' | 'isBlockDevice' | 'isCharacterDevice' | 'isFIFO' | 'isSocket'>
-        | Pick<CModuleFS.DirEnt, 'isFile' | 'isDirectory' | 'isSymbolicLink' | 'isBlockDevice' | 'isCharacterDevice' | 'isFIFO' | 'isSocket'>
-        | DirEntryWithParent,
+    stat: DirentInfo,
     parentPath: string,
 ): Dirent<Name> {
     return new Dirent(name, direntType(stat), parentPath);
-}
-
-export function toNodeDirentAsync(
-    ent: CModuleAsyncFS.DirEnt | CModuleAsyncFS.StatResult | DirEntryWithParent,
-    parentPath: string,
-): Dirent<string>;
-export function toNodeDirentAsync<Name extends string | Buffer>(
-    ent: CModuleAsyncFS.DirEnt | CModuleAsyncFS.StatResult | DirEntryWithParent,
-    parentPath: string,
-    name: Name,
-): Dirent<Name>;
-export function toNodeDirentAsync(
-    ent: CModuleAsyncFS.DirEnt | CModuleAsyncFS.StatResult | DirEntryWithParent,
-    parentPath: string,
-    name?: string | Buffer,
-): Dirent<string | Buffer> {
-    const entryName = name ?? ('name' in ent ? ent.name : '');
-    return new Dirent(entryName, direntType(ent), parentPath);
 }
 
 export function formatDirEntries(

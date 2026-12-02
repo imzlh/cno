@@ -1,6 +1,7 @@
 import path from '../path';
-import { pathToString, toNodeDirent, toNodeDirentAsync } from './utils';
+import { pathToString, toNodeDirent } from './utils';
 import { withCode } from '../_internal/errors';
+import { findClosingParen, splitAlternatives } from '../_internal/glob-match';
 
 const { basename, dirname, isAbsolute, join, relative, resolve, sep } = path;
 import { nsfs, nsasfs } from './syspath';
@@ -88,22 +89,6 @@ export function validateGlobOptions(options?: GlobOptions): ResolvedGlobOptions 
     };
 }
 
-function splitAlternatives(value: string): string[] {
-    const alternatives: string[] = [];
-    let depth = 0;
-    let start = 0;
-    for (let index = 0; index < value.length; index++) {
-        if (value[index] === '{' || value[index] === '(') depth++;
-        else if (value[index] === '}' || value[index] === ')') depth--;
-        else if ((value[index] === ',' || value[index] === '|') && depth === 0) {
-            alternatives.push(value.slice(start, index));
-            start = index + 1;
-        }
-    }
-    alternatives.push(value.slice(start));
-    return alternatives;
-}
-
 function expandBraces(pattern: string): string[] {
     let start = -1;
     let depth = 0;
@@ -161,18 +146,6 @@ function normalizeStaticParentSegments(pattern: string): string {
 
 function hasMagic(segment: string): boolean {
     return /[*?[\]{}()]/.test(segment);
-}
-
-function findClosingParen(segment: string, start: number): number {
-    let depth = 0;
-    for (let index = start; index < segment.length; index++) {
-        if (segment[index] === '(') depth++;
-        else if (segment[index] === ')') {
-            depth--;
-            if (depth === 0) return index;
-        }
-    }
-    return -1;
 }
 
 function segmentRegexSource(segment: string): string {
@@ -426,10 +399,11 @@ async function asyncEntry(
             directory = (await asfs.stat(fullPath)).isDirectory;
         } catch {}
     }
+    const parentPath = dirname(fullPath);
     return {
         fullPath,
         output,
-        dirent: toNodeDirentAsync(stat, dirname(fullPath), basename(fullPath)),
+        dirent: toNodeDirent(basename(fullPath), stat, parentPath),
         directory,
     };
 }
