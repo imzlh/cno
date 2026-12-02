@@ -388,10 +388,6 @@ export function toCurlBody(body: globalThis.Uint8Array<ArrayBufferLike>): Uint8A
         : toOwnedBytes(body);
 }
 
-export type PreparedRequestBody =
-    | { kind: 'none' }
-    | { kind: 'buffer'; body: Uint8Array };
-
 export async function readStreamBody(
     stream: ReadableStream<Uint8Array>,
     { signal, bodyKind }: { signal?: AbortSignal; bodyKind?: 'Request' | 'Response' } = {},
@@ -421,15 +417,15 @@ export async function readStreamBody(
     return mergeChunks(chunks);
 }
 
-export async function prepareRequestBody(request: Request): Promise<PreparedRequestBody> {
+export async function prepareRequestBody(request: Request): Promise<Uint8Array | null> {
     const buffered = request.getBufferedBody();
     if (buffered) {
         request[markRequestBodyUsed]();
-        return { kind: 'buffer', body: buffered };
+        return buffered;
     }
-    if (!request.body) return { kind: 'none' };
+    if (!request.body) return null;
     request[markRequestBodyUsed]();
-    return { kind: 'buffer', body: await readStreamBody(request.body, { signal: request.signal }) };
+    return await readStreamBody(request.body, { signal: request.signal });
 }
 
 // ---------------------------------------------------------------------------

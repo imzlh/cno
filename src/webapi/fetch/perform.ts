@@ -147,8 +147,7 @@ export async function performFetch(request: Request, url: URL): Promise<Response
 }
 
 async function performCurlFetch(request: Request, url: URL, client?: HttpClient, lease?: HttpClientLease): Promise<Response> {
-    const preparedBody = await prepareRequestBody(request);
-    const body = preparedBody.kind === 'buffer' ? preparedBody.body : null;
+    const body = await prepareRequestBody(request);
     throwIfAborted(request.signal);
 
     const curl = new curlMod.CURL(lease?.pool ?? getCurlPool());
@@ -219,7 +218,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         curl.setMaxRedirects(20);
     }
 
-    if (preparedBody.kind === 'buffer' && body && body.length > 0) {
+    if (body && body.length > 0) {
         curl.setBody(toCurlBody(body));
     }
 
