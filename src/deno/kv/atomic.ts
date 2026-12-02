@@ -102,7 +102,8 @@ export class AtomicOperation implements Deno.AtomicOperation {
         this.assertOpen();
 
         for (const mutation of mutations) {
-            switch (mutation.type) {
+            const type = mutation.type;
+            switch (type) {
                 case 'set':
                     validateKey(mutation.key, { allowCommitVersionstamp: true });
                     validateValue(mutation.value);
@@ -123,29 +124,17 @@ export class AtomicOperation implements Deno.AtomicOperation {
                     });
                     break;
                 case 'sum':
-                    validateKey(mutation.key);
-                    this.pushMutation({
-                        type: OP.SUM,
-                        key: mutation.key,
-                        operand: this.readU64Operand(OP.SUM, mutation.value),
-                    });
-                    break;
                 case 'max':
+                case 'min': {
                     validateKey(mutation.key);
+                    const operation = type === 'sum' ? OP.SUM : type === 'max' ? OP.MAX : OP.MIN;
                     this.pushMutation({
-                        type: OP.MAX,
+                        type: operation,
                         key: mutation.key,
-                        operand: this.readU64Operand(OP.MAX, mutation.value),
+                        operand: this.readU64Operand(operation, mutation.value),
                     });
                     break;
-                case 'min':
-                    validateKey(mutation.key);
-                    this.pushMutation({
-                        type: OP.MIN,
-                        key: mutation.key,
-                        operand: this.readU64Operand(OP.MIN, mutation.value),
-                    });
-                    break;
+                }
                 default:
                     throw new TypeError(`Unknown mutation type: ${String(Reflect.get(mutation, 'type'))}`);
             }
