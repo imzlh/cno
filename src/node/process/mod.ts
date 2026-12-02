@@ -1524,8 +1524,6 @@ const processDefault = existingProcessDefault ?? {
     argv,
     get argv0() { return argv0; },
     execArgv,
-    get pid() { return os.pid; },
-    get ppid() { return os.ppid; },
     platform,
     arch,
     version,
