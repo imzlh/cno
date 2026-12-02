@@ -722,7 +722,6 @@ export function joinWalk(dir: string, name: string): string {
     if (last === 47 || (isWindows && last === 92)) return dir + name;
     return isWindows ? `${dir}\\${name}` : `${dir}/${name}`;
 }
-export let walkNeedsSysDir = false;
 const isWindows = process.platform === 'win32';
 
 /** `pathToString` has no observable effect here; only its two rewrites matter. */
@@ -736,7 +735,7 @@ export function prepareWalkRoot(pathStr: string): string {
 }
 
 export function walkReadDir(dir: string): CModuleFS.DirEnt[] {
-    return walkNeedsSysDir || dir.startsWith('\\\\') ? fs.readdir(dir, true) : fs.readdir(sysPath(dir), true);
+    return dir.startsWith('\\\\') ? fs.readdir(dir, true) : fs.readdir(sysPath(dir), true);
 }
 
 /**

@@ -31,7 +31,6 @@ import {
     type Mode,
     type PathLike,
     type TimeLike,
-    walkNeedsSysDir,
     walkReadDir,
 } from './utils';
 import { fileURLToPath } from '../url';
@@ -82,7 +81,6 @@ export async function readDirEntries(
     const out: DirEntryWithParent[] = [];
     const pending: string[] = [prefix];
     const root = prepareWalkRoot(pathStr);
-    const needsSysDir = walkNeedsSysDir;
 
     while (pending.length > 0) {
         const rel = pending.shift() as string;
@@ -90,7 +88,7 @@ export async function readDirEntries(
 
         // Drain and close the handle before any stat, so the resolve step never straddles it.
         const level: DirEntryWithParent[] = [];
-        const dirHandle = await asfs.readDir(needsSysDir ? absDir : sysPath(absDir));
+        const dirHandle = await asfs.readDir(sysPath(absDir));
         try {
             for await (const entry of dirHandle) {
                 const relativePath = rel ? joinWalk(rel, entry.name) : entry.name;

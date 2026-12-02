@@ -564,9 +564,11 @@ export function truncate(path: PathLike, len?: unknown, callback?: unknown): voi
     assertCallback(callback);
     const pathStr = pathToString(path);
     const size = numberOr(len, 0);
-    withFileHandle(pathStr, 'r+', undefined, 'truncate', handle => handle.truncate(size)).then(
-        () => callback(null),
-        err => callback(toErrnoException(err, 'truncate', pathStr)),
+    callbackFromPromise(
+        withFileHandle(pathStr, 'r+', undefined, 'truncate', handle => handle.truncate(size)),
+        callback,
+        'truncate',
+        pathStr,
     );
 }
 
