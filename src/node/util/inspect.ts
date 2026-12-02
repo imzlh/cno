@@ -1222,17 +1222,17 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
             }
             braces[0] = `${prefix}{`;
             extraKeys = ['byteLength'];
-        } else if (objTag === '[object DataView]' && hasSlot('isDataView', value)) {
+        } else if (objTag === '[object DataView]' && engine.isDataView(value)) {
             braces[0] = `${getPrefix(constructor, tag, 'DataView')}{`;
             // .buffer goes last, it is not a primitive like the others.
             extraKeys = ['byteLength', 'byteOffset', 'buffer'];
-        } else if (objTag === '[object Promise]' && hasSlot('isPromise', value)) {
+        } else if (objTag === '[object Promise]' && engine.isPromise(value)) {
             braces[0] = `${getPrefix(constructor, tag, 'Promise')}{`;
             const bound = value as Promise<unknown>;
             formatter = ((c: Ctx, _v: object, r: number) => formatPromise(c, bound, r)) as Formatter;
         } else if (
-            (objTag === '[object WeakSet]' && hasSlot('isWeakSet', value)) ||
-            (objTag === '[object WeakMap]' && hasSlot('isWeakMap', value))
+            (objTag === '[object WeakSet]' && engine.isWeakSet(value)) ||
+            (objTag === '[object WeakMap]' && engine.isWeakMap(value))
         ) {
             const which = objTag === '[object WeakSet]' ? 'WeakSet' : 'WeakMap';
             braces[0] = `${getPrefix(constructor, tag, which)}{`;
@@ -1397,20 +1397,8 @@ function addPrototypeProperties(
  * lacking the internal slot. Formatting it as a real ArrayBuffer throws; Node
  * tests the slot and renders `ArrayBuffer {}` instead.
  */
-function hasSlot(
-    fn: 'isDataView' | 'isPromise' | 'isWeakMap' | 'isWeakSet' | 'isArrayBuffer',
-    value: object,
-): boolean {
-    try {
-        const probe = (engine as unknown as Record<string, ((v: unknown) => boolean) | undefined>)[fn];
-        return probe === undefined ? true : probe(value);
-    } catch {
-        return false;
-    }
-}
-
 function hasArrayBufferSlot(value: object): boolean {
-    if (hasSlot('isArrayBuffer', value)) return true;
+    if (engine.isArrayBuffer(value)) return true;
     // engine.isArrayBuffer does not cover SharedArrayBuffer; probe both
     // byteLength getters directly.
     for (const getter of arrayBufferByteLengthGetters) {

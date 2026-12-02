@@ -180,13 +180,6 @@ function answersOfType<T extends CModuleDNS.DNSAnswer['type']>(
     return answers.filter((answer): answer is Extract<CModuleDNS.DNSAnswer, { type: T }> => isAnswerType(answer, type));
 }
 
-function firstAnswerOfType<T extends CModuleDNS.DNSAnswer['type']>(
-    answers: readonly CModuleDNS.DNSAnswer[],
-    type: T,
-): Extract<CModuleDNS.DNSAnswer, { type: T }> | undefined {
-    return answers.find((answer): answer is Extract<CModuleDNS.DNSAnswer, { type: T }> => isAnswerType(answer, type));
-}
-
 function invalidArgType(message: string): TypeError & { code: string } {
     return Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_TYPE' });
 }
@@ -573,13 +566,6 @@ export function queryDns(
         rejectOuter(error);
     };
 
-    const settleResolve = (answers: CModuleDNS.DNSAnswer[]) => {
-        if (settled) return;
-        settled = true;
-        clearAttempt();
-        resolveOuter(answers);
-    };
-
     const totalAttempts = Math.max(1, endpoints.length * config.tries);
     const startAttempt = () => {
         if (settled || cancelled) return;
@@ -617,7 +603,9 @@ export function queryDns(
         request.then(
             answers => {
                 if (settled || currentQuery !== request) return;
-                settleResolve(answers);
+                settled = true;
+                clearAttempt();
+                resolveOuter(answers);
             },
             error => {
                 if (settled || currentQuery !== request) return;
@@ -738,7 +726,7 @@ export function shapeAnswers(rrtype: Rrtype, answers: readonly CModuleDNS.DNSAns
     if (rrtype === 'NS') return answersOfType(answers, dns.NS).map(answer => answer.ns);
     if (rrtype === 'PTR') return answersOfType(answers, dns.PTR).map(answer => answer.ptr);
     if (rrtype === 'SOA') {
-        const answer = firstAnswerOfType(answers, dns.SOA);
+        const answer = answers.find((answer): answer is CModuleDNS.SoaAnswer => isAnswerType(answer, dns.SOA));
         return answer ? soaRecord(answer) : null;
     }
     if (rrtype === 'SRV') return answersOfType(answers, dns.SRV).map(srvRecord);

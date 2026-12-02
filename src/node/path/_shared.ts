@@ -351,38 +351,11 @@ function dirnamePosix(path: string): string {
 function dirnameWin32(path: string): string {
     const len = path.length;
     if (len === 0) return '.';
-    let rootEnd = -1;
-    let offset = 0;
-    const code = path.charCodeAt(0);
-
-    if (len === 1) return isWin32SepCode(code) ? path : '.';
-
-    if (isWin32SepCode(code)) {
-        rootEnd = offset = 1;
-
-        if (isWin32SepCode(path.charCodeAt(1))) {
-            let j = 2;
-            let last = j;
-            while (j < len && !isWin32SepCode(path.charCodeAt(j))) j++;
-            if (j < len && j !== last) {
-                last = j;
-                while (j < len && isWin32SepCode(path.charCodeAt(j))) j++;
-                if (j < len && j !== last) {
-                    last = j;
-                    while (j < len && !isWin32SepCode(path.charCodeAt(j))) j++;
-                    if (j === len) return path;
-                    if (j !== last) rootEnd = offset = j + 1;
-                }
-            }
-        }
-    } else if (isWindowsDeviceRootCode(code) && path.charCodeAt(1) === CHAR_COLON) {
-        rootEnd = len > 2 && isWin32SepCode(path.charCodeAt(2)) ? 3 : 2;
-        offset = rootEnd;
-    }
+    const rootEnd = win32ParseRootEnd(path);
 
     let end = -1;
     let matchedSlash = true;
-    for (let i = len - 1; i >= offset; --i) {
+    for (let i = len - 1; i >= rootEnd; --i) {
         if (isWin32SepCode(path.charCodeAt(i))) {
             if (!matchedSlash) {
                 end = i;
@@ -394,7 +367,7 @@ function dirnameWin32(path: string): string {
     }
 
     if (end === -1) {
-        if (rootEnd === -1) return '.';
+        if (rootEnd === 0) return '.';
         end = rootEnd;
     }
     return path.slice(0, end);

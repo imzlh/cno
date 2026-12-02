@@ -772,14 +772,8 @@ class URL implements globalThis.URL {
         // Opaque paths serialize verbatim — no leading '/', no re-encoding.
         if (this.#opaquePath !== null) return this.#opaquePath;
 
-        if (this.#scheme === 'file') {
-            if (this.#path.length === 0) return '/';
-            return percentEncode('/' + this.#path.join('/'), PATH_ENCODE_SET);
-        }
-
-        if (this.#path.length === 0) return '/';
         const encodeSet = this.#scheme in SPECIAL_SCHEMES ? PATH_ENCODE_SET : NON_SPECIAL_PATH_ENCODE_SET;
-        return '/' + this.#path.map(p => percentEncode(p, encodeSet)).join('/');
+        return percentEncode('/' + this.#path.join('/'), encodeSet);
     }
 
     set pathname(value: string) {
