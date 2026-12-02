@@ -63,26 +63,14 @@ function invalidInput(): TypeError {
 
 function bufferByteLength(value: unknown): number | undefined {
     if (typeof value !== 'object' || value === null) return undefined;
-    try {
-        // Intrinsic getters perform a realm-independent internal-slot check.
-        return Reflect.apply(arrayBufferByteLength, value, []);
-    } catch {
-        if (sharedArrayBufferByteLength === undefined) return undefined;
-        try {
-            return Reflect.apply(sharedArrayBufferByteLength, value, []);
-        } catch {
-            return undefined;
-        }
-    }
+    // Intrinsic getters perform a realm-independent internal-slot check.
+    return readBrandGetter(arrayBufferByteLength, value)
+        ?? (sharedArrayBufferByteLength === undefined ? undefined : readBrandGetter(sharedArrayBufferByteLength, value));
 }
 
 function boxedString(value: unknown): string | undefined {
     if (typeof value !== 'object' || value === null) return undefined;
-    try {
-        return Reflect.apply(stringValueOf, value, []);
-    } catch {
-        return undefined;
-    }
+    return readBrandGetter(stringValueOf, value);
 }
 
 function validateInput(data: unknown): void {
@@ -121,19 +109,19 @@ function inputBytes(data: unknown, copyShared = false): Uint8Array {
         if (byteLength === 0) return emptyBytes;
         const bytes = new Uint8Array(data as ArrayBufferLike);
         return copyShared && sharedArrayBufferByteLength !== undefined
-                && bufferByteLengthWith(sharedArrayBufferByteLength, data) !== undefined
+                && readBrandGetter(sharedArrayBufferByteLength, data) !== undefined
             ? new Uint8Array(bytes)
             : bytes;
     }
 
     const view = viewBytes(data as ArrayBufferView);
     return copyShared && sharedArrayBufferByteLength !== undefined
-            && bufferByteLengthWith(sharedArrayBufferByteLength, view.backing) !== undefined
+            && readBrandGetter(sharedArrayBufferByteLength, view.backing) !== undefined
         ? new Uint8Array(view.bytes)
         : view.bytes;
 }
 
-function bufferByteLengthWith(getter: BrandGetter<number>, value: unknown): number | undefined {
+function readBrandGetter<T>(getter: BrandGetter<T>, value: unknown): T | undefined {
     try {
         return Reflect.apply(getter, value, []);
     } catch {
