@@ -32,10 +32,6 @@ function normalizeEncoding(encoding?: unknown): string | undefined {
     return low === encoding ? undefined : normalizeEncoding(low);
 }
 
-function isUtf8Encoding(encoding: string): boolean {
-    return encoding === 'utf8';
-}
-
 /**
  * Lone surrogates and malformed sequences need WHATWG replacement; the shared
  * helper also fixes the native decoder's wrong error granularity. Correct here
@@ -218,7 +214,7 @@ StringDecoder.prototype.write = function write(this: StringDecoder, buf: Buffer 
     if (this.encoding === 'ascii') return algorithm.asciiDecodeLoose(bytes);
     if (this.encoding === 'latin1') return algorithm.latin1DecodeLoose(bytes);
 
-    if (isUtf8Encoding(this.encoding)) {
+    if (this.encoding === 'utf8') {
         const trailing = utf8TrailingBytes(bytes);
         if (trailing > 0) {
             this._pending = bytes.subarray(bytes.byteLength - trailing);
@@ -250,7 +246,7 @@ StringDecoder.prototype.end = function end(this: StringDecoder, buf?: Buffer | B
     }
 
     // utf8: flush what completes, then one replacement char for a held partial.
-    if (isUtf8Encoding(this.encoding)) {
+    if (this.encoding === 'utf8') {
         const extra = buf ? toUint8Array(buf) : null;
         let text = extra && extra.byteLength > 0 ? this.write(extra) : '';
         if (this._pending) {

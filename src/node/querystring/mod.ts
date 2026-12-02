@@ -3,15 +3,12 @@
 
 import { Buffer } from '../buffer';
 
-// unhexTable[c] is the value of hex digit c, or -1. isHexTable[c] is 1 for
-// [0-9A-Fa-f]. Node ships these as literal typed arrays; building them once at
-// load is equivalent and less error-prone than transcribing 256 entries.
+// unhexTable[c] is the value of hex digit c, or -1.
 const unhexTable = new Int8Array(256).fill(-1);
-const isHexTable = new Int8Array(256);
-for (let i = 0; i < 10; i++) { unhexTable[48 + i] = i; isHexTable[48 + i] = 1; }
+for (let i = 0; i < 10; i++) unhexTable[48 + i] = i;
 for (let i = 0; i < 6; i++) {
-    unhexTable[65 + i] = 10 + i; isHexTable[65 + i] = 1; // A-F
-    unhexTable[97 + i] = 10 + i; isHexTable[97 + i] = 1; // a-f
+    unhexTable[65 + i] = 10 + i; // A-F
+    unhexTable[97 + i] = 10 + i; // a-f
 }
 
 // Node's unescapeBuffer writes every UTF-16 code unit into a byte buffer, so
@@ -291,7 +288,7 @@ function parse(
                             encodeCheck = 1;
                             continue;
                         } else if (encodeCheck > 0) {
-                            if (isHexTable[code] === 1) {
+                            if (unhexTable[code]! >= 0) {
                                 if (++encodeCheck === 3) keyEncoded = true;
                                 continue;
                             } else {
@@ -315,7 +312,7 @@ function parse(
                 if (code === 37 /* % */) {
                     encodeCheck = 1;
                 } else if (encodeCheck > 0) {
-                    if (isHexTable[code] === 1) {
+                    if (unhexTable[code]! >= 0) {
                         if (++encodeCheck === 3) valEncoded = true;
                     } else {
                         encodeCheck = 0;
