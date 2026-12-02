@@ -7,32 +7,20 @@ import * as streamPromises from './promises';
 import * as streamWeb from './web';
 import * as streamConsumers from './consumers';
 
-(stream.Readable as typeof stream.Readable & {
-    fromWeb?: typeof streamWeb.readableFromWeb;
-    toWeb?: typeof streamWeb.readableToWeb;
-}).fromWeb = streamWeb.readableFromWeb;
-(stream.Readable as typeof stream.Readable & {
-    fromWeb?: typeof streamWeb.readableFromWeb;
-    toWeb?: typeof streamWeb.readableToWeb;
-}).toWeb = streamWeb.readableToWeb;
-(stream.Writable as typeof stream.Writable & {
-    fromWeb?: typeof streamWeb.writableFromWeb;
-    toWeb?: typeof streamWeb.writableToWeb;
-}).fromWeb = streamWeb.writableFromWeb;
-(stream.Writable as typeof stream.Writable & {
-    fromWeb?: typeof streamWeb.writableFromWeb;
-    toWeb?: typeof streamWeb.writableToWeb;
-}).toWeb = streamWeb.writableToWeb;
-(stream.Duplex as typeof stream.Duplex & {
-    fromWeb?: typeof streamWeb.duplexFromWeb;
-    toWeb?: typeof streamWeb.duplexToWeb;
-}).fromWeb = streamWeb.duplexFromWeb;
+Object.assign(stream.Readable, {
+    fromWeb: streamWeb.readableFromWeb,
+    toWeb: streamWeb.readableToWeb,
+});
+Object.assign(stream.Writable, {
+    fromWeb: streamWeb.writableFromWeb,
+    toWeb: streamWeb.writableToWeb,
+});
 // Duplex inherits from Writable, so without this it would pick up
 // Writable.toWeb and silently drop the readable side.
-(stream.Duplex as typeof stream.Duplex & {
-    fromWeb?: typeof streamWeb.duplexFromWeb;
-    toWeb?: typeof streamWeb.duplexToWeb;
-}).toWeb = streamWeb.duplexToWeb;
+Object.assign(stream.Duplex, {
+    fromWeb: streamWeb.duplexFromWeb,
+    toWeb: streamWeb.duplexToWeb,
+});
 
 type StreamCallback = (error?: Error | null) => void;
 type StreamPipelineArgs =
