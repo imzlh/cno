@@ -164,14 +164,8 @@ const EC_CURVES = new Map<string, { coordinateSize: number; name: string }>([
 ]);
 
 // Algorithms for which Node ignores dsaEncoding entirely.
-const NON_EC_ALGORITHM_OIDS = new Set<string>([
-    '2a864886f70d010101', // rsaEncryption   1.2.840.113549.1.1.1
-    '2a864886f70d01010a', // RSASSA-PSS      1.2.840.113549.1.1.10
-    '2b6570',             // Ed25519         1.3.101.112
-    '2b6571',             // Ed448           1.3.101.113
-    '2b656e',             // X25519          1.3.101.110
-    '2b656f',             // X448            1.3.101.111
-]);
+const RSA_OIDS = new Set<string>(['2a864886f70d010101', '2a864886f70d01010a']);
+const RFC8410_OIDS = new Set<string>(['2b6570', '2b6571', '2b656e', '2b656f']);
 
 /** Must stay structural: a byte-scan can match key material (docs/node-internals.md#crypto-p1363-key-inspection). */
 function collectDerOids(der: Uint8Array, out: string[], depth: number): void {
@@ -244,7 +238,7 @@ export function classifyKeyForP1363(keyBytes: Uint8Array): P1363KeyShape {
         if (curve !== undefined) return { kind: 'ec', coordinateSize: curve.coordinateSize };
     }
     for (const oid of oids) {
-        if (NON_EC_ALGORITHM_OIDS.has(oid)) return { kind: 'non-ec' };
+        if (RSA_OIDS.has(oid) || RFC8410_OIDS.has(oid)) return { kind: 'non-ec' };
     }
     // PKCS#1 has no OID, so the PEM label is the only signal.
     if (parsed.label.indexOf('RSA') >= 0) return { kind: 'non-ec' };
@@ -445,9 +439,6 @@ export function readAsymmetricCipherArgs(
 }
 
 // asymmetricKeyDetails for parsed keys (docs/node-internals.md#crypto-asymmetric-key-details)
-
-const RSA_OIDS = new Set<string>(['2a864886f70d010101', '2a864886f70d01010a']);
-const RFC8410_OIDS = new Set<string>(['2b6570', '2b6571', '2b656e', '2b656f']);
 
 /** Take the first two INTEGERs as (modulus bits, exponent); structural, never re-parses primitives. */
 function readRsaIntegers(der: Uint8Array, depth: number): { modulusLength: number; publicExponent: bigint } | undefined {
