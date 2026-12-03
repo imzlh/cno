@@ -127,8 +127,8 @@ class Scanner {
         if (index >= this.end) return INCOMPLETE;
         const code = this.code(index);
         switch (code) {
-            case 0x7b: return this.object(index);
-            case 0x5b: return this.array(index);
+            case 0x7b: return this.container(index, 0x7d);
+            case 0x5b: return this.container(index, 0x5d);
             case 0x22: return this.string(index);
             case 0x74: return this.literal(index, 'true');
             case 0x66: return this.literal(index, 'false');
@@ -236,42 +236,27 @@ class Scanner {
         }
     }
 
-    array(index: number): number {
+    container(index: number, closingCode: 0x5d | 0x7d): number {
         let stop = this.skipSpace(index + 1);
         if (stop >= this.end) return INCOMPLETE;
-        if (this.code(stop) === 0x5d) return stop + 1;
+        if (this.code(stop) === closingCode) return stop + 1;
         while (true) {
+            if (closingCode === 0x7d) {
+                if (this.code(stop) !== 0x22) return this.unexpected(stop);
+                const keyEnd = this.string(stop);
+                if (keyEnd < 0) return keyEnd;
+                stop = this.skipSpace(keyEnd);
+                if (stop >= this.end) return INCOMPLETE;
+                if (this.code(stop) !== 0x3a) return this.unexpected(stop);
+                stop = this.skipSpace(stop + 1);
+                if (stop >= this.end) return INCOMPLETE;
+            }
             const next = this.value(stop);
             if (next < 0) return next;
             stop = this.skipSpace(next);
             if (stop >= this.end) return INCOMPLETE;
             const code = this.code(stop);
-            if (code === 0x5d) return stop + 1;
-            if (code !== 0x2c) return this.unexpected(stop);
-            stop = this.skipSpace(stop + 1);
-            if (stop >= this.end) return INCOMPLETE;
-        }
-    }
-
-    object(index: number): number {
-        let stop = this.skipSpace(index + 1);
-        if (stop >= this.end) return INCOMPLETE;
-        if (this.code(stop) === 0x7d) return stop + 1;
-        while (true) {
-            if (this.code(stop) !== 0x22) return this.unexpected(stop);
-            const keyEnd = this.string(stop);
-            if (keyEnd < 0) return keyEnd;
-            stop = this.skipSpace(keyEnd);
-            if (stop >= this.end) return INCOMPLETE;
-            if (this.code(stop) !== 0x3a) return this.unexpected(stop);
-            stop = this.skipSpace(stop + 1);
-            if (stop >= this.end) return INCOMPLETE;
-            const valueEnd = this.value(stop);
-            if (valueEnd < 0) return valueEnd;
-            stop = this.skipSpace(valueEnd);
-            if (stop >= this.end) return INCOMPLETE;
-            const code = this.code(stop);
-            if (code === 0x7d) return stop + 1;
+            if (code === closingCode) return stop + 1;
             if (code !== 0x2c) return this.unexpected(stop);
             stop = this.skipSpace(stop + 1);
             if (stop >= this.end) return INCOMPLETE;
