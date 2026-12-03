@@ -11,6 +11,7 @@ import path from '../path';
 import { decode as punyDecode, encode as punyEncode } from '../punycode/mod';
 import { getCtsBridge } from '../_internal/cts-bridge';
 import { describeReceivedCompat } from '../_internal/errors';
+import { parseIpv6Parts } from '../_internal/ip';
 
 export const URLSearchParams = globalThis.URLSearchParams;
 // The webapi boot installs URLPattern through the shared lazy accessor; normal
@@ -575,43 +576,8 @@ function normalizeBracketedIpv6(input: string): string | null {
 
     const address = input.slice(1, -1);
     if (!address || address.includes('%')) return '';
-    const compression = address.indexOf('::');
-    if (compression !== -1 && address.indexOf('::', compression + 2) !== -1) return '';
-
-    const leftText = compression === -1 ? address : address.slice(0, compression);
-    const rightText = compression === -1 ? '' : address.slice(compression + 2);
-    const left = leftText ? leftText.split(':') : [];
-    const right = rightText ? rightText.split(':') : [];
-    if (left.some(part => !part) || right.some(part => !part)) return '';
-    if (compression !== -1 && left.some(part => part.includes('.'))) return '';
-
-    const words: number[] = [];
-    const parts = [...left, ...right];
-    for (let index = 0; index < parts.length; index++) {
-        const part = parts[index]!;
-        if (part.includes('.')) {
-            if (index !== parts.length - 1) return '';
-            const octets = part.split('.');
-            if (octets.length !== 4) return '';
-            const bytes = octets.map(octet => {
-                if (!/^(?:0|[1-9]\d{0,2})$/.test(octet)) return -1;
-                const byte = Number(octet);
-                return byte <= 255 ? byte : -1;
-            });
-            if (bytes.some(byte => byte < 0)) return '';
-            words.push((bytes[0]! << 8) | bytes[1]!, (bytes[2]! << 8) | bytes[3]!);
-        } else {
-            if (!/^[\da-fA-F]{1,4}$/.test(part)) return '';
-            words.push(Number.parseInt(part, 16));
-        }
-    }
-
-    if (compression === -1) {
-        if (words.length !== 8) return '';
-    } else {
-        if (words.length >= 8) return '';
-        words.splice(left.length, 0, ...Array(8 - words.length).fill(0));
-    }
+    const words = parseIpv6Parts(address);
+    if (!words) return '';
 
     let bestStart = -1;
     let bestLength = 1;
