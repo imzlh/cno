@@ -312,13 +312,17 @@ function normalizeWin32(path: string): string {
     return isAbsolute ? `${device}\\${tail}` : `${device}${tail}`;
 }
 
-function dirnamePosix(path: string): string {
+function dirnameImpl(path: string, windows: boolean): string {
     if (path.length === 0) return '.';
-    const hasRoot = path.charCodeAt(0) === CHAR_FORWARD_SLASH;
+    const rootEnd = windows
+        ? win32ParseRootEnd(path)
+        : path.charCodeAt(0) === CHAR_FORWARD_SLASH ? 1 : 0;
+    const isSeparator = windows ? isWin32SepCode : isPosixSepCode;
+    const scanStart = windows ? rootEnd : 1;
     let end = -1;
     let matchedSlash = true;
-    for (let i = path.length - 1; i >= 1; --i) {
-        if (path.charCodeAt(i) === CHAR_FORWARD_SLASH) {
+    for (let i = path.length - 1; i >= scanStart; --i) {
+        if (isSeparator(path.charCodeAt(i))) {
             if (!matchedSlash) {
                 end = i;
                 break;
@@ -328,33 +332,8 @@ function dirnamePosix(path: string): string {
         }
     }
 
-    if (end === -1) return hasRoot ? '/' : '.';
-    if (hasRoot && end === 1) return '//';
-    return path.slice(0, end);
-}
-
-function dirnameWin32(path: string): string {
-    const len = path.length;
-    if (len === 0) return '.';
-    const rootEnd = win32ParseRootEnd(path);
-
-    let end = -1;
-    let matchedSlash = true;
-    for (let i = len - 1; i >= rootEnd; --i) {
-        if (isWin32SepCode(path.charCodeAt(i))) {
-            if (!matchedSlash) {
-                end = i;
-                break;
-            }
-        } else {
-            matchedSlash = false;
-        }
-    }
-
-    if (end === -1) {
-        if (rootEnd === 0) return '.';
-        end = rootEnd;
-    }
+    if (end === -1) return rootEnd === 0 ? '.' : path.slice(0, rootEnd);
+    if (!windows && rootEnd === 1 && end === 1) return '//';
     return path.slice(0, end);
 }
 
@@ -857,8 +836,7 @@ function createPathApi(windows: boolean): PathApi {
             return basenameImpl(assertString(path, 'path'), ext, windows);
         },
         dirname(path) {
-            const input = assertString(path, 'path');
-            return windows ? dirnameWin32(input) : dirnamePosix(input);
+            return dirnameImpl(assertString(path, 'path'), windows);
         },
         extname(path) {
             return extnameImpl(assertString(path, 'path'), windows);
