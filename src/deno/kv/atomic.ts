@@ -169,43 +169,29 @@ export class AtomicOperation implements Deno.AtomicOperation {
         return this;
     }
 
-    sum(key: Deno.KvKey, n: bigint): this {
+    private numericMutation(type: OP.SUM | OP.MAX | OP.MIN, key: Deno.KvKey, n: bigint): this {
         this.assertOpen();
         validateKey(key);
         const value = new KvU64(n);
 
         this.pushMutation({
-            type: OP.SUM,
+            type,
             key,
             operand: value.value,
         });
         return this;
+    }
+
+    sum(key: Deno.KvKey, n: bigint): this {
+        return this.numericMutation(OP.SUM, key, n);
     }
 
     max(key: Deno.KvKey, n: bigint): this {
-        this.assertOpen();
-        validateKey(key);
-        const value = new KvU64(n);
-
-        this.pushMutation({
-            type: OP.MAX,
-            key,
-            operand: value.value,
-        });
-        return this;
+        return this.numericMutation(OP.MAX, key, n);
     }
 
     min(key: Deno.KvKey, n: bigint): this {
-        this.assertOpen();
-        validateKey(key);
-        const value = new KvU64(n);
-
-        this.pushMutation({
-            type: OP.MIN,
-            key,
-            operand: value.value,
-        });
-        return this;
+        return this.numericMutation(OP.MIN, key, n);
     }
 
     enqueue(

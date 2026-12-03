@@ -101,10 +101,9 @@ export class Kv implements Deno.Kv {
         this.close();
     }
 
-    // Shared by get/getMany: maps a stored entry (or its absence) onto the
-    // KvEntryMaybe shape callers expect.
-    private entryMaybe<T>(key: KvKey): Deno.KvEntryMaybe<T> {
-        const entry = this.db.get(serializeKey(key));
+    // Decode a stored entry or return the missing-entry shape.
+    private entryMaybe<T>(key: KvKey, rawKey: RawKey = serializeKey(key)): Deno.KvEntryMaybe<T> {
+        const entry = this.db.get(rawKey);
         if (entry) {
             return {
                 key,
@@ -251,26 +250,8 @@ export class Kv implements Deno.Kv {
                     if (!rawKey || !keyId) {
                         return { key, value: null, versionstamp: null };
                     }
-                    const entry = self.db.get(rawKey);
-                    
-                    let value: KvEntryMaybe<unknown>;
-                    if (entry) {
-                        const deserializedValue = deserializeValue(entry.value);
-                        value = {
-                            key,
-                            value: deserializedValue,
-                            versionstamp: entry.versionstamp,
-                        };
-                        lastValues.set(keyId, { versionstamp: entry.versionstamp, value: deserializedValue });
-                    } else {
-                        value = {
-                            key,
-                            value: null,
-                            versionstamp: null,
-                        };
-                        lastValues.set(keyId, { versionstamp: null, value: null });
-                    }
-                    
+                    const value = self.entryMaybe(key, rawKey);
+                    lastValues.set(keyId, { versionstamp: value.versionstamp, value: value.value });
                     return value;
                 }) as KvEntryTuple<T>;
                 
