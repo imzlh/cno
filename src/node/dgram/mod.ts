@@ -497,43 +497,6 @@ function encodeMessage(msg: unknown): Uint8Array {
     return data;
 }
 
-/** A send() argument list, named by the layout Node's positional dispatch selects. */
-type SendLayout = 'slice' | 'destination' | 'connectedSlice' | 'connected';
-
-interface SendLayoutSpec {
-    /** Position of the port, or of `length` in the offset/length forms. */
-    portIndex: number;
-    /** Whether `send()` passes the message through `sliceBuffer` first. */
-    sliced: boolean;
-}
-
-const isNumber = (value: unknown) => typeof value === 'number';
-
-/**
- * Node picks the layout from the types of the first three arguments after the
- * message, and from whether the socket is connected (see docs/node-internals.md
- * #dgram-send-layout).
- */
-const SEND_LAYOUTS: Record<SendLayout, SendLayoutSpec & { matches: (args: readonly unknown[]) => boolean }> = {
-    slice: {
-        portIndex: 2,
-        sliced: true,
-        matches: ([first, second, third]) => isNumber(first) && isNumber(second) && isNumber(third),
-    },
-    destination: { portIndex: 0, sliced: false, matches: () => true },
-    connectedSlice: {
-        portIndex: 2,
-        sliced: true,
-        matches: ([first, second, third]) => isNumber(first) && isNumber(second) && !isNumber(third),
-    },
-    connected: { portIndex: 0, sliced: false, matches: () => true },
-};
-
-function sendLayout(args: readonly unknown[], connected: boolean): SendLayoutSpec {
-    const candidates: SendLayout[] = connected ? ['connectedSlice', 'connected'] : ['slice', 'destination'];
-    return SEND_LAYOUTS[candidates.find((name) => SEND_LAYOUTS[name].matches(args))!];
-}
-
 /** Node's `sliceBuffer`, over the message as a string or a view. */
 function sliceSendMessage(msg: unknown, offset: unknown, length: unknown): Uint8Array {
     return sliceBuffer(normalizeBuffer(msg), offset, length);
@@ -549,18 +512,16 @@ function readDestination(next: unknown, tail: unknown, type: 'udp4' | 'udp6'): {
     return { address: target, callback: callback as SendCallback | undefined };
 }
 
-/**
- * Node's `send()` dispatch. The layout decides which arguments were meant as
- * offset/length and which as port/address/callback; every layout is then read
- * with the same connected check, port validation and destination tail.
- */
+/** Normalize send() overloads without changing Node's validation order. */
 function normalizeSendArgs(
     socket: Socket,
     msg: string | Uint8Array | Array<string | Uint8Array>,
     args: unknown[],
 ): SendRequest {
     const connected = socket._connected || socket._connecting;
-    const { portIndex, sliced } = sendLayout(args, connected);
+    const sliced = typeof args[0] === 'number' && typeof args[1] === 'number'
+        && (connected ? typeof args[2] !== 'number' : typeof args[2] === 'number');
+    const portIndex = sliced ? 2 : 0;
     const next = args[portIndex + 1];
     const tail = args[portIndex + 2];
 
