@@ -346,17 +346,13 @@ export class CookieMap implements Iterable<[string, string]> {
             const optionValue = 'value' in nameOrOptions ? asString(nameOrOptions.value) : '';
             cookie = record(name, optionValue, nameOrOptions);
         }
-        const index = this.#cookies.findIndex(current => current.name === cookie.name);
         if (cookie.value === '') {
             if (this.#removeCookies(cookie.name)) this.#iterationSource.deletions++;
         } else {
             // Bun lists newly changed cookies before untouched constructor entries,
             // including when an existing name is updated.
-            if (index < 0) this.#cookies.unshift(cookie);
-            else {
-                this.#removeCookies(cookie.name);
-                this.#cookies.unshift(cookie);
-            }
+            this.#removeCookies(cookie.name);
+            this.#cookies.unshift(cookie);
         }
         this.#markChanged(cookie.name, cookie);
     }
