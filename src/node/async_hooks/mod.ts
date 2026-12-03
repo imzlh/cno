@@ -57,27 +57,9 @@ function emitInit(state: AsyncState): void {
     }
 }
 
-function emitBefore(id: AsyncId): void {
+function emitHook(name: 'before' | 'after' | 'destroy' | 'promiseResolve', id: AsyncId): void {
     for (const hook of [..._hooks]) {
-        hook.before?.(id);
-    }
-}
-
-function emitAfter(id: AsyncId): void {
-    for (const hook of [..._hooks]) {
-        hook.after?.(id);
-    }
-}
-
-function emitDestroy(id: AsyncId): void {
-    for (const hook of [..._hooks]) {
-        hook.destroy?.(id);
-    }
-}
-
-function emitPromiseResolve(id: AsyncId): void {
-    for (const hook of [..._hooks]) {
-        hook.promiseResolve?.(id);
+        hook[name]?.(id);
     }
 }
 
@@ -165,12 +147,12 @@ function runInState<T>(
     _currentResource = state.resource;
     let beforeCompleted = false;
     try {
-        emitBefore(state.id);
+        emitHook('before', state.id);
         beforeCompleted = true;
         return Reflect.apply(callback, thisArg, args) as T;
     } finally {
         try {
-            if (beforeCompleted) emitAfter(state.id);
+            if (beforeCompleted) emitHook('after', state.id);
         } finally {
             _currentId = prevId;
             _currentTriggerId = prevTriggerId;
@@ -197,7 +179,7 @@ const nativeQueueContextFactory = (type: string, resource: object): NativeQueueA
         destroy() {
             if (!state || !initialized || destroyed) return;
             destroyed = true;
-            emitDestroy(state.id);
+            emitHook('destroy', state.id);
         },
         release() {
             state = undefined;
@@ -233,7 +215,7 @@ function installPromiseHook(): void {
                     _currentStores = state.stores;
                     _currentResource = state.resource;
                     try {
-                        emitBefore(state.id);
+                        emitHook('before', state.id);
                     } finally {
                         _currentId = prevId;
                         _currentTriggerId = prevTriggerId;
@@ -246,15 +228,15 @@ function installPromiseHook(): void {
             case PromiseState.AFTER_THEN: {
                 const state = _promiseStates.get(promise);
                 if (state) {
-                    emitAfter(state.id);
+                    emitHook('after', state.id);
                 }
                 break;
             }
             case PromiseState.FULFILLED: {
                 const state = _promiseStates.get(promise);
                 if (state) {
-                    emitPromiseResolve(state.id);
-                    emitDestroy(state.id);
+                    emitHook('promiseResolve', state.id);
+                    emitHook('destroy', state.id);
                     _promiseStates.delete(promise);
                 }
                 break;
@@ -346,7 +328,7 @@ export class AsyncResource {
     }
 
     emitDestroy(): this {
-        emitDestroy(this._asyncState.id);
+        emitHook('destroy', this._asyncState.id);
         return this;
     }
 
