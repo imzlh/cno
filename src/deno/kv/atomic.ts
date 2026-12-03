@@ -36,6 +36,7 @@ export class AtomicOperation implements Deno.AtomicOperation {
     private db: KvDatabase;
     private hooks?: AtomicHooks;
     private ops: AtomicOp[] = [];
+    private checkCount = 0;
     private committed = false;
     private maxChecks = 100;
     private maxOps = 1000;
@@ -51,16 +52,8 @@ export class AtomicOperation implements Deno.AtomicOperation {
         }
     }
 
-    private countChecks(): number {
-        return this.ops.filter(op => op.type === OP.CHECK).length;
-    }
-
-    private countMutations(): number {
-        return this.ops.filter(op => op.type !== OP.CHECK).length;
-    }
-
     private pushMutation(op: AtomicOp): void {
-        if (this.countMutations() >= this.maxOps) {
+        if (this.ops.length - this.checkCount >= this.maxOps) {
             throw new TypeError(`Too many mutations (max ${this.maxOps})`);
         }
         this.ops.push(op);
@@ -83,7 +76,7 @@ export class AtomicOperation implements Deno.AtomicOperation {
     check(...checks: AtomicCheck[]): this {
         this.assertOpen();
         
-        if (this.countChecks() + checks.length > this.maxChecks) {
+        if (this.checkCount + checks.length > this.maxChecks) {
             throw new TypeError(`Too many checks (max ${this.maxChecks})`);
         }
 
@@ -94,6 +87,7 @@ export class AtomicOperation implements Deno.AtomicOperation {
                 key: check.key,
                 versionstamp: check.versionstamp,
             });
+            this.checkCount++;
         }
         return this;
     }
@@ -292,7 +286,7 @@ export class AtomicOperation implements Deno.AtomicOperation {
             });
         }
 
-        const mutationVersionstamp = this.countMutations() > 0 ? generateVersionstamp() : undefined;
+        const mutationVersionstamp = this.ops.length > this.checkCount ? generateVersionstamp() : undefined;
         try {
             const dbOps: AtomicDbOperation[] = this.ops.map(op => {
                 const key = op.type === OP.SET && mutationVersionstamp
