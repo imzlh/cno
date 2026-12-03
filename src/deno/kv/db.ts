@@ -331,23 +331,18 @@ export class KvDatabase {
                         finalVersionstamp = mutationVersionstamp;
                         break;
                     }
-                    case 'sum': {
-                        const currentValue = (this.currentU64(op.key, op.operand, 'sum') ?? 0n);
-                        const newValue = (currentValue + op.operand) & MAX_U64;
-                        setStmt.run([op.key, serializeValue(new KvU64(newValue)), mutationVersionstamp, null]);
-                        finalVersionstamp = mutationVersionstamp;
-                        break;
-                    }
-                    case 'max': {
-                        const stored = this.currentU64(op.key, op.operand, 'max');
-                        const newValue = stored === undefined || op.operand > stored ? op.operand : stored;
-                        setStmt.run([op.key, serializeValue(new KvU64(newValue)), mutationVersionstamp, null]);
-                        finalVersionstamp = mutationVersionstamp;
-                        break;
-                    }
+                    case 'sum':
+                    case 'max':
                     case 'min': {
-                        const stored = this.currentU64(op.key, op.operand, 'min');
-                        const newValue = stored === undefined || op.operand < stored ? op.operand : stored;
+                        const stored = this.currentU64(op.key, op.operand, op.type);
+                        let newValue: bigint;
+                        if (op.type === 'sum') {
+                            newValue = ((stored ?? 0n) + op.operand) & MAX_U64;
+                        } else if (op.type === 'max') {
+                            newValue = stored === undefined || op.operand > stored ? op.operand : stored;
+                        } else {
+                            newValue = stored === undefined || op.operand < stored ? op.operand : stored;
+                        }
                         setStmt.run([op.key, serializeValue(new KvU64(newValue)), mutationVersionstamp, null]);
                         finalVersionstamp = mutationVersionstamp;
                         break;
