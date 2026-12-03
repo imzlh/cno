@@ -19,10 +19,6 @@ function getCtsInternal(): ModuleLoaderBridge | undefined {
     return typeof bridge?.mkRequire === 'function' ? bridge as unknown as ModuleLoaderBridge : undefined;
 }
 
-function getBuiltinModules(): readonly string[] {
-    return getCtsInternal()?.builtinModules ?? [];
-}
-
 const PREFIX_ONLY_BUILTINS = ['node:sqlite', 'node:test'];
 
 type RequireExtensionMap = Record<string, ((module: Module, filename: string) => unknown) | undefined>;
@@ -191,7 +187,7 @@ const builtinModulesTarget: string[] = [];
 let allBuiltinsCache: string[] | undefined;
 function allBuiltinModules(): string[] {
     if (allBuiltinsCache !== undefined) return allBuiltinsCache;
-    const names = getBuiltinModules();
+    const names = getCtsInternal()?.builtinModules ?? [];
     const missing = PREFIX_ONLY_BUILTINS.filter(name => !names.includes(name));
     const all = [...names, ...missing];
     if (names.length > 0) allBuiltinsCache = all;
@@ -672,9 +668,9 @@ Object.defineProperty(Module, 'extensions', {
 
 registerNodeModuleInterop((interop) => {
     const ctsNodeModuleInterop = interop as unknown as NodeModuleInterop;
-    ctsNodeModuleInterop.getCache = () => _cacheRef();
-    ctsNodeModuleInterop.getExtensions = () => _extensionsRef();
-    ctsNodeModuleInterop.setCache = (value) => setCacheRef(value);
+    ctsNodeModuleInterop.getCache = _cacheRef;
+    ctsNodeModuleInterop.getExtensions = _extensionsRef;
+    ctsNodeModuleInterop.setCache = setCacheRef;
     ctsNodeModuleInterop.cacheIsDefault = () => cacheRef === undefined;
     ctsNodeModuleInterop.setExtensions = (value) => setExtensionsRef(value as RequireExtensionMap);
     ctsNodeModuleInterop.load = (specifier, parent, isMain) => Module._load(specifier, parent, isMain);
