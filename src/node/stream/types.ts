@@ -34,10 +34,6 @@ export interface DuplexOptions extends ReadableOptions, WritableOptions {
     allowHalfOpen?: boolean;
     readable?: boolean;
     writable?: boolean;
-    readableObjectMode?: boolean;
-    writableObjectMode?: boolean;
-    readableHighWaterMark?: number;
-    writableHighWaterMark?: number;
 }
 
 export interface TransformOptions extends DuplexOptions {

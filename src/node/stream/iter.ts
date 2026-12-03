@@ -89,10 +89,6 @@ function throwIfAborted(signal?: AbortSignal): void {
     if (signal?.aborted) throw abortError(signal.reason);
 }
 
-function isView(value: unknown): value is ArrayBufferView {
-    return ArrayBuffer.isView(value);
-}
-
 function isObjectLike(value: unknown): value is object {
     return value !== null && (typeof value === 'object' || typeof value === 'function');
 }
@@ -105,7 +101,7 @@ function streamableValue(input: object, protocol: symbol): unknown | typeof noSt
 
 function directBytes(value: unknown): Uint8Array | null {
     if (typeof value === 'string') return Buffer.from(value);
-    if (isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     if (value instanceof ArrayBuffer) return new Uint8Array(value);
     if (typeof SharedArrayBuffer !== 'undefined' && value instanceof SharedArrayBuffer) return new Uint8Array(value);
     return null;

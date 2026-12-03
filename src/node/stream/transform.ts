@@ -54,22 +54,11 @@ Transform.prototype._transform = function _transform(
  * the shared state shape stay untouched. */
 const transformPendingWriteCallbacks = new WeakMap<object, (error?: Error | null) => void>();
 
-/* Release a parked callback. Node's Transform.prototype._read does exactly this
- * and nothing else: the readable output of a transform is produced by writes,
- * not by pulls, so the only work a read can do is let the next write proceed. */
-function releaseTransformWrite(self: Transform): void {
-    const pending = transformPendingWriteCallbacks.get(self);
-    if (!pending) return;
-    transformPendingWriteCallbacks.delete(self);
-    pending();
-}
-
 Transform.prototype._read = function _read(this: Transform, _size: number): void {
-    // A pull is the signal that the readable side made room, so it is what
-    // unparks the write callback withheld by _write below. When nothing is
-    // parked this stays the no-op it always was: a transform's readable output
-    // is driven by writes, so there is nothing else a read could produce.
-    releaseTransformWrite(this);
+    const pending = transformPendingWriteCallbacks.get(this);
+    if (!pending) return;
+    transformPendingWriteCallbacks.delete(this);
+    pending();
 };
 
 Transform.prototype._write = function _write(

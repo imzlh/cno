@@ -96,10 +96,9 @@ Writable.prototype.write = function write(
     encoding?: BufferEncoding | ((error?: Error | null) => void),
     callback?: (error?: Error | null) => void
 ): boolean {
-    let writeEncoding: BufferEncoding | undefined = typeof encoding === 'function' ? undefined : encoding;
+    let writeEncoding: BufferEncoding | undefined = typeof encoding === 'function' ? 'utf8' : encoding;
     if (typeof encoding === 'function') {
         callback = encoding;
-        writeEncoding = 'utf8';
     }
 
     const state = this._writableState;
