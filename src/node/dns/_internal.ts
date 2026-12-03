@@ -108,16 +108,7 @@ export type NodeAnyRecord =
     | ({ type: 'SRV' } & NodeSrvRecord)
     | { type: 'TXT'; entries: string[] };
 
-export type ShapedDnsAnswers =
-    | string[]
-    | NodeAnyRecord[]
-    | NodeCaaRecord[]
-    | NodeMxRecord[]
-    | NodeNaptrRecord[]
-    | NodeSoaRecord
-    | NodeSrvRecord[]
-    | string[][]
-    | null;
+export type ShapedDnsAnswers = DnsResultMap[Rrtype];
 
 export interface DnsResultMap {
     A: string[];
