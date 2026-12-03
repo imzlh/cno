@@ -556,7 +556,11 @@ class BunSocketImpl implements BunSocket {
             // end event is reserved for the peer's FIN.
             if (this.#closed) return;
             this.#invoke('end');
-            if (!this.#allowHalfOpen) this.#closeAfterStream();
+            if (this.#closed || this.#allowHalfOpen) return;
+            // Pending writes still drain on the graceful read-EOF close; only
+            // failure paths abort them.
+            if (this.#pendingWrites > 0) this.#closeWhenDrained = true;
+            else this.#finishClose();
         } catch (error) {
             if (this.#closed) return;
             this.#fail(asError(error));
@@ -569,17 +573,6 @@ class BunSocketImpl implements BunSocket {
         this.#invoke('error', error);
         this.#invoke('close', error);
         this.#teardown();
-    }
-
-    #closeAfterStream(): void {
-        if (this.#closed) return;
-        // Pending writes still drain on the graceful read-EOF close; only
-        // failure paths abort them.
-        if (this.#pendingWrites > 0) {
-            this.#closeWhenDrained = true;
-            return;
-        }
-        this.#finishClose();
     }
 
     #finishClose(): void {
@@ -615,10 +608,12 @@ class BunSocketImpl implements BunSocket {
         // its event, so routing the failure back would loop.
         const loud = event === 'error' || event === 'connectError';
         let handler: ((socket: BunSocket, ...handlerArgs: unknown[]) => unknown) | undefined;
+        let result: unknown;
         try {
             handler = Reflect.get(this.#handlers, event) as
                 | ((socket: BunSocket, ...handlerArgs: unknown[]) => unknown)
                 | undefined;
+            if (handler) result = Reflect.apply(handler, undefined, [this, ...args]);
         } catch (error) {
             // A hostile handlers object must not escape the socket's routing.
             if (loud) queueMicrotask(() => {
@@ -634,16 +629,6 @@ class BunSocketImpl implements BunSocket {
                     throw args[0];
                 });
             }
-            return;
-        }
-        let result: unknown;
-        try {
-            result = Reflect.apply(handler, undefined, [this, ...args]);
-        } catch (error) {
-            if (loud) queueMicrotask(() => {
-                throw error;
-            });
-            else this.#routeHandlerError(asError(error));
             return;
         }
         if (result instanceof Promise) {
