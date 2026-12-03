@@ -1,13 +1,55 @@
 import type { BatteryManager } from './types';
-import { NavigatorCoreImpl } from './core';
 import { createPermissions } from './permissions';
 import { createStorageManager } from './storage';
 import { createNetworkInformation } from './connection';
 import { createDirectSockets } from './sockets';
 import { DOMException, EventTarget } from '../events';
 import { LockManager } from '../lock';
+import { getEnv } from '../../utils/env';
 
 const os = import.meta.use('os');
+const engine = import.meta.use('engine');
+const uname = os.uname();
+
+function getLanguage(): string {
+    const lang = getEnv('LANG') || getEnv('LC_ALL') || getEnv('LC_MESSAGES');
+    if (lang) {
+        const match = lang.match(/^([a-z]{2}_[A-Z]{2})/);
+        if (match) return match[1].replace('_', '-');
+        const base = lang.match(/^([a-z]{2})/);
+        if (base) return base[1];
+    }
+    return 'en-US';
+}
+
+function getPlatform(): string {
+    switch (uname.sysname) {
+        case 'Linux': return `Linux ${uname.machine}`;
+        case 'Darwin': return 'MacIntel';
+        case 'Windows_NT': return 'win32';
+        default:
+            return uname.machine.includes('MSYS') || uname.machine.includes('MINGW')
+                ? 'win32'
+                : `${uname.sysname} ${uname.machine}`;
+    }
+}
+
+function getUserAgent(): string {
+    const archMap: Record<string, string> = {
+        x86_64: 'x86_64',
+        amd64: 'x86_64',
+        aarch64: 'arm64',
+        arm64: 'arm64',
+        i386: 'i686',
+        i686: 'i686',
+    };
+    const arch = archMap[uname.machine] || uname.machine;
+    const platformInfo = uname.sysname === 'Linux' ? `X11; Linux ${arch}`
+        : uname.sysname === 'Darwin' ? 'Macintosh; Intel Mac OS X 10_15_7'
+        : uname.sysname === 'Windows_NT' ? 'Windows NT 10.0; Win64; x64'
+        : `${uname.sysname}; ${arch}`;
+    return `Mozilla/5.0 (${platformInfo}) AppleWebKit/537.36 (KHTML, like Gecko) deno/2.8 cno/${engine.versions.core} Safari/537.36`;
+}
 
 // Held by the prototype getter; one instance per realm.
 const _lockManager = new LockManager();
@@ -79,7 +121,6 @@ class NavigatorUADataImpl implements NavigatorUAData {
 }
 
 class NavigatorImpl implements ImplementedNavigator {
-    private _core: NavigatorCoreImpl;
     private _permissions: ReturnType<typeof createPermissions>;
     private _storage: ReturnType<typeof createStorageManager>;
     private _networkInfo: ReturnType<typeof createNetworkInformation>;
@@ -89,12 +130,11 @@ class NavigatorImpl implements ImplementedNavigator {
     private _userAgentData: NavigatorUAData;
 
     constructor() {
-        this._core = new NavigatorCoreImpl();
         this._permissions = createPermissions();
         this._storage = createStorageManager();
         this._networkInfo = createNetworkInformation();
         this._opensocket = createDirectSockets();
-        this._userAgentData = new NavigatorUADataImpl(this._core.platform, this._core.appVersion);
+        this._userAgentData = new NavigatorUADataImpl(getPlatform(), getUserAgent().substring(8));
     }
 
     get gpu(): undefined {
@@ -102,11 +142,11 @@ class NavigatorImpl implements ImplementedNavigator {
     }
 
     get platform(): string {
-        return this._core.platform;
+        return getPlatform();
     }
 
     get userAgent(): string {
-        return this._core.userAgent;
+        return getUserAgent();
     }
 
     get userAgentData(): NavigatorUAData {
@@ -114,47 +154,52 @@ class NavigatorImpl implements ImplementedNavigator {
     }
 
     get vendor(): string {
-        return this._core.vendor;
+        return 'cno';
     }
 
     get appName(): string {
-        return this._core.appName;
+        return 'Netscape';
     }
 
     get appVersion(): string {
-        return this._core.appVersion;
+        return getUserAgent().substring(8);
     }
 
     get language(): string {
-        return this._core.language;
+        return getLanguage();
     }
 
     get languages(): string[] {
-        return this._core.languages;
+        const lang = getLanguage();
+        return [lang, lang.split('-')[0]];
     }
 
     get hardwareConcurrency(): number {
-        return this._core.hardwareConcurrency;
+        return os.availableParallelism();
     }
 
     get deviceMemory(): number {
-        return this._core.deviceMemory;
+        const totalGB = os.memoryUsage()['os.total'] / (1024 * 1024 * 1024);
+        for (const step of [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512]) {
+            if (totalGB <= step) return step;
+        }
+        return 512;
     }
 
     get cookieEnabled(): boolean {
-        return this._core.cookieEnabled;
+        return false;
     }
 
     get product(): string {
-        return this._core.product;
+        return 'Gecko';
     }
 
     get productSub(): string {
-        return this._core.productSub;
+        return '20030107';
     }
 
     get vendorSub(): string {
-        return this._core.vendorSub;
+        return '';
     }
 
     get pdfViewerEnabled(): boolean {
@@ -162,7 +207,7 @@ class NavigatorImpl implements ImplementedNavigator {
     }
 
     javaEnabled(): boolean {
-        return this._core.javaEnabled();
+        return false;
     }
 
     get onLine(): boolean {
