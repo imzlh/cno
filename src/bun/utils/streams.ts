@@ -1,4 +1,4 @@
-import { concatChunks, sanitizeSurrogates, utf8Decode } from '../../utils/bytes';
+import { concatChunks, percentDecodeBytes, sanitizeSurrogates, utf8Decode } from '../../utils/bytes';
 
 const engine = import.meta.use('engine');
 const text = import.meta.use('text');
@@ -234,24 +234,6 @@ function indexOfBytes(data: Uint8Array, pattern: Uint8Array, from: number): numb
     return -1;
 }
 
-function percentDecode(input: Uint8Array): Uint8Array {
-    const out = new Uint8Array(input.length);
-    const hex = (byte: number) => byte >= 48 && byte <= 57 ? byte - 48
-        : byte >= 65 && byte <= 70 ? byte - 55
-        : byte >= 97 && byte <= 102 ? byte - 87 : -1;
-    let length = 0;
-    for (let i = 0; i < input.length; i++) {
-        const byte = input[i];
-        if (byte === 0x25 && i + 2 < input.length && hex(input[i + 1]) >= 0 && hex(input[i + 2]) >= 0) {
-            out[length++] = hex(input[i + 1]) * 16 + hex(input[i + 2]);
-            i += 2;
-        } else {
-            out[length++] = byte === 0x2b ? 0x20 : byte;
-        }
-    }
-    return out.subarray(0, length);
-}
-
 // WHATWG application/x-www-form-urlencoded parser, operating on bytes.
 function parseUrlEncoded(data: Uint8Array, form: FormData): void {
     let start = 0;
@@ -263,7 +245,7 @@ function parseUrlEncoded(data: Uint8Array, form: FormData): void {
             const eq = pair.indexOf(0x3d);
             const name = eq === -1 ? pair : pair.subarray(0, eq);
             const value = eq === -1 ? pair.subarray(0, 0) : pair.subarray(eq + 1);
-            form.append(engine.decodeString(percentDecode(name)), engine.decodeString(percentDecode(value)));
+            form.append(engine.decodeString(percentDecodeBytes(name, true)), engine.decodeString(percentDecodeBytes(value, true)));
         }
         start = end + 1;
     }

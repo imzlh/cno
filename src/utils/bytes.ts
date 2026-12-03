@@ -20,7 +20,7 @@ export function toOwnedBytes(bytes: globalThis.Uint8Array): globalThis.Uint8Arra
 }
 
 /** Expand valid `%XX` escapes in an already UTF-8 encoded byte sequence. */
-export function percentDecodeBytes(bytes: globalThis.Uint8Array): globalThis.Uint8Array<ArrayBuffer> {
+export function percentDecodeBytes(bytes: globalThis.Uint8Array, plusAsSpace = false): globalThis.Uint8Array<ArrayBuffer> {
     const out = new globalThis.Uint8Array<ArrayBuffer>(new ArrayBuffer(bytes.byteLength));
     let length = 0;
     for (let index = 0; index < bytes.byteLength;) {
@@ -33,7 +33,8 @@ export function percentDecodeBytes(bytes: globalThis.Uint8Array): globalThis.Uin
                 continue;
             }
         }
-        out[length++] = bytes[index++]!;
+        const byte = bytes[index++]!;
+        out[length++] = plusAsSpace && byte === 0x2b ? 0x20 : byte;
     }
     return length === out.length ? out : out.slice(0, length);
 }
