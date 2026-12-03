@@ -3,95 +3,54 @@
  * Connected to cts via cts.internal bridge (no direct cts imports)
  */
 
-import { fileURLToPath, pathToFileURL } from '../url';
+import { fileURLToPath } from '../url';
 import path from '../path';
 import { getCtsBridge, registerNodeModuleInterop } from '../_internal/cts-bridge';
+import type { ModuleHooks, ModuleLoaderBridge, NodeModuleInterop } from '../_internal/module-loader';
 import { getEnv } from '../../utils/env';
 
 const os = import.meta.use('os');
 const fs = import.meta.use('fs');
-const engine = import.meta.use('engine');
 
 const { basename, dirname, isAbsolute: isAbsolutePath, join, resolve: resolvePath } = path;
 
-type CtsInternal = {
-    mkRequire: (parentPath: string, parentMod: unknown) => NodeJS.Require;
-    preloadModule?: (id: string, parentPath: string) => unknown;
-    builtinModules: string[];
-    cache: {
-        get(key: string): unknown;
-        has(key: string): boolean;
-        set(key: string, value: unknown): unknown;
-        delete(key: string): boolean;
-        keys(): IterableIterator<string>;
-    };
-    registerModuleHooks?: (hooks: { load?: LoadHook; resolve?: ResolveHook }) => { deregister(): void };
-    hasModuleResolveHooks?: () => boolean;
-    hasModuleLoadHooks?: () => boolean;
-    runModuleResolveHooks?: (
-        specifier: string,
-        context: ResolveContext,
-        terminal: (specifier: string, context: ResolveContext) => ResolveResult,
-    ) => ResolveResult;
-    runModuleLoadHooks?: (
-        url: string,
-        context: LoadContext,
-        terminal: (url: string, context: LoadContext) => LoadResult,
-    ) => LoadResult;
-    /** Identity bridge for the CJS loader's in-body require(). */
-    nodeModuleInterop?: {
-        getCache?: () => Record<string, unknown>;
-        getExtensions?: () => RequireExtensionMap;
-        setCache?: (value: Record<string, unknown>) => void;
-        setExtensions?: (value: RequireExtensionMap) => void;
-        replaceCache?: (value: Record<string, unknown>) => void;
-        resetCache?: (value?: Record<string, unknown>) => void;
-        replaceExtensions?: (value: RequireExtensionMap) => void;
-        resetExtensions?: () => void;
-        cacheIsDefault?: () => boolean;
-        extensionsAreDefault?: () => boolean;
-        defaultExtensions?: Record<string, unknown>;
-    };
-} & {
-    specToLocalPath?: (specPath: string) => string | null;
-};
-
-function getCtsInternal(): CtsInternal | undefined {
+function getCtsInternal(): ModuleLoaderBridge | undefined {
     const bridge = getCtsBridge();
-    return typeof bridge?.mkRequire === 'function' ? bridge as CtsInternal : undefined;
+    return typeof bridge?.mkRequire === 'function' ? bridge as unknown as ModuleLoaderBridge : undefined;
 }
 
-function getBuiltinModules(): string[] {
+function getBuiltinModules(): readonly string[] {
     return getCtsInternal()?.builtinModules ?? [];
 }
 
 const PREFIX_ONLY_BUILTINS = ['node:sqlite', 'node:test'];
 
 type RequireExtensionMap = Record<string, ((module: Module, filename: string) => unknown) | undefined>;
-type CommonJSWrapper = (
-    exports: unknown,
-    require: NodeJS.Require,
-    module: Module,
-    filename: string,
-    dirname: string,
-) => unknown;
+const _extensionsStore = new Proxy(Object.create(null) as RequireExtensionMap, {
+    set: (target, key, value) => {
+        assertExtension(String(key), value);
+        return Reflect.set(target, key, value);
+    },
+    defineProperty: (target, key, descriptor) => {
+        if (descriptor.get || descriptor.set) assertExtension(String(key), descriptor.get ?? descriptor.set);
+        assertExtension(String(key), descriptor.value);
+        return Reflect.defineProperty(target, key, descriptor);
+    },
+});
 
-/**
- * Node has ONE process-wide `require.extensions` object shared by
- * `Module._extensions`, `require.extensions` and every `createRequire().extensions`;
- * cts hands out a fresh object per mkRequire(), so handlers must live here and
- * be consulted by `_load`.
- */
-const _extensionsStore: RequireExtensionMap = Object.create(null) as RequireExtensionMap;
-
-/** Handlers we installed ourselves; used to tell "pristine" from "user-patched". */
-const defaultExtensionHandlers = new Set<unknown>();
+function assertExtension(extension: string, handler: unknown): void {
+    if (typeof handler === 'function' && handler !== defaultExtension) {
+        throw Object.assign(new Error(`Executable require.extensions handlers are not supported: ${extension}; use registerHooks()`), {
+            code: 'ERR_NOT_SUPPORTED',
+        });
+    }
+}
 
 /** The cts require for `parentPath`, bypassing `Module._load` (no recursion). */
 function rawRequire(parentPath: string): NodeJS.Require {
     const ctsInternal = getCtsInternal();
     if (!ctsInternal) throw new Error('cts internal bridge unavailable');
-    return ctsInternal.mkRequire(parentPath, undefined);
+    return ctsInternal.mkRequire(parentPath);
 }
 
 /**
@@ -120,7 +79,6 @@ export function createRequire(filename: string | URL): NodeJS.Require {
             { code: 'ERR_INVALID_ARG_VALUE' },
         );
     }
-    if (!getCtsInternal()) return require;
     return makeRequire(parentPath);
 }
 
@@ -137,8 +95,6 @@ function makeRequire(parentPath: string): NodeJS.Require {
         Module._resolveFilename(id, parentRef, false, options)) as NodeJS.RequireResolve;
     resolve.paths = (id: string): string[] | null => Module._resolveLookupPaths(id, parentRef);
     requireFn.resolve = resolve;
-    // Getters: the underlying stores are replaceable (`Module._cache = {}` is a
-    // documented reset idiom), and `require.cache` must follow.
     Object.defineProperty(requireFn, 'cache', {
         get: () => Module._cache,
         set: (value) => { Module._cache = value as Record<string, unknown>; },
@@ -218,65 +174,14 @@ const setExtensionsRef = (value: RequireExtensionMap): void => {
     if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
         throw new TypeError('Module._extensions must be an object');
     }
-    const next = value === _extensions ? undefined : value;
-    const interop = getCtsInternal()?.nodeModuleInterop;
-    if (next === undefined) interop?.resetExtensions?.();
-    else interop?.replaceExtensions?.(next);
-    extensionsRef = next;
+    for (const [extension, handler] of Object.entries(value)) assertExtension(extension, handler);
+    extensionsRef = value === _extensions ? undefined : value;
 };
 
-/** True only while the extension table is still exactly our three defaults. */
-function extensionsArePristine(): boolean {
-    const table = _extensionsRef();
-    if (table !== _extensionsStore) return false;
-    for (const key of Object.keys(table)) {
-        if (!defaultExtensionHandlers.has(table[key])) return false;
-    }
-    return table['.js'] === defaultJsExtension
-        && table['.json'] === defaultJsonExtension
-        && table['.node'] === defaultNodeExtension;
-}
-
-// Captured after the class body so we can tell "pristine" from "user-patched".
-// Node calls _resolveFilename on every require and _compile on every fresh JS
-// module; we only pay for the JS-side load path once someone is watching.
-let pristineResolveFilename: unknown;
-let pristinePrototypeCompile: unknown;
-
-/**
- * Does this load need the JS-side path? True once user code registers a hook or
- * an extension handler, OR patches `Module._resolveFilename` /
- * `Module.prototype._compile` — require-in-the-middle patches the former and
- * older ts-node patches the latter, and neither shows up in the extension table.
- */
-function needsJsLoadPath(): boolean {
-    if (hasRegisteredResolveHooks() || hasRegisteredLoadHooks()) return true;
-    if (!extensionsArePristine()) return true;
-    if (pristineResolveFilename !== undefined && Module._resolveFilename !== pristineResolveFilename) return true;
-    if (pristinePrototypeCompile !== undefined && Module.prototype._compile !== pristinePrototypeCompile) return true;
-    return false;
-}
-
-export function _resolveFilename(request: string, parent?: { filename?: string }, isMain?: boolean, options?: { paths?: string[] }): string {
+export function _resolveFilename(request: string, parent?: { id?: string; filename?: string }, isMain?: boolean, options?: { paths?: string[] }): string {
     // Node returns the request unchanged for builtins instead of a polyfill path.
     if (isBuiltin(request)) return request;
-    const ctsInternal = getCtsInternal();
-    if (!ctsInternal) return request;
-    const parentPath = parent?.filename ?? '';
-
-    const context: ResolveContext = { parentURL: toFileUrl(parentPath) };
-    const terminal = (spec: string, nextContext: ResolveContext): ResolveResult => {
-        const nextParent = fromFileUrl(nextContext.parentURL ?? context.parentURL!);
-        return {
-            url: toFileUrl(ctsInternal.mkRequire(nextParent, undefined).resolve(spec, options)),
-            shortCircuit: true,
-        };
-    };
-    if (!hasRegisteredResolveHooks()) return fromFileUrl(terminal(request, context).url);
-    const result = ctsInternal.runModuleResolveHooks
-        ? ctsInternal.runModuleResolveHooks(request, context, terminal)
-        : runResolveChain(request, context, terminal);
-    return fromFileUrl(result.url);
+    return rawRequire(parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js')).resolve(request, options);
 }
 
 const builtinModulesTarget: string[] = [];
@@ -288,7 +193,7 @@ function allBuiltinModules(): string[] {
     if (allBuiltinsCache !== undefined) return allBuiltinsCache;
     const names = getBuiltinModules();
     const missing = PREFIX_ONLY_BUILTINS.filter(name => !names.includes(name));
-    const all = missing.length === 0 ? names : [...names, ...missing];
+    const all = [...names, ...missing];
     if (names.length > 0) allBuiltinsCache = all;
     return all;
 }
@@ -302,62 +207,38 @@ export const builtinModules: string[] = new Proxy(builtinModulesTarget, {
     },
 });
 
-// cts keys its CJS cache with forward slashes; require.resolve() hands back host
-// paths, so translate both directions or Windows lookups always miss.
+// The Node cache is a facade and override store; deletion does not evict the graph.
 const isWindowsHost = path.sep === '\\';
 const toCacheKey = (key: string): string => isWindowsHost ? key.replace(/\\/g, '/') : key;
 const toHostCacheKey = (key: string): string => isWindowsHost ? key.replace(/\//g, '\\') : key;
 const moduleCacheTarget: Record<string, unknown> = {};
-let defaultCacheDetached = false;
 
-function detachDefaultCache(): void {
-    if (defaultCacheDetached) return;
-    for (const key of Reflect.ownKeys(moduleCacheTarget)) {
-        Reflect.deleteProperty(moduleCacheTarget, key);
-    }
-    const cache = getCtsInternal()?.cache;
-    if (cache) {
-        for (const key of cache.keys()) {
-            Reflect.set(moduleCacheTarget, toHostCacheKey(key), cache.get(key));
-        }
-    }
-    defaultCacheDetached = true;
-}
-
-export const _cache: Record<string, unknown> = new Proxy(moduleCacheTarget, {
+export const _cache: Record<string, unknown> = getCtsInternal()?.cacheView ?? new Proxy(moduleCacheTarget, {
     has: (target, key) => {
         if (typeof key !== 'string') return Reflect.has(target, key);
-        return defaultCacheDetached
-            ? Reflect.has(target, key)
-            : (getCtsInternal()?.cache.has(toCacheKey(key)) ?? false);
+        return getCtsInternal()?.cache.has(toCacheKey(key)) ?? false;
     },
     get: (target, key, receiver) => {
         if (typeof key !== 'string') return Reflect.get(target, key, receiver);
-        return defaultCacheDetached
-            ? Reflect.get(target, key, receiver)
-            : getCtsInternal()?.cache.get(toCacheKey(key));
+        return getCtsInternal()?.cache.get(toCacheKey(key));
     },
     set: (target, key, value) => {
         if (typeof key !== 'string') return Reflect.set(target, key, value);
-        if (defaultCacheDetached) return Reflect.set(target, key, value);
         getCtsInternal()?.cache.set(toCacheKey(key), value);
         return true;
     },
     deleteProperty: (target, key) => {
         if (typeof key !== 'string') return Reflect.deleteProperty(target, key);
-        if (defaultCacheDetached) return Reflect.deleteProperty(target, key);
         getCtsInternal()?.cache.delete(toCacheKey(key));
         return true;
     },
     ownKeys: (target) => {
-        if (defaultCacheDetached) return Reflect.ownKeys(target);
         const ctsInternal = getCtsInternal();
         return ctsInternal
             ? [...ctsInternal.cache.keys()].map(toHostCacheKey)
             : [];
     },
     getOwnPropertyDescriptor: (target, key) => {
-        if (defaultCacheDetached) return Reflect.getOwnPropertyDescriptor(target, key);
         const ctsInternal = getCtsInternal();
         if (typeof key !== 'string') return undefined;
         const cacheKey = toCacheKey(key);
@@ -366,15 +247,8 @@ export const _cache: Record<string, unknown> = new Proxy(moduleCacheTarget, {
     },
 });
 
-/**
- * The single process-wide extension table. Node guarantees
- * `Module._extensions === require.extensions === createRequire(x).extensions`;
- * `_extensionsStore` is that object and `_load` dispatches through it.
- */
 export const _extensions: RequireExtensionMap = _extensionsStore;
 
-// A saved default cache object must become independent after replacement.  If
-// it is assigned back, use its current entries as the loader's default store.
 let cacheRef: Record<string, unknown> | undefined;
 const _cacheRef = (): Record<string, unknown> => cacheRef ?? _cache;
 const setCacheRef = (value: Record<string, unknown>): void => {
@@ -384,48 +258,21 @@ const setCacheRef = (value: Record<string, unknown>): void => {
     const next = value === _cache ? undefined : value;
     const interop = getCtsInternal()?.nodeModuleInterop;
     if (next === undefined) {
-        if (defaultCacheDetached) interop?.resetCache?.(moduleCacheTarget);
-        else interop?.resetCache?.();
+        interop?.resetCache?.();
         cacheRef = undefined;
-        defaultCacheDetached = false;
         return;
     }
-    detachDefaultCache();
     interop?.replaceCache?.(next);
     cacheRef = next;
 };
 
-function readSource(filename: string): string {
-    return engine.decodeString(fs.readFile(filename));
-}
-
-/**
- * Node's default `.js` loader reads the file and calls `module._compile`.
- * pirates (and therefore ts-node / @babel/register) wraps `module._compile` and
- * then calls the *previous* handler, so this must go through `_compile` — if it
- * delegated straight to cts the wrapper would never fire.
- */
-const defaultJsExtension = function (module: Module, filename: string): void {
-    module._compile(readSource(filename), filename);
-};
-const defaultJsonExtension = function (module: Module, filename: string): void {
-    try {
-        module.exports = JSON.parse(readSource(filename));
-    } catch (e) {
-        throw Object.assign(new SyntaxError(`${filename}: ${(e as Error).message}`), { code: 'ERR_INVALID_JSON' });
-    }
-};
-const defaultNodeExtension = function (module: Module, filename: string): void {
-    // Native addons have no JS-side loader; cts owns dlopen().
-    module.exports = rawRequire(filename)(filename);
+const defaultExtension = function (module: Module, filename: string): void {
+    module.load(filename);
 };
 
-_extensionsStore['.js'] = defaultJsExtension;
-_extensionsStore['.json'] = defaultJsonExtension;
-_extensionsStore['.node'] = defaultNodeExtension;
-defaultExtensionHandlers.add(defaultJsExtension);
-defaultExtensionHandlers.add(defaultJsonExtension);
-defaultExtensionHandlers.add(defaultNodeExtension);
+_extensionsStore['.js'] = defaultExtension;
+_extensionsStore['.json'] = defaultExtension;
+_extensionsStore['.node'] = defaultExtension;
 
 interface SourceMapPayload {
     version?: number;
@@ -550,90 +397,12 @@ export class SourceMap {
     }
 }
 
-type ResolveContext = { parentURL?: string; conditions?: string[]; importAttributes?: Record<string, string> };
-type ResolveResult = { url: string; format?: string | null; shortCircuit?: boolean };
-type LoadContext = { format?: string | null; conditions?: string[]; importAttributes?: Record<string, string> };
-type LoadResult = { format?: string | null; source?: string | null; shortCircuit?: boolean };
-type ResolveHook = (spec: string, ctx: ResolveContext, next: (s: string, c?: ResolveContext) => ResolveResult) => ResolveResult;
-type LoadHook = (url: string, ctx: LoadContext, next: (u: string, c?: LoadContext) => LoadResult) => LoadResult;
-
-const resolveHooks: ResolveHook[] = [];
-const loadHooks: LoadHook[] = [];
-
-function hasRegisteredResolveHooks(): boolean {
-    return getCtsInternal()?.hasModuleResolveHooks?.() ?? resolveHooks.length > 0;
-}
-
-function hasRegisteredLoadHooks(): boolean {
-    return getCtsInternal()?.hasModuleLoadHooks?.() ?? loadHooks.length > 0;
-}
-
-/**
- * Synchronous loader hooks. Node runs the most recently registered hook first
- * and each hook calls next() to reach the default behaviour, so the chain is
- * built by wrapping outwards.
- */
-export function registerHooks(hooks: { load?: LoadHook; resolve?: ResolveHook }): { deregister: () => void } {
-    const resolve = hooks?.resolve;
-    const load = hooks?.load;
-    if (resolve) resolveHooks.push(resolve);
-    if (load) loadHooks.push(load);
-    const ctsController = getCtsInternal()?.registerModuleHooks?.({ resolve, load });
-    let active = true;
-    return {
-        deregister: () => {
-            if (!active) return;
-            active = false;
-            if (resolve) {
-                const i = resolveHooks.indexOf(resolve);
-                if (i !== -1) resolveHooks.splice(i, 1);
-            }
-            if (load) {
-                const i = loadHooks.indexOf(load);
-                if (i !== -1) loadHooks.splice(i, 1);
-            }
-            ctsController?.deregister();
-        },
-    };
-}
-
-function runResolveChain(spec: string, ctx: ResolveContext, terminal: (s: string, c: ResolveContext) => ResolveResult): ResolveResult {
-    let next: (s: string, c?: ResolveContext) => ResolveResult = (s, c) => terminal(s, c ?? ctx);
-    for (let i = 0; i < resolveHooks.length; i++) {
-        const hook = resolveHooks[i]!;
-        const downstream = next;
-        next = (s, c) => hook(s, c ?? ctx, downstream);
+export function registerHooks(hooks: ModuleHooks): { deregister(): void } {
+    const register = getCtsInternal()?.registerModuleHooks;
+    if (!register) {
+        throw Object.assign(new Error('The active module loader does not support source hooks'), { code: 'ERR_NOT_SUPPORTED' });
     }
-    return next(spec, ctx);
-}
-
-function runLoadChain(url: string, ctx: LoadContext, terminal: (u: string, c: LoadContext) => LoadResult): LoadResult {
-    let next: (u: string, c?: LoadContext) => LoadResult = (u, c) => terminal(u, c ?? ctx);
-    for (let i = 0; i < loadHooks.length; i++) {
-        const hook = loadHooks[i]!;
-        const downstream = next;
-        next = (u, c) => hook(u, c ?? ctx, downstream);
-    }
-    return next(url, ctx);
-}
-
-/** file: URL for a host path — hooks receive and return URLs, not paths. */
-function toFileUrl(p: string): string {
-    if (p.startsWith('file:') || isBuiltin(p)) return p;
-    return pathToFileURL(p).href;
-}
-
-function fromFileUrl(u: string): string {
-    if (!u.startsWith('file:')) return u;
-    try { return fileURLToPath(u); } catch { return u; }
-}
-
-function formatForPath(p: string): string {
-    const ext = path.extname(p);
-    if (ext === '.mjs') return 'module';
-    if (ext === '.json') return 'json';
-    if (ext === '.node') return 'addon';
-    return 'commonjs';
+    return register(hooks);
 }
 
 export function findSourceMap(_path: string, _error?: Error): SourceMap | undefined {
@@ -725,85 +494,22 @@ export function _resolveLookupPaths(request: string, parent?: { paths?: string[]
     return parent?.paths ?? _nodeModulePaths(os.cwd);
 }
 
-/**
- * The CJS load funnel; patching this (require-in-the-middle, APM agents) is
- * observable for every require from `createRequire`. With no hooks and a
- * pristine extension table it delegates straight to cts, so the bytecode cache,
- * TS transform and ESM interop keep working.
- */
-export function _load(request: string, parent?: { filename?: string } | null, isMain?: boolean): unknown {
-    const rawParent = parent?.filename ?? join(os.cwd, '__cno_module__.js');
-    const parentPath = isAbsolutePath(rawParent) ? rawParent : resolvePath(rawParent);
-
+export function _load(request: string, parent?: { id?: string; filename?: string } | null, isMain?: boolean): unknown {
+    const rawParent = parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js');
+    const parentPath = normalizeParent(rawParent);
     if (isBuiltin(request)) return rawRequire(parentPath)(request);
-
-    if (!needsJsLoadPath()) return rawRequire(parentPath)(request);
-
-    let filename: string;
-    try {
-        // Through Module._resolveFilename, not the local binding: a patched
-        // resolver must be consulted, and must be counted.
-        filename = Module._resolveFilename(request, { filename: parentPath }, isMain);
-    } catch {
-        // Unresolvable by us (npm:/jsr:/http: and other cts-only specifiers) —
-        // hand the original request back to cts rather than failing the load.
-        return rawRequire(parentPath)(request);
+    if (extensionsRef) {
+        for (const [extension, handler] of Object.entries(extensionsRef)) assertExtension(extension, handler);
     }
+    if (Module._resolveFilename === _resolveFilename) return rawRequire(parentPath)(request);
+    const filename = Module._resolveFilename(request, { id: parentPath, filename: parent?.filename ?? parentPath }, isMain);
+    const bridge = getCtsInternal();
+    return bridge ? bridge.requireResolved(request, parentPath, filename) : rawRequire(parentPath)(filename);
+}
 
-    const cache = Module._cache as Record<string, unknown>;
-    const cached = cache[filename];
-    if (cached !== undefined) return (cached as { exports?: unknown }).exports;
-
-    const extTable = Module._extensions as RequireExtensionMap;
-    const ext = path.extname(filename);
-    const handler = extTable[ext];
-
-    // No handler for this extension: cts still knows how to load it (.ts, .mjs,
-    // ESM, wasm). Only take over when a handler actually exists.
-    if (typeof handler !== 'function') return rawRequire(parentPath)(request);
-
-    const mod = new Module(filename, null);
-    mod.filename = filename;
-    cache[filename] = mod;
-    try {
-        if (hasRegisteredLoadHooks()) {
-            const context: LoadContext = { format: formatForPath(filename) };
-            const terminal = (u: string, c: LoadContext): LoadResult => ({
-                format: c.format ?? formatForPath(fromFileUrl(u)),
-                source: null,
-                shortCircuit: true,
-            });
-            const ctsInternal = getCtsInternal();
-            const result = ctsInternal?.runModuleLoadHooks
-                ? ctsInternal.runModuleLoadHooks(toFileUrl(filename), context, terminal)
-                : runLoadChain(toFileUrl(filename), context, terminal);
-            if (typeof result.source === 'string') {
-                if (result.format === 'json') mod.exports = JSON.parse(result.source);
-                else if (result.format === 'module') {
-                    throw Object.assign(
-                        new Error(`Cannot require() ESM returned by a load hook: ${filename}`),
-                        { code: 'ERR_REQUIRE_ESM' },
-                    );
-                } else mod._compile(result.source, filename);
-                mod.loaded = true;
-                return mod.exports;
-            }
-        }
-        handler(mod, filename);
-        mod.loaded = true;
-        return mod.exports;
-    } catch (e) {
-        delete cache[filename];
-        // A `.js` file that is really ESM cannot be wrapped as CJS. Compilation
-        // fails before any of its code runs, so there are no side effects to
-        // double and cts (which handles ESM, and require(esm) interop) can retry.
-        // Guard on untouched exports so a genuine SyntaxError inside a module
-        // that already started executing still propagates.
-        const untouched = mod.exports !== null && typeof mod.exports === 'object'
-            && Object.keys(mod.exports as object).length === 0;
-        if (e instanceof SyntaxError && untouched) return rawRequire(parentPath)(request);
-        throw e;
-    }
+function normalizeParent(filename: string): string {
+    if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(filename) && !/^[a-zA-Z]:[\\/]/.test(filename)) return filename;
+    return isAbsolutePath(filename) ? filename : resolvePath(filename);
 }
 
 export function _findPath(request: string, paths?: string[], _isMain?: boolean): string | false {
@@ -862,19 +568,12 @@ export class Module {
         return Module._load(id, this, false);
     }
 
-    /** Node's Module.prototype.load: resolve, run, and mark the module loaded. */
     load(filename: string): void {
         this.filename = filename;
         this.path = dirname(filename);
         this.paths = _nodeModulePaths(this.path);
         const abs = isAbsolutePath(filename) ? filename : resolvePath(filename);
-        const handler = _extensionsRef()[path.extname(abs)];
-        if (typeof handler === 'function' && !defaultExtensionHandlers.has(handler)) {
-            // User-registered handler owns compilation and assigns module.exports.
-            handler(this, abs);
-        } else {
-            this.exports = Module._load(abs, { filename: abs }, false);
-        }
+        this.exports = Module._load(abs, { filename: abs }, false);
         this.loaded = true;
     }
 
@@ -883,15 +582,10 @@ export class Module {
     }
 
     _compile(code: string, filename: string): void {
-        const wrapper = Module.wrap(code);
-        const fn: unknown = (0, eval)(wrapper);
-        if (typeof fn !== 'function') {
-            throw new TypeError('Compiled CommonJS wrapper must be a function');
-        }
         const abs = isAbsolutePath(filename) ? filename : resolvePath(filename);
-        const require = createRequire(abs);
-        // Node calls the wrapper with `this === module.exports`.
-        Reflect.apply(fn as CommonJSWrapper, this.exports, [this.exports, require, this, abs, dirname(abs)]);
+        const bridge = getCtsInternal();
+        if (!bridge) throw new Error('cts internal bridge unavailable');
+        this.exports = bridge.requireSource(code, abs);
     }
 
     static wrap = wrap;
@@ -976,31 +670,17 @@ Object.defineProperty(Module, 'extensions', {
     configurable: true,
 });
 
-/**
- * Connect the process-wide Node views to CTS' CJS loader.  The callbacks are
- * intentionally live: Node permits replacing `Module._cache` or
- * `Module._extensions`, and every `require()` created by CTS must observe the
- * replacement just like `createRequire()` does.
- */
 registerNodeModuleInterop((interop) => {
-    const ctsNodeModuleInterop = interop as NonNullable<CtsInternal['nodeModuleInterop']>;
+    const ctsNodeModuleInterop = interop as unknown as NodeModuleInterop;
     ctsNodeModuleInterop.getCache = () => _cacheRef();
     ctsNodeModuleInterop.getExtensions = () => _extensionsRef();
     ctsNodeModuleInterop.setCache = (value) => setCacheRef(value);
-    ctsNodeModuleInterop.setExtensions = (value) => setExtensionsRef(value);
     ctsNodeModuleInterop.cacheIsDefault = () => cacheRef === undefined;
-    ctsNodeModuleInterop.extensionsAreDefault = () => extensionsRef === undefined;
-    ctsNodeModuleInterop.defaultExtensions = {
-        '.js': defaultJsExtension,
-        '.json': defaultJsonExtension,
-        '.node': defaultNodeExtension,
-    };
+    ctsNodeModuleInterop.setExtensions = (value) => setExtensionsRef(value as RequireExtensionMap);
+    ctsNodeModuleInterop.load = (specifier, parent, isMain) => Module._load(specifier, parent, isMain);
+    ctsNodeModuleInterop.resolve = (specifier, parent, options) => Module._resolveFilename(specifier, parent, false, options);
+    ctsNodeModuleInterop.lookupPaths = (specifier, parent) => Module._resolveLookupPaths(specifier, parent);
 });
-
-// Baseline for patch detection. Must be read after the class body exists, and
-// after the statics are installed, or every load takes the JS path.
-pristineResolveFilename = Module._resolveFilename;
-pristinePrototypeCompile = Module.prototype._compile;
 
 Object.defineProperty(Module, 'builtinModules', {
     // Node exposes the same array through both `module.builtinModules` and

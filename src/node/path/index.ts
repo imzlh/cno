@@ -1,5 +1,7 @@
 import { posixPathApi, win32PathApi } from './_shared';
 
+declare const __CNO_EMBEDDED__: boolean | undefined;
+
 const os = import.meta.use('os');
 
 const platformPath = os.platform === 'windows' || os.platform === 'win32'
@@ -19,4 +21,5 @@ export const win32 = win32PathApi;
 // fresh literal here would break that identity check for no benefit.
 // No cast: `platformPath` is already a fully-typed PathApi, and casting to
 // `typeof import('node:path')` referenced types this project does not ship.
+if (typeof __CNO_EMBEDDED__ === 'undefined') module.exports = platformPath;
 export default platformPath;

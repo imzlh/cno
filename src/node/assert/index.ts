@@ -4,4 +4,9 @@ export * from './mod';
 // default re-export
 import { assert } from './mod';
 import * as asserts from './mod';
-export default Object.assign(assert, asserts);
+
+declare const __CNO_EMBEDDED__: boolean | undefined;
+
+const assertion = Object.assign(assert, asserts);
+if (typeof __CNO_EMBEDDED__ === 'undefined') module.exports = assertion;
+export default assertion;

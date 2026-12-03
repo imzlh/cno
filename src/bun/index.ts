@@ -105,6 +105,8 @@ import { normalizeTlsOptions } from './tls';
 import { randomUUIDv7 } from './uuid';
 import { randomUUIDv5 } from './uuid/v5';
 
+declare const __CNO_EMBEDDED__: boolean | undefined;
+
 const engine = import.meta.use('engine');
 const evbus = import.meta.use('evbus');
 const osModule = import.meta.use('os');
@@ -540,4 +542,8 @@ Object.defineProperty(Bun, Symbol.toStringTag, {
     configurable: true,
 });
 
+if (typeof __CNO_EMBEDDED__ === 'undefined') {
+    Object.assign(exports, Bun);
+    module.exports = Bun;
+}
 export default Bun;

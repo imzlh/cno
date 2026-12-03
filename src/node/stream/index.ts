@@ -7,6 +7,8 @@ import * as streamPromises from './promises';
 import * as streamWeb from './web';
 import * as streamConsumers from './consumers';
 
+declare const __CNO_EMBEDDED__: boolean | undefined;
+
 Object.assign(stream.Readable, {
     fromWeb: streamWeb.readableFromWeb,
     toWeb: streamWeb.readableToWeb,
@@ -78,10 +80,13 @@ export function finished(
 export const web = streamWeb;
 export const consumers = streamConsumers;
 
-export default Object.assign(Stream, stream, {
+const streamModule = Object.assign(Stream, stream, {
     pipeline,
     finished,
     promises: streamPromises,
     web: streamWeb,
     consumers: streamConsumers,
 });
+
+if (typeof __CNO_EMBEDDED__ === 'undefined') module.exports = streamModule;
+export default streamModule;

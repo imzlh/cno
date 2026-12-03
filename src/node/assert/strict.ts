@@ -18,6 +18,8 @@ import {
     throws,
 } from './mod';
 
+declare const __CNO_EMBEDDED__: boolean | undefined;
+
 export {
     assert,
     AssertionError,
@@ -67,4 +69,5 @@ const strictBase = Object.assign(assert, {
 });
 const strict = Object.assign(strictBase, { strict: strictBase });
 
+if (typeof __CNO_EMBEDDED__ === 'undefined') module.exports = strict;
 export default strict;
