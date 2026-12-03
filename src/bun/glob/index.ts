@@ -54,20 +54,10 @@ function cwd(): string {
 }
 
 function scanOptions(value?: string | GlobScanOptions | null): ResolvedScanOptions {
-    if (value === undefined || value === null) {
+    const directCwd = value == null ? null : globStringValue(value);
+    if (value == null || directCwd !== null) {
         return {
-            cwd: resolve(cwd()),
-            dot: false,
-            absolute: false,
-            followSymlinks: false,
-            throwErrorOnBrokenSymlink: false,
-            onlyFiles: true,
-        };
-    }
-    const directCwd = globStringValue(value);
-    if (directCwd !== null) {
-        return {
-            cwd: resolve(directCwd),
+            cwd: resolve(directCwd ?? cwd()),
             dot: false,
             absolute: false,
             followSymlinks: false,
@@ -233,9 +223,8 @@ function entryMatches(entry: EntryInfo, plan: PatternPlan, options: ResolvedScan
     return plan.matcher.match(candidate, options.dot);
 }
 
-function validateCwdSync(path: string): void {
-    const stat = fs.stat(path);
-    if (!stat.isDirectory) {
+function validateCwd(path: string, isDirectory: boolean): void {
+    if (!isDirectory) {
         const error = Object.assign(new Error(`ENOTDIR: not a directory, open '${path}'`), {
             code: 'ENOTDIR',
             syscall: 'open',
@@ -245,16 +234,8 @@ function validateCwdSync(path: string): void {
     }
 }
 
-async function validateCwd(path: string): Promise<void> {
-    const stat = await asyncfs.stat(path);
-    if (!stat.isDirectory) {
-        const error = Object.assign(new Error(`ENOTDIR: not a directory, open '${path}'`), {
-            code: 'ENOTDIR',
-            syscall: 'open',
-            path,
-        });
-        throw error;
-    }
+async function validateCwdAsync(path: string): Promise<void> {
+    validateCwd(path, (await asyncfs.stat(path)).isDirectory);
 }
 
 function parentRelative(prefix: string, name: string): string {
@@ -445,7 +426,7 @@ export class Glob {
     scanSync(optionsOrCwd?: string | GlobScanOptions): IterableIterator<string> {
         const compiled = this.#compiled;
         const options = scanOptions(optionsOrCwd);
-        validateCwdSync(options.cwd);
+        validateCwd(options.cwd, fs.stat(options.cwd).isDirectory);
         return (function* (): Generator<string> {
             const seen = new Set<string>();
             for (const plan of plansFor(compiled, options)) {
@@ -462,7 +443,7 @@ export class Glob {
         const compiled = this.#compiled;
         const options = scanOptions(optionsOrCwd);
         return (async function* (): AsyncGenerator<string> {
-            await validateCwd(options.cwd);
+            await validateCwdAsync(options.cwd);
             const seen = new Set<string>();
             for (const plan of plansFor(compiled, options)) {
                 for await (const path of scanPlan(plan, options)) {

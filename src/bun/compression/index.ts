@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { arrayBufferViewBytes, rawBufferByteLength } from '../../utils/array-buffer';
 import type { LibdeflateCompressionOptions, ZlibCompressionOptions } from 'bun';
 
 const zlib = import.meta.use('zlib');
@@ -18,20 +19,11 @@ type InflateHandle = {
 
 type InflateFormat = 'raw' | 'zlib' | 'gzip' | 'auto';
 
-const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
-    ArrayBuffer.prototype,
-    'byteLength',
-)!.get! as BrandGetter<number>;
 const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'function'
     ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get as BrandGetter<number> | undefined
     : undefined;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
 const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get! as BrandGetter<number>;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get! as BrandGetter<number>;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get! as BrandGetter<number>;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get! as BrandGetter<number>;
 const stringValueOf = String.prototype.valueOf;
 const NumberConstructor = Number;
 const StringConstructor = String;
@@ -61,13 +53,6 @@ function invalidInput(): TypeError {
     );
 }
 
-function bufferByteLength(value: unknown): number | undefined {
-    if (typeof value !== 'object' || value === null) return undefined;
-    // Intrinsic getters perform a realm-independent internal-slot check.
-    return readBrandGetter(arrayBufferByteLength, value)
-        ?? (sharedArrayBufferByteLength === undefined ? undefined : readBrandGetter(sharedArrayBufferByteLength, value));
-}
-
 function boxedString(value: unknown): string | undefined {
     if (typeof value !== 'object' || value === null) return undefined;
     return readBrandGetter(stringValueOf, value);
@@ -75,28 +60,8 @@ function boxedString(value: unknown): string | undefined {
 
 function validateInput(data: unknown): void {
     if (typeof data === 'string' || boxedString(data) !== undefined) return;
-    if (bufferByteLength(data) !== undefined || arrayBufferIsView(data)) return;
+    if (rawBufferByteLength(data) !== undefined || arrayBufferIsView(data)) return;
     throw invalidInput();
-}
-
-function viewBytes(data: ArrayBufferView): { backing: ArrayBufferLike; bytes: Uint8Array } {
-    let backing: ArrayBufferLike;
-    try {
-        backing = Reflect.apply(typedArrayBuffer, data, []);
-        const byteOffset = Reflect.apply(typedArrayByteOffset, data, []);
-        const byteLength = Reflect.apply(typedArrayByteLength, data, []);
-        return { backing, bytes: byteLength === 0 ? emptyBytes : new Uint8Array(backing, byteOffset, byteLength) };
-    } catch {
-        try {
-            backing = Reflect.apply(dataViewBuffer, data, []);
-            const byteOffset = Reflect.apply(dataViewByteOffset, data, []);
-            const byteLength = Reflect.apply(dataViewByteLength, data, []);
-            return { backing, bytes: byteLength === 0 ? emptyBytes : new Uint8Array(backing, byteOffset, byteLength) };
-        } catch {
-            // Bun treats detached views as empty inputs.
-            return { backing: new ArrayBuffer(0), bytes: emptyBytes };
-        }
-    }
 }
 
 function inputBytes(data: unknown, copyShared = false): Uint8Array {
@@ -104,21 +69,15 @@ function inputBytes(data: unknown, copyShared = false): Uint8Array {
     const text = boxedString(data);
     if (text !== undefined) return Buffer.from(text, 'utf8');
 
-    const byteLength = bufferByteLength(data);
-    if (byteLength !== undefined) {
-        if (byteLength === 0) return emptyBytes;
-        const bytes = new Uint8Array(data as ArrayBufferLike);
-        return copyShared && sharedArrayBufferByteLength !== undefined
-                && readBrandGetter(sharedArrayBufferByteLength, data) !== undefined
-            ? new Uint8Array(bytes)
-            : bytes;
-    }
-
-    const view = viewBytes(data as ArrayBufferView);
+    const byteLength = rawBufferByteLength(data);
+    if (byteLength === 0) return emptyBytes;
+    const bytes = byteLength === undefined
+        ? arrayBufferViewBytes(data as ArrayBufferView)
+        : new Uint8Array(data as ArrayBufferLike);
     return copyShared && sharedArrayBufferByteLength !== undefined
-            && readBrandGetter(sharedArrayBufferByteLength, view.backing) !== undefined
-        ? new Uint8Array(view.bytes)
-        : view.bytes;
+            && readBrandGetter(sharedArrayBufferByteLength, Reflect.apply(typedArrayBuffer, bytes, [])) !== undefined
+        ? new Uint8Array(bytes)
+        : bytes;
 }
 
 function readBrandGetter<T>(getter: BrandGetter<T>, value: unknown): T | undefined {
