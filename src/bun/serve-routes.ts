@@ -156,10 +156,6 @@ class SnapshotReservation {
         snapshotBudget.release(this.held);
         this.held = 0;
     }
-
-    get bytes(): number {
-        return this.held;
-    }
 }
 
 function isRecord(value: unknown): value is Record<PropertyKey, unknown> {
@@ -185,7 +181,7 @@ function validateTarget(value: unknown, path: string): Target {
 async function readStaticBody(
     reader: ReadableStreamDefaultReader<Uint8Array>,
     reservation: SnapshotReservation,
-): Promise<{ bytes: Uint8Array<ArrayBuffer>; capacity: number }> {
+): Promise<Uint8Array<ArrayBuffer>> {
     let bytes = new Uint8Array(0);
     let size = 0;
     let chunks = 0;
@@ -233,7 +229,7 @@ async function readStaticBody(
     }
     // Keep the geometrically grown backing store; a subarray avoids another
     // full-size allocation while exposing only the actual body bytes.
-    return { bytes: bytes.subarray(0, size), capacity: reservation.bytes };
+    return bytes.subarray(0, size);
 }
 
 class StaticResponseState implements FinalizableResponseState {
@@ -336,7 +332,7 @@ function compileSnapshotTarget(
             reservation.releaseAll();
             return;
         }
-        bytes = result.bytes;
+        bytes = result;
     }).finally(() => {
         release();
     });
@@ -548,7 +544,8 @@ function selectMethodHandler(route: CompiledRoute, method: string): BunServeHand
 // More specific patterns win: Bun matches exact routes, then parameter routes,
 // then wildcards, and among equals keeps registration order.
 function patternOrder(left: CompiledPattern, right: CompiledPattern): number {
-    return right.staticCount - left.staticCount || left.order - right.order;
+    return (left.wildcard ? 1 : 0) - (right.wildcard ? 1 : 0)
+        || right.staticCount - left.staticCount || left.order - right.order;
 }
 
 export function compileRoutes(value: unknown): CompiledRoutes {
@@ -630,8 +627,7 @@ export function compileRoutes(value: unknown): CompiledRoutes {
     // Validate and compile the whole table before cloning a body or installing any handler.
     const resources = new RouteResources();
     const compiledExact = new Map<string, CompiledRoute>();
-    const paramPatterns: CompiledPattern[] = [];
-    const wildcardPatterns: CompiledPattern[] = [];
+    const compiledPatterns: CompiledPattern[] = [];
     try {
         for (const [path, route] of exact) {
             compiledExact.set(path, compileValidatedRoute(route, resources.disposers));
@@ -645,10 +641,9 @@ export function compileRoutes(value: unknown): CompiledRoutes {
                 spans: pattern.spans,
                 route: compileValidatedRoute(pattern.route, resources.disposers),
             };
-            (compiled.wildcard ? wildcardPatterns : paramPatterns).push(compiled);
+            compiledPatterns.push(compiled);
         }
-        paramPatterns.sort(patternOrder);
-        wildcardPatterns.sort(patternOrder);
+        compiledPatterns.sort(patternOrder);
     } catch (error) {
         resources.dispose();
         throw error;
@@ -665,13 +660,7 @@ export function compileRoutes(value: unknown): CompiledRoutes {
                 // lower-priority patterns, so "false" keeps disabling the path.
                 return handler ? { handler, params: {} } : undefined;
             }
-            for (const pattern of paramPatterns) {
-                if (!matchPattern(pathname, pattern)) continue;
-                const handler = selectMethodHandler(pattern.route, request.method);
-                if (!handler) return undefined;
-                return { handler, params: capturedParams(pathname, pattern) };
-            }
-            for (const pattern of wildcardPatterns) {
+            for (const pattern of compiledPatterns) {
                 if (!matchPattern(pathname, pattern)) continue;
                 const handler = selectMethodHandler(pattern.route, request.method);
                 if (!handler) return undefined;
