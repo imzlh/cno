@@ -243,7 +243,9 @@ function addNumericSeparatorEnd(fractionString: string): string {
     return i === 0 ? fractionString : `${result}${fractionString.slice(i)}`;
 }
 
-function formatNumberBase(fn: (s: string, t: string) => string, number: number, numericSeparator: boolean): string {
+function formatNumber(fn: (s: string, t: string) => string, number: number, numericSeparator: boolean): string {
+    // Format -0 as '-0'. Only without separators: Node renders -0 as '0' there.
+    if (!numericSeparator && Object.is(number, -0)) return fn('-0', 'number');
     if (!numericSeparator) {
         return fn(`${number}`, 'number');
     }
@@ -267,12 +269,6 @@ function formatNumberBase(fn: (s: string, t: string) => string, number: number, 
         `${addNumericSeparator(integerPart)}.${addNumericSeparatorEnd(fractionalPart)}`,
         'number',
     );
-}
-
-function formatNumber(fn: (s: string, t: string) => string, number: number, numericSeparator: boolean): string {
-    // Format -0 as '-0'. Only without separators: Node renders -0 as '0' there.
-    if (!numericSeparator && Object.is(number, -0)) return fn('-0', 'number');
-    return formatNumberBase(fn, number, numericSeparator);
 }
 
 function formatBigInt(fn: (s: string, t: string) => string, bigint: bigint, numericSeparator: boolean): string {
