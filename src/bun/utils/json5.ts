@@ -1,25 +1,11 @@
-import { utf8Decode } from '../../utils/bytes';
+import { arrayBufferViewBytes, rawBufferByteLength, utf8Decode } from '../../utils/bytes';
 import { blobBytesOf } from '../blob-intrinsics';
 import { isBunFile } from '../file';
 
 const engine = import.meta.use('engine');
 
-type BrandGetter<T> = (this: unknown) => T;
-
-const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
-    ArrayBuffer.prototype,
-    'byteLength',
-)!.get! as BrandGetter<number>;
-const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'function'
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get as BrandGetter<number> | undefined
-    : undefined;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get! as BrandGetter<number>;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get! as BrandGetter<number>;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get! as BrandGetter<number>;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get! as BrandGetter<number>;
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
 const arrayBufferIsView = ArrayBuffer.isView;
 const NumberConstructor = Number;
 const StringConstructor = String;
@@ -29,49 +15,17 @@ const booleanValueOf = Boolean.prototype.valueOf;
 const bigintValueOf = BigInt.prototype.valueOf;
 const emptyBytes = new Uint8Array();
 
-function rawBuffer(value: unknown): { bytes: Uint8Array; shared: boolean } | undefined {
-    try {
-        const byteLength = Reflect.apply(arrayBufferByteLength, value, []);
-        return { bytes: byteLength === 0 ? emptyBytes : new Uint8Array(value as ArrayBuffer, 0, byteLength), shared: false };
-    } catch {
-        if (!sharedArrayBufferByteLength) return undefined;
-        try {
-            const byteLength = Reflect.apply(sharedArrayBufferByteLength, value, []);
-            return { bytes: byteLength === 0 ? emptyBytes : new Uint8Array(value as SharedArrayBuffer, 0, byteLength), shared: true };
-        } catch {
-            return undefined;
-        }
-    }
-}
-
-function viewBytes(value: ArrayBufferView): { bytes: Uint8Array; shared: boolean } {
-    let buffer: ArrayBufferLike;
-    let byteOffset: number;
-    let byteLength: number;
-    try {
-        buffer = Reflect.apply(typedArrayBuffer, value, []);
-        byteOffset = Reflect.apply(typedArrayByteOffset, value, []);
-        byteLength = Reflect.apply(typedArrayByteLength, value, []);
-    } catch {
-        try {
-            buffer = Reflect.apply(dataViewBuffer, value, []);
-            byteOffset = Reflect.apply(dataViewByteOffset, value, []);
-            byteLength = Reflect.apply(dataViewByteLength, value, []);
-        } catch {
-            // Bun parses detached and out-of-bounds views as empty input.
-            return { bytes: emptyBytes, shared: false };
-        }
-    }
-    const raw = rawBuffer(buffer);
-    const bytes = byteLength === 0 ? emptyBytes : new Uint8Array(buffer, byteOffset, byteLength);
-    return { bytes, shared: raw?.shared ?? false };
-}
-
 function decodeBinary(input: unknown): string | undefined {
     if (input === null || (typeof input !== 'object' && typeof input !== 'function')) return undefined;
-    const normalized = arrayBufferIsView(input) ? viewBytes(input) : rawBuffer(input);
-    if (!normalized) return undefined;
-    const bytes = normalized.shared ? Uint8Array.from(normalized.bytes) : normalized.bytes;
+    let bytes: Uint8Array;
+    if (arrayBufferIsView(input)) {
+        bytes = arrayBufferViewBytes(input);
+    } else {
+        const byteLength = rawBufferByteLength(input);
+        if (byteLength === undefined) return undefined;
+        bytes = byteLength === 0 ? emptyBytes : new Uint8Array(input as ArrayBufferLike, 0, byteLength);
+    }
+    if (!engine.isArrayBuffer(Reflect.apply(typedArrayBuffer, bytes, []))) bytes = Uint8Array.from(bytes);
     try {
         return utf8Decode(bytes, true);
     } catch (error) {

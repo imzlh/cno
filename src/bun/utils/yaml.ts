@@ -1,11 +1,10 @@
-import { sanitizeSurrogates, utf8Decode } from '../../utils/bytes';
+import { arrayBufferViewBytes, rawBufferByteLength, sanitizeSurrogates, utf8Decode } from '../../utils/bytes';
 import { blobBytesOf } from '../blob-intrinsics';
 import { isBunFile } from '../file';
 import { parseDocuments } from './vendor/yaml-parser';
 
 const engine = import.meta.use('engine');
 
-type BrandGetter<T> = (this: unknown) => T;
 type ParsedNode = {
     [key: symbol]: symbol;
     value?: any;
@@ -22,17 +21,8 @@ const nodeType = Symbol.for('yaml.node.type');
 const scalarType = Symbol.for('yaml.scalar');
 const aliasType = Symbol.for('yaml.alias');
 const sequenceType = Symbol.for('yaml.seq');
-const arrayBufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get! as BrandGetter<number>;
-const sharedBufferLength = typeof SharedArrayBuffer === 'function'
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')!.get as BrandGetter<number>
-    : undefined;
 const typedPrototype = Object.getPrototypeOf(Uint8Array.prototype);
-const typedBuffer = Object.getOwnPropertyDescriptor(typedPrototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const typedOffset = Object.getOwnPropertyDescriptor(typedPrototype, 'byteOffset')!.get! as BrandGetter<number>;
-const typedLength = Object.getOwnPropertyDescriptor(typedPrototype, 'byteLength')!.get! as BrandGetter<number>;
-const dataBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const dataOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get! as BrandGetter<number>;
-const dataLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get! as BrandGetter<number>;
+const typedBuffer = Object.getOwnPropertyDescriptor(typedPrototype, 'buffer')!.get!;
 const isView = ArrayBuffer.isView;
 const numberValue = Number.prototype.valueOf;
 const stringValue = String.prototype.valueOf;
@@ -47,34 +37,16 @@ function decodeInput(input: unknown): string {
     const blob = blobBytesOf(input);
     if (blob !== undefined) return utf8Decode(blob);
     if (input !== null && typeof input === 'object') {
-        let buffer: ArrayBufferLike;
-        let offset = 0;
-        let length: number;
-        let shared = false;
+        let bytes: Uint8Array;
         if (isView(input)) {
-            try {
-                const data = engine.isDataView(input);
-                buffer = Reflect.apply(data ? dataBuffer : typedBuffer, input, []);
-                offset = Reflect.apply(data ? dataOffset : typedOffset, input, []);
-                length = Reflect.apply(data ? dataLength : typedLength, input, []);
-            } catch {
-                return '';
-            }
-            if (sharedBufferLength) {
-                try { Reflect.apply(sharedBufferLength, buffer, []); shared = true; } catch {}
-            }
+            bytes = arrayBufferViewBytes(input);
         } else {
-            try {
-                length = Reflect.apply(arrayBufferLength, input, []);
-            } catch {
-                if (!sharedBufferLength) return sanitizeSurrogates(`${input}`);
-                try { length = Reflect.apply(sharedBufferLength, input, []); shared = true; }
-                catch { return sanitizeSurrogates(`${input}`); }
-            }
-            buffer = input as ArrayBufferLike;
+            const length = rawBufferByteLength(input);
+            if (length === undefined) return sanitizeSurrogates(`${input}`);
+            bytes = length === 0 ? emptyBytes : new Uint8Array(input as ArrayBufferLike, 0, length);
         }
-        const bytes = length === 0 ? emptyBytes : new Uint8Array(buffer, offset, length);
-        return utf8Decode(shared ? Uint8Array.from(bytes) : bytes);
+        if (!engine.isArrayBuffer(Reflect.apply(typedBuffer, bytes, []))) bytes = Uint8Array.from(bytes);
+        return utf8Decode(bytes);
     }
     return sanitizeSurrogates(`${input}`);
 }
