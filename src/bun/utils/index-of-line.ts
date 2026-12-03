@@ -1,21 +1,12 @@
+import { arrayBufferViewBytes, rawBufferByteLength } from '../../utils/array-buffer';
+
 /**
  * Byte index of the first LF (0x0a) at or after `offset`, or -1 when none exists.
  * Accepts an ArrayBuffer or any ArrayBuffer view, and reads the view's bytes only.
  */
 const arrayBufferIsView = ArrayBuffer.isView;
-const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get!;
-const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'function'
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get
-    : undefined;
 const Uint8ArrayConstructor = Uint8Array;
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
 const typedArrayIndexOf = Uint8Array.prototype.indexOf;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
 const emptyBytes = new Uint8ArrayConstructor();
 
 function invalidBuffer(): never {
@@ -23,44 +14,6 @@ function invalidBuffer(): never {
         new TypeError('buffer must be an ArrayBuffer or ArrayBufferView'),
         { code: 'ERR_INVALID_ARG_TYPE' },
     );
-}
-
-function rawBufferByteLength(value: unknown): number | undefined {
-    try {
-        return Reflect.apply(arrayBufferByteLength, value, []);
-    } catch {
-        if (!sharedArrayBufferByteLength) return undefined;
-        try {
-            return Reflect.apply(sharedArrayBufferByteLength, value, []);
-        } catch {
-            return undefined;
-        }
-    }
-}
-
-function viewBytes(value: ArrayBufferView): Uint8Array {
-    let backing: ArrayBufferLike;
-    try {
-        backing = Reflect.apply(typedArrayBuffer, value, []);
-        const byteOffset = Reflect.apply(typedArrayByteOffset, value, []);
-        const byteLength = Reflect.apply(typedArrayByteLength, value, []);
-        return byteLength === 0 ? emptyBytes : new Uint8ArrayConstructor(backing, byteOffset, byteLength);
-    } catch {
-        try {
-            backing = Reflect.apply(dataViewBuffer, value, []);
-        } catch {
-            return invalidBuffer();
-        }
-    }
-
-    try {
-        const byteOffset = Reflect.apply(dataViewByteOffset, value, []);
-        const byteLength = Reflect.apply(dataViewByteLength, value, []);
-        return byteLength === 0 ? emptyBytes : new Uint8ArrayConstructor(backing, byteOffset, byteLength);
-    } catch {
-        // Bun treats a detached or out-of-bounds DataView as an empty window.
-        return emptyBytes;
-    }
 }
 
 function toNumberPrimitive(value: unknown): unknown {
@@ -120,7 +73,7 @@ export const indexOfLine = (
     // window afterwards so length-tracking and out-of-bounds views match Bun.
     const numeric = numericOffset(offset);
     const bytes = isView
-        ? viewBytes(buffer as ArrayBufferView)
+        ? arrayBufferViewBytes(buffer as ArrayBufferView)
         : (() => {
             const byteLength = rawBufferByteLength(buffer)!;
             return byteLength === 0 ? emptyBytes : new Uint8ArrayConstructor(buffer as ArrayBufferLike);

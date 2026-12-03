@@ -2,7 +2,7 @@
 
 import { Readable, Writable, type Duplex } from '../stream';
 import { addReadableLength, decoderBytes, flowReadable, scheduleReadableEmit, scheduleReadableFlow, subtractReadableLength } from '../stream/_shared';
-import { viewToUint8Array } from '../_internal/buffer';
+import { decodeUtf16le, viewToUint8Array } from '../_internal/buffer';
 import { Buffer } from '../buffer';
 import { nativeSignalFromNumber, nodeNativeSignalNumber, unknownSignalError } from '../_internal/signals';
 export { flattenPrototype } from '../_internal/prototype';
@@ -128,16 +128,7 @@ export function transformSignal(signal?: string | number): CModuleSignals.Signal
 export function decodeOutput(bytes: Uint8Array, encoding: BufferEncoding): string {
     const normalized = encoding.toLowerCase().replace(/[-_]/g, '');
     if (normalized === 'utf8') return engine.decodeString(bytes);
-    if (normalized === 'utf16le' || normalized === 'ucs2') {
-        const len = bytes.byteLength & ~1;
-        if (len === 0) return '';
-        if ((bytes.byteOffset & 1) === 0) {
-            return engine.decodeU16String(new Uint16Array(bytes.buffer, bytes.byteOffset, len >>> 1));
-        }
-        const copy = new Uint8Array(len);
-        copy.set(bytes.subarray(0, len));
-        return engine.decodeU16String(copy.buffer);
-    }
+    if (normalized === 'utf16le' || normalized === 'ucs2') return decodeUtf16le(bytes);
     return Buffer.from(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength).toString(encoding);
 }
 
