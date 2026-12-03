@@ -4,6 +4,7 @@
  */
 
 import process from '../process';
+import type { InspectOptions } from '../util/mod';
 import { format as utilFormat, formatWithOptions as utilFormatWithOptions, inspect as utilInspect } from '../util/mod';
 
 const nativeConsole = import.meta.use('console');
@@ -13,24 +14,8 @@ interface ConsoleOptions {
     stderr?: NodeJS.WritableStream;
     ignoreErrors?: boolean;
     colorMode?: boolean | 'auto';
-    inspectOptions?: ImportInspectOptions;
+    inspectOptions?: InspectOptions;
     groupIndentation?: number;
-}
-
-/** Node forwards this object verbatim to util.formatWithOptions/inspect. */
-interface ImportInspectOptions {
-    showHidden?: boolean;
-    depth?: number | null;
-    colors?: boolean;
-    customInspect?: boolean;
-    showProxy?: boolean;
-    maxArrayLength?: number | null;
-    maxStringLength?: number | null;
-    breakLength?: number;
-    compact?: boolean | number;
-    sorted?: boolean | ((a: string, b: string) => number);
-    getters?: boolean | 'get' | 'set';
-    numericSeparator?: boolean;
 }
 
 /** Node says "property" for a dotted path and "argument" otherwise. */
@@ -90,12 +75,12 @@ function incompatibleOptionPair(): never {
     throw err;
 }
 
-function buildOutput(args: unknown[], inspectOptions?: ImportInspectOptions): string {
+function buildOutput(args: unknown[], inspectOptions?: InspectOptions): string {
     // Node formats every console message through the instance's inspectOptions
     // (formatWithOptions), not a bare format() — otherwise `new Console({stdout,
     // inspectOptions:{depth:0}}).log(o)` silently ignores depth/compact/sorted.
     if (inspectOptions && Object.keys(inspectOptions).length > 0) {
-        return utilFormatWithOptions(inspectOptions as never, ...args);
+        return utilFormatWithOptions(inspectOptions, ...args);
     }
     return utilFormat(...args);
 }
@@ -177,7 +162,7 @@ class ConsoleImpl {
     private _groupIndentation!: number;
     private _timers!: Map<string, number>;
     private _counters!: Map<string, number>;
-    private _inspectOptions!: ImportInspectOptions | undefined;
+    private _inspectOptions!: InspectOptions | undefined;
     private _colorMode!: boolean | 'auto';
 
     constructor(stdout: NodeJS.WritableStream, stderr?: NodeJS.WritableStream, ignoreErrors?: boolean);
@@ -187,7 +172,7 @@ class ConsoleImpl {
         let errStream: NodeJS.WritableStream;
         let ignore: boolean;
         let indentation: number;
-        let inspectOptions: ImportInspectOptions | undefined;
+        let inspectOptions: InspectOptions | undefined;
         let colorMode: boolean | 'auto' = 'auto';
 
         if (typeof stdoutOrOptions === 'object' && stdoutOrOptions !== null && 'stdout' in stdoutOrOptions) {
@@ -256,7 +241,7 @@ class ConsoleImpl {
      * a non-TTY sink gets no `colors` key at all. Node caches the answer by
      * mutating the caller's inspectOptions; mirrored so the side effect matches.
      */
-    private _optionsFor(stream: NodeJS.WritableStream): ImportInspectOptions {
+    private _optionsFor(stream: NodeJS.WritableStream): InspectOptions {
         let color: boolean | undefined;
         if (this._colorMode === 'auto') {
             const s = stream as unknown as { isTTY?: boolean; getColorDepth?: () => number };
@@ -339,14 +324,14 @@ class ConsoleImpl {
         this._write(this._stdout, this._out(args));
     }
 
-    dir(obj: unknown, options?: ImportInspectOptions): void {
+    dir(obj: unknown, options?: InspectOptions): void {
         // customInspect:false is node's *default* here, not a forced value -- an
         // explicit console.dir(o, {customInspect: true}) must still win.
         this._write(this._stdout, this._groupIndent + utilInspect(obj, {
             customInspect: false,
             ...this._optionsFor(this._stdout),
             ...options,
-        } as never));
+        }));
     }
 
     dirxml(...args: unknown[]): void {
@@ -390,7 +375,7 @@ class ConsoleImpl {
                 Object.keys(value as object).length > 2 ? -1 : 0;
             return utilInspect(value, {
                 depth, maxArrayLength: 3, breakLength: Infinity, ...resolved,
-            } as never);
+            });
         };
     }
 
