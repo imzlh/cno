@@ -392,10 +392,10 @@ const hmacAlgorithms = new Map<string, (key: Uint8Array, data: Uint8Array) => Ar
     ['blake2s256', (key, data) => crypto.hmacBlake2s256(key, data)],
 ]);
 
-export function oneShotHmac(algorithm: string, key: Uint8Array, data: Uint8Array): ArrayBuffer {
-    const hmac = hmacAlgorithms.get(normalizeHashAlgorithm(algorithm));
+export function resolveHmacAlgorithm(algorithm: string, normalized = normalizeHashAlgorithm(algorithm)): (key: Uint8Array, data: Uint8Array) => ArrayBuffer {
+    const hmac = hmacAlgorithms.get(normalized);
     if (!hmac) throw new Error(`Unsupported HMAC algorithm: ${algorithm}`);
-    return hmac(key, data);
+    return hmac;
 }
 
 export function isSupportedHmacAlgorithm(algorithm: string): boolean {

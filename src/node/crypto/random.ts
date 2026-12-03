@@ -1,4 +1,4 @@
-import { normalizeHashAlgorithm, oneShotHmac, toBuffer } from './helpers';
+import { normalizeHashAlgorithm, resolveHmacAlgorithm, toBuffer } from './helpers';
 import { Buffer } from '../buffer';
 import type { BinaryInput } from './types';
 import { asError, assertCallback, withCode } from './errors';
@@ -28,6 +28,19 @@ function assertDigestArg(digest: unknown): asserts digest is string {
     if (typeof digest !== 'string') {
         throw invalidArgType(`The "digest" argument must be of type string. Received ${digest === undefined ? 'undefined' : typeof digest}`);
     }
+}
+
+function deferBufferResult(operation: () => Buffer, callback: (err: Error | null, result: Buffer) => void): void {
+    queueMicrotask(() => {
+        let result: Buffer;
+        try {
+            result = operation();
+        } catch (err) {
+            callback(asError(err), Buffer.alloc(0));
+            return;
+        }
+        callback(null, result);
+    });
 }
 
 export interface ScryptOptions {
@@ -240,16 +253,7 @@ export function pbkdf2(password: ArrayBuffer | Uint8Array | string, salt: ArrayB
     assertDigestArg(digest);
     validatePbkdf2Params(iterations, keylen);
     if (!isSupportedPbkdf2Digest(digest)) throw invalidDigest(digest);
-    queueMicrotask(() => {
-        let result: Buffer;
-        try {
-            result = pbkdf2Sync(password, salt, iterations, keylen, digest);
-        } catch (err) {
-            callback(asError(err), Buffer.alloc(0));
-            return;
-        }
-        callback(null, result);
-    });
+    deferBufferResult(() => pbkdf2Sync(password, salt, iterations, keylen, digest), callback);
 }
 
 function isSupportedPbkdf2Digest(digest: string): boolean {
@@ -314,6 +318,7 @@ function pbkdf2Digest(
 
     const blocks = Math.ceil(keylen / hashLen);
     const out = new Uint8Array(blocks * hashLen);
+    const hmac = resolveHmacAlgorithm(digest, digest);
 
     for (let block = 1; block <= blocks; block++) {
         const input = new Uint8Array(saltBytes.length + 4);
@@ -323,10 +328,10 @@ function pbkdf2Digest(
         input[input.length - 2] = (block >>> 8) & 0xff;
         input[input.length - 1] = block & 0xff;
 
-        let u = new Uint8Array(oneShotHmac(digest, passwordBuf, input));
+        let u = new Uint8Array(hmac(passwordBuf, input));
         const t = new Uint8Array(u);
         for (let i = 1; i < iterations; i++) {
-            u = new Uint8Array(oneShotHmac(digest, passwordBuf, u));
+            u = new Uint8Array(hmac(passwordBuf, u));
             for (let j = 0; j < hashLen; j++) t[j] ^= u[j];
         }
         out.set(t, (block - 1) * hashLen);
@@ -382,16 +387,7 @@ export function scrypt(
     parseScryptKeylen(keylen);
     parseScryptOptions(options);
 
-    queueMicrotask(() => {
-        let result: Buffer;
-        try {
-            result = scryptSync(password, salt, keylen, options);
-        } catch (err) {
-            callback(asError(err), Buffer.alloc(0));
-            return;
-        }
-        callback(null, result);
-    });
+    deferBufferResult(() => scryptSync(password, salt, keylen, options), callback);
 }
 
 export function scryptSync(
@@ -512,17 +508,11 @@ export function randomBytes(size: number, callback?: (err: Error | null, buf: Bu
     }
 
     if (callback !== undefined) {
-        queueMicrotask(() => {
-            let result: Buffer;
-            try {
-                result = Buffer.allocUnsafe(length);
-                crypto.randomFill(result);
-            } catch (err) {
-                callback(asError(err), Buffer.alloc(0));
-                return;
-            }
-            callback(null, result);
-        });
+        deferBufferResult(() => {
+            const result = Buffer.allocUnsafe(length);
+            crypto.randomFill(result);
+            return result;
+        }, callback);
         return;
     }
 

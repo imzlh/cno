@@ -1,6 +1,6 @@
 import { Transform, type TransformOptions } from '../stream';
 import type { BinaryInput, Hash, Hmac, KeyInput } from './types';
-import { toBuffer, encodeOutput, concatBuffers, normalizeHashAlgorithm, oneShotHmac, isSupportedHmacAlgorithm, getKeyBytes } from './helpers';
+import { toBuffer, encodeOutput, concatBuffers, normalizeHashAlgorithm, resolveHmacAlgorithm, isSupportedHmacAlgorithm, getKeyBytes } from './helpers';
 import { createDigestAlreadyCalledError, asError } from './errors';
 
 /** Hash and Hmac: the Transform-based classes plus the one-shot native wrappers. */
@@ -175,7 +175,7 @@ export function createHmac(algorithm: string, key: KeyInput, options?: Transform
         if (a === 'sha512') return new HmacImpl(crypto.createHmacSha512(keyBuf), options);
     }
 
-    return new HmacImpl(bufferedDigest(data => oneShotHmac(algorithm, keyBuf, data)), options);
+    return new HmacImpl(bufferedDigest(data => resolveHmacAlgorithm(algorithm)(keyBuf, data)), options);
 }
 
 // hmac - one-shot HMAC
@@ -183,7 +183,7 @@ export function createHmac(algorithm: string, key: KeyInput, options?: Transform
 export function hmac(algorithm: string, key: ArrayBuffer | Uint8Array | string, data: ArrayBuffer | Uint8Array | string, outputEncoding?: string): Uint8Array | string {
     const keyBuf = toBuffer(key);
     const dataBuf = toBuffer(data);
-    const result = oneShotHmac(algorithm, keyBuf, dataBuf);
+    const result = resolveHmacAlgorithm(algorithm)(keyBuf, dataBuf);
     return encodeOutput(result, outputEncoding);
 }
 
