@@ -59,8 +59,6 @@ type ZlibHandle = ZlibDeflateHandle | ZlibInflateHandle;
 
 export type { ZlibHandleBase, ZlibDeflateHandle, ZlibInflateHandle, ZlibHandle };
 
-// Direction is fixed when the handle is created, so dispatch on the handle
-// itself rather than on the separately tracked `state.compress` flag.
 function isDeflateHandle(handle: ZlibHandle): handle is ZlibDeflateHandle {
     return typeof handle.deflate === 'function';
 }
@@ -98,7 +96,6 @@ export function toTransformOptions(o?: ZlibOptions & TransformOptions): Transfor
 }
 
 type ZlibStreamState = {
-    compress: boolean;
     // codec for decompressors; undefined for compressors
     kind?: DecompressKind;
     // flush mode requested on each feed
@@ -119,7 +116,7 @@ type ZlibStreamState = {
 
 export const zlibStreamStates = new WeakMap<object, ZlibStreamState>();
 
-function configureZlibStream(stream: object, compress: boolean, options?: ZlibOptions, kind?: DecompressKind): void {
+function configureZlibStream(stream: object, options?: ZlibOptions, kind?: DecompressKind): void {
     // Node's ZlibBase records the requested level/strategy on the stream itself;
     // they are observable as `_level` / `_strategy` (v24.18.0 reports -1 / 0 by
     // default), so mirror them rather than leaving them undefined.
@@ -128,7 +125,6 @@ function configureZlibStream(stream: object, compress: boolean, options?: ZlibOp
         _strategy: options?.strategy ?? DEFAULT_STRATEGY,
     });
     zlibStreamStates.set(stream, {
-        compress,
         kind,
         flush: options?.flush ?? NO_FLUSH,
         finishFlush: options?.finishFlush ?? FINISH,
@@ -341,7 +337,7 @@ function defineZlibConstructor<T extends NodeZlibTransform>(
         target._handle = createHandle(options);
         // Native handles use finalizers; Node consumers still expect _handle.close().
         target._handle.close ??= () => {};
-        configureZlibStream(target, isDeflateHandle(target._handle), options, kind);
+        configureZlibStream(target, options, kind);
         return target;
     } as ZlibConstructor<T>;
     Object.defineProperty(Constructor, 'name', { value: name, configurable: true });

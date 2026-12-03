@@ -1,6 +1,3 @@
-// `brotli` is an optional native module, so the lookup tolerates null and a
-// throwing `use()`. `nativeBrotli` must stay a single lazily-resolved binding.
-
 import { Transform, TransformOptions } from '../stream';
 import {
     asError,
@@ -29,16 +26,8 @@ import {
 } from './streams';
 import { wrapCallback, type SyncFn } from './sync';
 
-type BrotliNative = {
-    available?: boolean;
-    compress?: (input: Uint8Array, options?: CModuleBrotli.CompressOptions) => Uint8Array;
-    decompress?: (input: Uint8Array, options?: CModuleBrotli.DecompressOptions) => Uint8Array;
-    createCompress?: (options?: CModuleBrotli.CompressOptions) => CModuleBrotli.BrotliCompress;
-    createDecompress?: (options?: CModuleBrotli.DecompressOptions) => CModuleBrotli.BrotliDecompress;
-};
-// brotli is an optional native module (built with libbrotli); `use()` types it
-// as `| null` for that reason, so tolerate both null and a throwing lookup.
-let nativeBrotli: BrotliNative = {};
+// Optional native lookup may return null or throw.
+let nativeBrotli: Partial<Pick<typeof CModuleBrotli, 'compress' | 'decompress' | 'createCompress' | 'createDecompress'>> = {};
 try { nativeBrotli = import.meta.use('brotli') ?? {}; } catch { /* unavailable */ }
 
 function finishTransform(cb: TransformCallback, operation: () => Buffer): void {
