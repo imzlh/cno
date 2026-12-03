@@ -317,7 +317,6 @@ class BunSocketImpl implements BunSocket {
     readonly #allowHalfOpen: boolean;
     #writeEnded = false;
     #writeClosed = false;
-    #readCancelled = false;
     #closed = false;
     #closeWhenDrained = false;
     #pendingWrites = 0;
@@ -390,7 +389,7 @@ class BunSocketImpl implements BunSocket {
 
     get readyState(): -2 | -1 | 0 | 1 | 2 {
         if (this.#closed) return -1;
-        if (this.#writeEnded || this.#readCancelled) return -2;
+        if (this.#writeEnded) return -2;
         return this.#conn ? 1 : 0;
     }
 
@@ -419,7 +418,8 @@ class BunSocketImpl implements BunSocket {
         const bytes = writeBytes(data, byteOffset, byteLength);
         this.#pendingWrites++;
         try {
-            this.#writer().write(bytes).then(
+            if (!this.#writeWriter) this.#writeWriter = this.#conn.writable.getWriter();
+            this.#writeWriter.write(bytes).then(
                 () => {
                     this.#pendingWrites--;
                     if (this.#pendingWrites === 0) {
@@ -460,8 +460,7 @@ class BunSocketImpl implements BunSocket {
             // The host read-cancel closes the whole pipe, so stopping the read
             // side terminates the connection here; a documented Bun deviation.
             // The close event still fires, matching Bun's close contract.
-            if (!this.#conn || this.#readCancelled || this.#closed) return;
-            this.#readCancelled = true;
+            if (!this.#conn || this.#closed) return;
             this.#markClosed();
             this.#invoke('close');
             void this.#conn.readable.cancel().catch(() => {});
@@ -475,7 +474,6 @@ class BunSocketImpl implements BunSocket {
 
     terminate(): void {
         if (this.#closed) return;
-        this.#readCancelled = true;
         this.#markClosed();
         this.#invoke('close');
         void this.#conn?.readable.cancel().catch(() => {});
@@ -532,11 +530,6 @@ class BunSocketImpl implements BunSocket {
         if (hasHandshake) this.#invoke('open');
     }
 
-    #writer(): WritableStreamDefaultWriter<Uint8Array> {
-        if (!this.#writeWriter) this.#writeWriter = this.#conn!.writable.getWriter();
-        return this.#writeWriter;
-    }
-
     /**
      * Sends FIN once buffered writes settle. The stream writer's close()
      * closes the whole pipe in both directions, so the write half-close goes
@@ -561,7 +554,7 @@ class BunSocketImpl implements BunSocket {
             }
             // A local cancel (shutdown(true)/terminate) ends the loop too; the
             // end event is reserved for the peer's FIN.
-            if (this.#closed || this.#readCancelled) return;
+            if (this.#closed) return;
             this.#invoke('end');
             if (!this.#allowHalfOpen) this.#closeAfterStream();
         } catch (error) {

@@ -96,16 +96,12 @@ export class SQLiteError extends Error {
     }
 }
 
-function sqliteCode(errno: number): string | undefined {
-    return SQLITE_ERROR_NAMES[errno] ?? SQLITE_ERROR_NAMES[errno & 0xff];
-}
-
 function toSQLiteError(error: unknown): unknown {
     if (error instanceof SQLiteError || !(error instanceof Error)) return error;
     const errno = (error as { errno?: unknown }).errno;
     if (typeof errno !== 'number') return error;
 
-    const converted = new SQLiteError(error.message, errno, sqliteCode(errno));
+    const converted = new SQLiteError(error.message, errno, SQLITE_ERROR_NAMES[errno] ?? SQLITE_ERROR_NAMES[errno & 0xff]);
     converted.stack = error.stack;
     return converted;
 }
@@ -120,10 +116,6 @@ function nativeCall<T>(fn: () => T): T {
 
 function closedError(): SQLiteError {
     return new SQLiteError('Database has closed', 0, 'ERR_SQLITE_CONNECTION_CLOSED');
-}
-
-function finalizedError(databaseClosed: boolean): Error {
-    return new Error(databaseClosed ? 'Database has closed' : 'Statement has finalized');
 }
 
 function unsupported(name: string): never {
@@ -494,8 +486,7 @@ export class Statement<ReturnType = unknown> {
     }
 
     *#iterate(...args: unknown[]): IterableIterator<ReturnType> {
-        const rows = this.#all(...args);
-        yield* rows;
+        yield* this.#all(...args);
     }
 
     [Symbol.iterator](): IterableIterator<ReturnType> {
@@ -567,7 +558,7 @@ export class Statement<ReturnType = unknown> {
     }
 
     #assertUsable(): void {
-        if (this.#finalized) throw finalizedError(this.#finalizedByDatabase);
+        if (this.#finalized) throw new Error(this.#finalizedByDatabase ? 'Database has closed' : 'Statement has finalized');
     }
 
     #normalizeArgs(args: unknown[]): NativeParams | undefined {
