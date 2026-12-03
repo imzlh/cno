@@ -15,7 +15,6 @@ import {
     setReadableEncoding,
     addReadableLength,
     asError,
-    collectReadableToArray,
     createInvalidChunkError,
     createNullWriteError,
     decoderBytes,
@@ -366,10 +365,6 @@ Object.defineProperty(Readable.prototype, 'closed', {
     enumerable: false,
     configurable: true,
 });
-
-Readable.prototype.toArray = function toArray(this: Readable): Promise<unknown[]> {
-    return collectReadableToArray(this);
-};
 
 Readable.prototype[Symbol.asyncIterator] = function asyncIterator(this: Readable): AsyncIterableIterator<unknown> {
     const readable = this;

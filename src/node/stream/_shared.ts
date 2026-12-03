@@ -579,43 +579,6 @@ export function queueSynchronousWriteCallbacks(stream: Writable, callbacks: Arra
     });
 }
 
-export function collectReadableToArray(stream: Readable | Duplex): Promise<unknown[]> {
-    const chunks: unknown[] = [];
-    return new Promise((resolve, reject) => {
-        const cleanup = () => {
-            stream.removeListener('data', onData);
-            stream.removeListener('end', onEnd);
-            stream.removeListener('error', onError);
-        };
-        const onData = (chunk: unknown) => {
-            chunks.push(chunk);
-        };
-        const onEnd = () => {
-            cleanup();
-            resolve(chunks);
-        };
-        const onError = (error: Error) => {
-            cleanup();
-            reject(error);
-        };
-
-        stream.on('data', onData);
-        stream.once('end', onEnd);
-        stream.once('error', onError);
-        if (stream.readableEnded || stream._readableState?.endEmitted) {
-            cleanup();
-            resolve(chunks);
-            return;
-        }
-        stream.resume();
-        if ('_duplexReadAndResolve' in stream && typeof stream._duplexReadAndResolve === 'function') {
-            stream._duplexReadAndResolve();
-        } else if ('_readAndResolve' in stream && typeof stream._readAndResolve === 'function') {
-            stream._readAndResolve();
-        }
-    });
-}
-
 export function getDefaultHighWaterMark(objectMode: boolean): number {
     return defaultHighWaterMark(Boolean(objectMode));
 }

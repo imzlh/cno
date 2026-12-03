@@ -11,7 +11,6 @@ import {
     setReadableEncoding,
     addReadableLength,
     asError,
-    collectReadableToArray,
     createInvalidChunkError,
     decoderBytes,
     defaultHighWaterMark,
@@ -265,10 +264,6 @@ Duplex.fromSource = function fromSource(source: Iterable<unknown> | AsyncIterabl
         return duplex;
     }
     return new Duplex();
-};
-
-Duplex.prototype.toArray = function toArray(this: Duplex): Promise<unknown[]> {
-    return collectReadableToArray(this);
 };
 
 Duplex.prototype.destroy = function destroy(this: Duplex, error?: Error | null): Duplex {
