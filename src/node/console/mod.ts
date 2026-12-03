@@ -107,26 +107,6 @@ function formatDuration(ms: number): string {
     return `${ms.toFixed(3)}ms`;
 }
 
-/**
- * Builds the console write callback. Mirrors Node's console error handler: when the
- * failure arrives asynchronously the noop parked around the synchronous `write()`
- * call has already been removed, so re-park one to absorb the pending `'error'`
- * emission instead of letting it surface as an unhandled error/rejection.
- * The stream is captured explicitly — a write callback gets no reliable `this`.
- */
-function makeConsoleWriteCallback(stream: {
-    once?: (event: string, fn: () => void) => unknown;
-    listenerCount?: (event: string) => number;
-}): (err?: Error | null) => void {
-    return (err?: Error | null): void => {
-        if (!err || typeof stream.once !== 'function') return;
-        try {
-            if (typeof stream.listenerCount === 'function' && stream.listenerCount('error') > 0) return;
-            stream.once('error', absorbStreamError);
-        } catch { /* nothing further we can do from a console write */ }
-    };
-}
-
 function absorbStreamError(): void { /* intentionally empty */ }
 
 /**
@@ -294,7 +274,13 @@ class ConsoleImpl {
         if (parkedNoop) emitter.once!('error', absorbStreamError);
         try {
             // The callback receives the async failure instead of it going unhandled.
-            stream.write(payload, makeConsoleWriteCallback(emitter));
+            stream.write(payload, (err?: Error | null): void => {
+                if (!err || typeof emitter.once !== 'function') return;
+                try {
+                    if (typeof emitter.listenerCount === 'function' && emitter.listenerCount('error') > 0) return;
+                    emitter.once('error', absorbStreamError);
+                } catch { }
+            });
         } catch { /* console is a debugging aid; it must not throw here */ } finally {
             if (parkedNoop) emitter.removeListener!('error', absorbStreamError);
         }
