@@ -1,3 +1,5 @@
+import { rawBufferByteLength } from '../../utils/array-buffer';
+
 const fs = import.meta.use('fs');
 const os = import.meta.use('os');
 const engine = import.meta.use('engine');
@@ -8,10 +10,6 @@ const MAX_PSS_KIB = Math.floor(Number.MAX_SAFE_INTEGER / KIB);
 
 const Uint8ArrayConstructor = Uint8Array;
 const Uint16ArrayConstructor = Uint16Array;
-const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get!;
-const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'function'
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get
-    : undefined;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
 const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
 const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
@@ -50,11 +48,6 @@ function slotValue(getter: Getter | undefined, value: unknown): number | undefin
     } catch {
         return undefined;
     }
-}
-
-function rawBufferByteLength(value: unknown): number | undefined {
-    return slotValue(arrayBufferByteLength, value)
-        ?? slotValue(sharedArrayBufferByteLength, value);
 }
 
 function typedArrayTag(value: unknown): string {
