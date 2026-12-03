@@ -1,23 +1,13 @@
 // A read before the module loads returns a forwarding stand-in and starts the
 // load; writes to a pending accessor replace it with a data property.
 
-export type LazyKind = 'fn' | 'ctor' | 'prototype' | 'instance' | 'props' | 'deferred';
-
-/** A member of a `props` / `deferred` stand-in and how it forwards. */
-export interface LazyMemberSpec {
-    name: string;
-    kind: Exclude<LazyKind, 'props' | 'instance'>;
-}
+export type LazyKind = 'fn' | 'ctor' | 'prototype';
 
 export interface LazySpec {
     name: string;
     kind: LazyKind;
-    /** `props` / `deferred`: the keys the stand-in object exposes. */
-    members?: readonly LazyMemberSpec[];
     /** `prototype`: the final prototype object, known before the module loads. */
     finalPrototype?: object;
-    /** Classes the loaders of other layers extend; see below. */
-    extendsOf?: 'HttpServer';
 }
 
 export type LazyLoader = () => Promise<ReadonlyMap<string, unknown>>;
@@ -107,16 +97,6 @@ function standIn(owner: object, name: string, spec: LazySpec): unknown {
             const shared = sharedPrototype(name);
             return forwardingClass(owner, name, shared.proto);
         }
-        case 'instance':
-            return undefined;
-        case 'props':
-        case 'deferred': {
-            const out: Record<string, unknown> = {};
-            for (const member of spec.members ?? []) {
-                out[member.name] = standIn(owner, member.name, { name: member.name, kind: member.kind });
-            }
-            return out;
-        }
     }
 }
 
@@ -136,12 +116,6 @@ function mirrorStatics(pending: unknown, value: unknown): void {
 
 /** Update saved stand-ins as soon as their exports become available. */
 function settleStandIn(pending: unknown, spec: LazySpec, values: ReadonlyMap<string, unknown>): void {
-    if (spec.kind === 'props' || spec.kind === 'deferred') {
-        for (const member of spec.members ?? []) {
-            settleStandIn((pending as Record<string, unknown>)[member.name], member, values);
-        }
-        return;
-    }
     const value = values.get(spec.name);
     if (typeof pending !== 'function' || typeof value !== 'function' || pending === value) return;
     if (spec.kind === 'ctor') {
