@@ -180,8 +180,10 @@ function pointerFromAddress(address: bigint): CModuleFFI.Pointer | null {
     return ffi.unsafe.fromAddress(address);
 }
 
-function normalizeInteger(type: CanonicalType, value: unknown): number | bigint {
+function toNativeScalarArgument(type: CanonicalType, value: unknown): unknown {
     switch (type) {
+        case 'void': return undefined;
+        case 'pointer': throw new TypeError('Internal FFI pointer conversion error');
         case 'i8': return (Number(value) << 24) >> 24;
         case 'u8': return Number(value) & 0xff;
         case 'i16': return (Number(value) << 16) >> 16;
@@ -190,23 +192,6 @@ function normalizeInteger(type: CanonicalType, value: unknown): number | bigint 
         case 'u32': return Number(value) >>> 0;
         case 'i64': return BigInt.asIntN(64, BigInt(value as bigint | number));
         case 'u64': return BigInt.asUintN(64, BigInt(value as bigint | number));
-        default: throw new TypeError('Internal FFI integer conversion error');
-    }
-}
-
-function toNativeScalarArgument(type: CanonicalType, value: unknown): unknown {
-    switch (type) {
-        case 'void': return undefined;
-        case 'pointer': throw new TypeError('Internal FFI pointer conversion error');
-        case 'i8':
-        case 'u8':
-        case 'i16':
-        case 'u16':
-        case 'i32':
-        case 'u32':
-        case 'i64':
-        case 'u64':
-            return normalizeInteger(type, value);
         default:
             return Number(value);
     }
@@ -273,16 +258,7 @@ function toNativeCallbackResult(type: CanonicalType, value: unknown): unknown {
         }
         return pointerFromAddress(value);
     }
-    if (type === 'void') return undefined;
-    if (
-        type === 'i8' || type === 'u8'
-        || type === 'i16' || type === 'u16'
-        || type === 'i32' || type === 'u32'
-        || type === 'i64' || type === 'u64'
-    ) {
-        return normalizeInteger(type, value);
-    }
-    return Number(value);
+    return toNativeScalarArgument(type, value);
 }
 
 function zeroNativeResult(type: CanonicalType): unknown {
