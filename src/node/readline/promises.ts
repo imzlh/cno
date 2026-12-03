@@ -11,8 +11,8 @@ export type PromisesInterface = BaseInterface & {
     question(query: string, options?: { signal?: AbortSignal }): Promise<string>;
 };
 
-/** Swaps in the promise form of `question` that Node exposes on this entry. */
-function promisifyQuestion(rl: PromisesInterface): PromisesInterface {
+export function createInterface(options: ReadLineOptions | NodeJS.ReadableStream): PromisesInterface {
+    const rl = new BaseInterface(options) as PromisesInterface;
     const baseQuestion = BaseInterface.prototype.question.bind(rl);
 
     rl.question = (query: string, options?: { signal?: AbortSignal }): Promise<string> => {
@@ -36,10 +36,6 @@ function promisifyQuestion(rl: PromisesInterface): PromisesInterface {
     };
 
     return rl;
-}
-
-export function createInterface(options: ReadLineOptions | NodeJS.ReadableStream): PromisesInterface {
-    return promisifyQuestion(new BaseInterface(options as ReadLineOptions) as PromisesInterface);
 }
 
 export const Interface = function Interface(this: unknown, options: ReadLineOptions | NodeJS.ReadableStream) {

@@ -38,10 +38,6 @@ interface UrlWithParsedQuery extends Omit<UrlWithStringQuery, 'query'> {
     query: ParsedQuery;
 }
 
-type MutableParsedUrl = Omit<UrlWithStringQuery, 'query'> & {
-    query: string | ParsedQuery | null;
-};
-
 type UrlObject = Partial<Omit<UrlWithStringQuery, 'query'>> & {
     query?: string | Record<string, unknown> | null;
 };
@@ -486,8 +482,8 @@ export function resolve(from: string, to: string): string {
         } catch {}
     }
     if (/^[a-z][a-z0-9.+-]*:/i.test(to) || to.startsWith('//')) return to;
-    const base = parse(from) as MutableParsedUrl;
-    const target = parse(to) as MutableParsedUrl;
+    const base = parse(from);
+    const target = parse(to);
     if (target.search && !target.pathname) {
         base.search = target.search;
         base.query = target.query;
