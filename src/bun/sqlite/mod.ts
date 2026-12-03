@@ -26,10 +26,6 @@ export type SQLQueryBindings = import('bun:sqlite').SQLQueryBindings | DataView 
 export type RunResult = Changes;
 
 const DEFAULT_QUERY_CACHE_SIZE = 20;
-const SQLITE_INT64_MODULUS = 1n << 64n;
-const SQLITE_INT64_SIGN = 1n << 63n;
-const SQLITE_INT64_MIN = -SQLITE_INT64_SIGN;
-const SQLITE_INT64_MAX = SQLITE_INT64_SIGN - 1n;
 
 const SQLITE_ERROR_NAMES: Record<number, string> = {
     0: 'SQLITE_OK',
@@ -157,15 +153,10 @@ function isBindingRecord(value: unknown): value is BindingRecord {
 }
 
 function normalizeBigInt(value: bigint, safeIntegers: boolean): bigint {
-    if (value >= SQLITE_INT64_MIN && value <= SQLITE_INT64_MAX) return value;
-    if (safeIntegers) {
+    const wrapped = BigInt.asIntN(64, value);
+    if (safeIntegers && wrapped !== value) {
         throw new RangeError('BigInt value is out of range for SQLite int64');
     }
-
-    // Bun keeps the low 64 bits when safeIntegers is disabled.
-    let wrapped = value % SQLITE_INT64_MODULUS;
-    if (wrapped < 0n) wrapped += SQLITE_INT64_MODULUS;
-    if (wrapped >= SQLITE_INT64_SIGN) wrapped -= SQLITE_INT64_MODULUS;
     return wrapped;
 }
 
