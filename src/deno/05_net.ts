@@ -338,7 +338,7 @@ class TlsConn implements Deno.TlsConn {
             this.$eof = true;
             this.pauseEncryptedRead();
             if (!this.$handshakeDone) this.$handshakeReject(error.Error(error.errno.EOF));
-            this.wakeWaiters();
+            this.wakeWaiters(this.$readWaiters, this.$tlsWaiters);
             if (this.$closing) this.finishClose();
             return;
         }
@@ -355,7 +355,7 @@ class TlsConn implements Deno.TlsConn {
         if (this.$handshakeDone && !this.$eof) {
             this.drainPlaintext();
         }
-        this.wakeTlsWaiters();
+        this.wakeWaiters(this.$tlsWaiters);
     }
 
     private drainPlaintext(): void {
@@ -371,22 +371,13 @@ class TlsConn implements Deno.TlsConn {
                 break;
             }
         }
-        this.wakeReadWaiters();
+        this.wakeWaiters(this.$readWaiters);
     }
 
-    private wakeReadWaiters(): void {
-        const waiters = this.$readWaiters.splice(0);
-        waiters.forEach(waiter => waiter.resolve());
-    }
-
-    private wakeTlsWaiters(): void {
-        const waiters = this.$tlsWaiters.splice(0);
-        waiters.forEach(waiter => waiter.resolve());
-    }
-
-    private wakeWaiters(): void {
-        this.wakeReadWaiters();
-        this.wakeTlsWaiters();
+    private wakeWaiters(...queues: PromiseWithResolvers<void>[][]): void {
+        for (const queue of queues) {
+            queue.splice(0).forEach(waiter => waiter.resolve());
+        }
     }
 
     private waitForTlsProgress(): Promise<void> {
@@ -401,7 +392,7 @@ class TlsConn implements Deno.TlsConn {
         this.$readError = err;
         if (!this.$handshakeDone) this.$handshakeReject(err);
         this.pauseEncryptedRead();
-        this.wakeWaiters();
+        this.wakeWaiters(this.$readWaiters, this.$tlsWaiters);
         if (this.$closing) this.finishClose();
     }
 
@@ -426,7 +417,7 @@ class TlsConn implements Deno.TlsConn {
         if (this.$closed || this.$closing) return;
         this.$closing = true;
         this.$eof = true;
-        this.wakeWaiters();
+        this.wakeWaiters(this.$readWaiters, this.$tlsWaiters);
         try {
             this.$pipe.shutdown();
             await this.output();
@@ -658,14 +649,11 @@ class Listener<T extends Deno.Conn, A extends Deno.Addr> implements Deno.Listene
     async *[Symbol.asyncIterator](): AsyncIterableIterator<T> {
         try {
             while (true) {
-                try {
-                    const conn = await this.accept();
-                    yield conn;
-                } catch (e) {
-                    if (this.$closed && e instanceof errors.BadResource) return;
-                    throw e;
-                }
+                yield await this.accept();
             }
+        } catch (e) {
+            if (this.$closed && e instanceof errors.BadResource) return;
+            throw e;
         } finally {
             this.close();
         }
