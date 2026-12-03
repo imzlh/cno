@@ -143,7 +143,7 @@ function applySockOpt(s: CModuleSocket.Socket, syscall: string, level: number, o
     try {
         s.setopt(level, option, value);
     } catch (err) {
-        throw normalizeSockOptError(err, syscall);
+        throw errnoError(sockErrCode(err, syscall), syscall);
     }
 }
 
@@ -197,10 +197,6 @@ function sockErrCode(err: unknown, syscall: string): string {
         if (mapped) return mapped;
     }
     return typeof normalized.code === 'string' ? normalized.code : 'UNKNOWN';
-}
-
-function normalizeSockOptError(err: unknown, syscall: string): NodeJS.ErrnoException {
-    return errnoError(sockErrCode(err, syscall), syscall);
 }
 
 /**
@@ -270,8 +266,6 @@ export interface Socket extends EventEmitter {
     _remoteAddress: AddressInfo | null;
     _recvBufferSize: number;
     _sendBufferSize: number;
-    _refd: boolean;
-    _init(): Promise<void>;
     _ensureBound(): Promise<void>;
     bind(port?: number, address?: string, callback?: () => void): this;
     bind(options: BindOptions, callback?: () => void): this;
@@ -329,7 +323,6 @@ function initSocket(self: Socket, type: 'udp4' | 'udp6', reuseAddr?: boolean, ip
     self._remoteAddress = null;
     self._recvBufferSize = 65536;
     self._sendBufferSize = 65536;
-    self._refd = true;
     self._type = type;
     self.type = type;
     self._reuseAddr = reuseAddr ?? false;
@@ -347,12 +340,6 @@ export const Socket: SocketConstructor = function Socket(this: unknown, type: 'u
 
 Object.setPrototypeOf(Socket, EventEmitter);
 Socket.prototype = Object.create(EventEmitter.prototype);
-
-Socket.prototype._init = async function _init(this: Socket): Promise<void> {
-    // The handle is created in the constructor; a closed socket must not be
-    // resurrected (Node reports ERR_SOCKET_DGRAM_NOT_RUNNING instead).
-    if (!this._handle) throw notRunning();
-};
 
 Socket.prototype.bind = function bind(this: Socket, portOrOptions?: number | BindOptions, addressOrCallback?: string | (() => void), callback?: () => void): Socket {
     healthCheck(this);
@@ -824,12 +811,10 @@ Socket.prototype.setSendBufferSize = function setSendBufferSize(this: Socket, si
 };
 
 Socket.prototype.ref = function ref(this: Socket): Socket {
-    this._refd = true;
     return this;
 };
 
 Socket.prototype.unref = function unref(this: Socket): Socket {
-    this._refd = false;
     return this;
 };
 
