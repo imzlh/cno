@@ -59,18 +59,6 @@ function toBodyChunkBytes(chunk: unknown, encodeString: (value: string) => Uint8
     throw new TypeError('The "chunk" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer');
 }
 
-function createAttachedSocketQuietly(
-    tcp: CModuleStreams.TCP | undefined,
-    owned?: HttpOwnedTransport,
-): Socket | null {
-    if (!tcp) return null;
-    try {
-        return createAttachedSocket(tcp, owned);
-    } catch {
-        return null;
-    }
-}
-
 /**
  * When `owned` is set HTTP core owns all I/O and the Socket is address/destroy
  * metadata only (no dual-write on the TCP); otherwise destroy may close the handle.
@@ -717,10 +705,6 @@ export class ServerImpl extends NetServer implements Server {
         });
     }
 
-    private markHttpSocketUpgraded(socket: Socket | null): void {
-        if (socket) this._httpUpgradedSockets.add(socket);
-    }
-
     /** Facade for a core-owned TCP; reused across keep-alive requests on the same handle. */
     private socketForCoreRequest(tcp: CModuleStreams.TCP, connection: HttpRequest['connection'], res: HttpResponse): Socket {
         const existing = this._httpSocketByTcp.get(tcp);
@@ -779,7 +763,7 @@ export class ServerImpl extends NetServer implements Server {
             let connectSocket: Socket | null = null;
             try {
                 connectSocket = Socket.fromUpgradeHandle(res.upgrade());
-                this.markHttpSocketUpgraded(nodeSocket);
+                if (nodeSocket) this._httpUpgradedSockets.add(nodeSocket);
                 this.emit('connect', incoming, connectSocket, new Uint8Array(0));
             } catch (err) {
             // Ownership moved to the Node socket once upgrade() succeeded.
@@ -791,7 +775,7 @@ export class ServerImpl extends NetServer implements Server {
         }
         const upgradeResult = emitNodeServerUpgrade(this, res, incoming);
         if (upgradeResult.handled) {
-            if (upgradeResult.upgraded) this.markHttpSocketUpgraded(nodeSocket);
+            if (upgradeResult.upgraded && nodeSocket) this._httpUpgradedSockets.add(nodeSocket);
             if (nodeSocket) this._httpActiveSockets.delete(nodeSocket);
             return;
         }
@@ -863,7 +847,12 @@ export class ServerImpl extends NetServer implements Server {
                 && 'setKeepAlive' in transport
                 ? transport as CModuleStreams.TCP
                 : undefined;
-            const clientSocket = createAttachedSocketQuietly(tcp);
+            let clientSocket: Socket | null = null;
+            if (tcp) {
+                try {
+                    clientSocket = createAttachedSocket(tcp);
+                } catch {}
+            }
             this.emit('clientError', err, clientSocket);
             return;
         }
