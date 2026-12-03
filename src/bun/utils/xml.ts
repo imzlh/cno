@@ -114,7 +114,7 @@ function xmlSource(input: unknown): string {
                 throw new SyntaxError('XML Parse error: Encoding conflicts with byte-order mark');
             }
             try {
-                if (little || big) source = new text.Decoder(little ? 'UTF-16LE' : 'UTF-16BE', { fatal: true }).decode(bytes);
+                if (little || big) source = head;
                 else if (encoding && latin1Encodings.has(encoding)) source = algorithm.latin1DecodeLoose(bytes);
                 else source = utf8Decode(bytes, true);
             } catch {
