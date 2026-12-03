@@ -6,7 +6,7 @@ import path from '../path';
 const { join } = path;
 import { fileURLToPath } from '../url';
 import { Buffer } from '../buffer';
-import { arrayBufferBackedBytes, base64ToBytes, concatChunks, hexToBytes } from '../_internal/buffer';
+import { arrayBufferBackedBytes, base64ToBytes, concatChunks, decodeUtf16le, hexToBytes } from '../_internal/buffer';
 import { withCode } from '../_internal/errors';
 
 import { nsfs, nsasfs, sysPath } from './syspath';
@@ -257,16 +257,8 @@ export function decodeBuffer(buffer: Uint8Array<ArrayBuffer>, encoding?: BufferE
         case 'utf16le':
         case 'utf-16le':
         case 'ucs2':
-        case 'ucs-2': {
-            const len = buffer.byteLength & ~1;
-            if (len === 0) return '';
-            if ((buffer.byteOffset & 1) === 0) {
-                return engine.decodeU16String(new Uint16Array(buffer.buffer, buffer.byteOffset, len >>> 1));
-            }
-            const copy = new Uint8Array(len);
-            copy.set(buffer.subarray(0, len));
-            return engine.decodeU16String(copy.buffer);
-        }
+        case 'ucs-2':
+            return decodeUtf16le(buffer);
         case 'latin1':
         case 'binary':
             return algorithm.latin1DecodeLoose(buffer);

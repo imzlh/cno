@@ -48,10 +48,6 @@ function entriesByName(
         .sort((left, right) => left.startTime - right.startTime);
 }
 
-function currentPerformance(): Performance {
-    return globalThis.performance as Performance;
-}
-
 function isThenable(value: unknown): value is PromiseLike<unknown> {
     if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false;
     return typeof Reflect.get(value, 'then') === 'function';
@@ -362,7 +358,7 @@ class PerformanceObserver {
 
         this.#connected = true;
 
-        const perf = currentPerformance();
+        const perf = globalThis.performance as Performance;
         perf._registerObserver(this);
 
         if (this.#observationType === 'single' && buffered) {
@@ -384,12 +380,12 @@ class PerformanceObserver {
         this.#connected = false;
         this.#observedTypes.clear();
 
-        const perf = currentPerformance();
+        const perf = globalThis.performance as Performance;
         perf._unregisterObserver(this);
     }
 
     takeRecords(): globalThis.PerformanceEntry[] {
-        const perf = currentPerformance();
+        const perf = globalThis.performance as Performance;
         return perf._takeRecordsForObserver(this);
     }
 
@@ -445,7 +441,7 @@ class Performance extends EventTarget implements globalThis.Performance {
         bodyInfo?: { transferSize?: number; encodedBodySize?: number } | string,
         _responseStatus?: number,
     ): PerformanceResourceTiming {
-        const performance = this instanceof Performance ? this : currentPerformance();
+        const performance = this instanceof Performance ? this : (globalThis.performance as Performance);
         const start = Number.isFinite(timingInfo.startTime) ? Number(timingInfo.startTime) : performance.now();
         const end = Number.isFinite(timingInfo.endTime) ? Number(timingInfo.endTime) : start;
         const body = bodyInfo && typeof bodyInfo === 'object' ? bodyInfo : timingInfo;
