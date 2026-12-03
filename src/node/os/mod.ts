@@ -540,29 +540,29 @@ export function setPriority(pidOrPriority: number, priority?: number): void {
     priorityOS.setPriority?.(validPid, validPrio);
 }
 
-function installPrimitiveCoercion(fn: (...args: never[]) => unknown, getValue: () => unknown): void {
+function installPrimitiveCoercion(fn: () => unknown): void {
     Object.defineProperties(fn, {
-        toString: { value: () => String(getValue()), configurable: true },
-        [Symbol.toPrimitive]: { value: getValue, configurable: true },
+        toString: { value: () => String(fn()), configurable: true },
+        [Symbol.toPrimitive]: { value: fn, configurable: true },
     });
 }
 
 // Node installs Symbol.toPrimitive on every zero-arg os getter, so `${os.arch}`
 // and `os.homedir + ''` work without the call.
-installPrimitiveCoercion(arch, arch);
-installPrimitiveCoercion(availableParallelism, availableParallelism);
-installPrimitiveCoercion(endianness, endianness);
-installPrimitiveCoercion(freemem, freemem);
-installPrimitiveCoercion(homedir, homedir);
-installPrimitiveCoercion(hostname, hostname);
-installPrimitiveCoercion(machine, machine);
-installPrimitiveCoercion(platform, platform);
-installPrimitiveCoercion(release, release);
-installPrimitiveCoercion(tmpdir, tmpdir);
-installPrimitiveCoercion(totalmem, totalmem);
-installPrimitiveCoercion(type, type);
-installPrimitiveCoercion(uptime, uptime);
-installPrimitiveCoercion(version, version);
+installPrimitiveCoercion(arch);
+installPrimitiveCoercion(availableParallelism);
+installPrimitiveCoercion(endianness);
+installPrimitiveCoercion(freemem);
+installPrimitiveCoercion(homedir);
+installPrimitiveCoercion(hostname);
+installPrimitiveCoercion(machine);
+installPrimitiveCoercion(platform);
+installPrimitiveCoercion(release);
+installPrimitiveCoercion(tmpdir);
+installPrimitiveCoercion(totalmem);
+installPrimitiveCoercion(type);
+installPrimitiveCoercion(uptime);
+installPrimitiveCoercion(version);
 
 // `export type` (not `export interface`) so `export * from './mod'`
 // cannot materialise these as undefined runtime exports.

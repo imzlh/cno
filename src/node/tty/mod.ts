@@ -35,7 +35,6 @@ function stdioStream(fd: number): Stream | null {
 }
 
 function openTTY(fd: number, readable: boolean): TTYRef {
-    validateFd(fd);
     const shared = stdioStream(fd);
     if (shared?.isTTY && shared.__stream) {
         return { stream: shared.__stream as CModuleStreams.TTY, owned: false };
@@ -206,7 +205,6 @@ export class ReadStream extends Readable {
         validateFd(fd);
         super(options);
         const ref = openTTY(fd, true);
-        if (!ref) throw new Error(`Failed to open TTY fd ${fd}`);
         this.handle = ref.stream;
         this.owned = ref.owned;
         this.isTTY = os.guessHandle(fd) === 'tty';
