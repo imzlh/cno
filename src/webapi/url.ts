@@ -243,20 +243,15 @@ class URLSearchParams implements URLSearchParams {
         const nameStr = String(name);
         const valueStr = String(value);
 
-        let found = false;
-        this.#params = this.#params.filter(([k]) => {
-            if (k === nameStr) {
-                if (!found) {
-                    found = true;
-                    return true;
-                }
-                return false;
-            }
+        let index = -1;
+        this.#params = this.#params.filter(([key], position) => {
+            if (key !== nameStr) return true;
+            if (index !== -1) return false;
+            index = position;
             return true;
         });
 
-        if (found) {
-            const index = this.#params.findIndex(([k]) => k === nameStr);
+        if (index !== -1) {
             this.#params[index] = [nameStr, valueStr];
         } else {
             this.#params.push([nameStr, valueStr]);
