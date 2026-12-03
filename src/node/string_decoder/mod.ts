@@ -6,6 +6,7 @@
 import type { Buffer } from '../buffer';
 import { describeReceived } from '../_internal/errors';
 import { concatChunks, decodeUtf16le, describeEncoding, utf8DecodeReplace } from '../_internal/buffer';
+import { utf8PendingTail } from '../../utils/bytes';
 
 const { Decoder } = import.meta.use('text');
 const crypto = import.meta.use('crypto');
@@ -32,7 +33,7 @@ function normalizeEncoding(encoding?: unknown): string | undefined {
 /**
  * Lone surrogates and malformed sequences need WHATWG replacement; the shared
  * helper also fixes the native decoder's wrong error granularity. Correct here
- * because `utf8TrailingBytes` has already withheld any incomplete tail.
+ * because `utf8PendingTail` has already withheld any incomplete tail.
  */
 function isUtf16Encoding(encoding: string): boolean {
     return encoding === 'utf16le' || encoding === 'ucs2' || encoding === 'ucs-2';
@@ -51,54 +52,6 @@ function base64Encode(bytes: Uint8Array, url: boolean): string {
 function concatBytes(a: Uint8Array | null, b: Uint8Array): Uint8Array {
     if (!a || a.byteLength === 0) return b;
     return concatChunks([a, b]);
-}
-
-/**
- * How many trailing bytes form an *incomplete but still valid* UTF-8 prefix and
- * must be withheld until the next chunk. Returns 0 when the tail is complete or
- * already malformed — a broken sequence has to be reported now, not buffered,
- * or its error count collapses (Node emits one U+FFFD per invalid byte).
- */
-function utf8TrailingBytes(bytes: Uint8Array): number {
-    const len = bytes.byteLength;
-
-    let continuation = 0;
-    for (let i = len - 1; i >= 0 && continuation < 4; i--) {
-        const byte = bytes[i];
-        if (byte === undefined) break;
-        if ((byte & 0b1100_0000) === 0b1000_0000) {
-            continuation++;
-            continue;
-        }
-
-        // ASCII: whatever follows is already complete.
-        if ((byte & 0b1000_0000) === 0) return 0;
-
-        // Only C2..DF, E0..EF and F0..F4 can start a sequence; C0/C1/F5..FF
-        // are invalid leads that can never complete.
-        const expected =
-            byte >= 0xf0 && byte <= 0xf4 ? 3 :
-            byte >= 0xe0 && byte <= 0xef ? 2 :
-            byte >= 0xc2 && byte <= 0xdf ? 1 :
-            0;
-        if (expected === 0 || continuation >= expected) return 0;
-
-        // The bytes already seen must satisfy this lead's ranges, else the
-        // sequence is broken regardless of what arrives next.
-        if (continuation >= 1) {
-            const second = bytes[i + 1]!;
-            const lower = byte === 0xe0 ? 0xa0 : byte === 0xf0 ? 0x90 : 0x80;
-            const upper = byte === 0xed ? 0x9f : byte === 0xf4 ? 0x8f : 0xbf;
-            if (second < lower || second > upper) return 0;
-        }
-        return continuation + 1;
-    }
-
-    // Scanned the whole buffer without finding a lead byte: these are stray
-    // continuation bytes that can never complete, so withhold nothing and let
-    // each decode to U+FFFD. (No UTF-8 sequence exceeds 4 bytes, so >3 trailing
-    // continuations likewise cannot be an incomplete prefix.)
-    return 0;
 }
 
 export interface StringDecoder {
@@ -209,7 +162,7 @@ StringDecoder.prototype.write = function write(this: StringDecoder, buf: Buffer 
     if (this.encoding === 'latin1') return algorithm.latin1DecodeLoose(bytes);
 
     if (this.encoding === 'utf8') {
-        const trailing = utf8TrailingBytes(bytes);
+        const trailing = utf8PendingTail(bytes);
         if (trailing > 0) {
             this._pending = bytes.subarray(bytes.byteLength - trailing);
             bytes = bytes.subarray(0, bytes.byteLength - trailing);
