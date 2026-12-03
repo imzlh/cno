@@ -487,22 +487,17 @@ EventEmitter.prototype.removeListener = function removeListener(eventName: Event
 
     if (typeof stored === 'function') return this;
 
-    let position = -1;
-    let originalListener: AnyListener | undefined;
     for (let index = stored.length - 1; index >= 0; index--) {
         const candidate = stored[index];
         if (candidate === listener || (candidate as OnceWrapper).listener === listener) {
-            originalListener = (candidate as OnceWrapper).listener;
-            position = index;
+            const originalListener = (candidate as OnceWrapper).listener;
+            stored.splice(index, 1);
+            // Node collapses a single-element list back to a bare function.
+            if (stored.length === 1) events[eventName] = stored[0];
+            emitRemoveListener(this, eventName, originalListener ?? listener);
             break;
         }
     }
-    if (position < 0) return this;
-
-    stored.splice(position, 1);
-    // Node collapses a single-element list back to a bare function.
-    if (stored.length === 1) events[eventName] = stored[0];
-    emitRemoveListener(this, eventName, originalListener ?? listener);
     return this;
 };
 
@@ -727,7 +722,7 @@ EventEmitter.on = function on(emitter: EventEmitter | EventTarget, eventName: st
 
     const cleanup = () => {
         removeStaticListener(emitter, eventName, onEvent);
-        if (!eventTarget && eventName !== 'error') removeStaticListener(emitter, 'error', onError);
+        if (!eventTarget && eventName !== 'error') removeStaticListener(emitter, 'error', finish);
         for (const name of closeNames) removeStaticListener(emitter, name, onClose);
         signal?.removeEventListener('abort', onAbort);
     };
@@ -762,10 +757,6 @@ EventEmitter.on = function on(emitter: EventEmitter | EventTarget, eventName: st
         }
     };
 
-    const onError = (err: unknown) => {
-        finish(err);
-    };
-
     const onClose = () => {
         finish();
     };
@@ -777,7 +768,7 @@ EventEmitter.on = function on(emitter: EventEmitter | EventTarget, eventName: st
     if (signal?.aborted) throw createAbortError(signal.reason);
 
     addStaticListener(emitter, eventName, onEvent);
-    if (!eventTarget && eventName !== 'error') addStaticListener(emitter, 'error', onError);
+    if (!eventTarget && eventName !== 'error') addStaticListener(emitter, 'error', finish);
     for (const name of closeNames) addStaticListener(emitter, name, onClose);
     signal?.addEventListener('abort', onAbort, { once: true });
 
