@@ -302,6 +302,21 @@ export function deepEquals(a: unknown, b: unknown, strict = false): boolean {
         finally { left.delete(x); right.delete(y); }
     }
 
+    function propertiesFromKeys(x: object, y: object, xKeys: Key[], yKeys: Key[], depth: number): boolean {
+        for (const key of xKeys) {
+            if (!yKeys.includes(key)) {
+                if (strictMode || Reflect.get(x, key) !== undefined) return false;
+                // Missing own properties do not read inherited values or getters.
+                continue;
+            }
+            if (!equal(Reflect.get(x, key), Reflect.get(y, key), depth)) return false;
+        }
+        for (const key of yKeys) {
+            if (!xKeys.includes(key) && (strictMode || Reflect.get(y, key) !== undefined)) return false;
+        }
+        return true;
+    }
+
     function propertiesFromShapes(
         x: object,
         y: object,
@@ -311,18 +326,7 @@ export function deepEquals(a: unknown, b: unknown, strict = false): boolean {
         comparePrototype = strictMode,
     ): boolean {
         if (comparePrototype && inheritedConstructor(xShape.prototype) !== inheritedConstructor(yShape.prototype)) return false;
-        for (const key of xShape.keys) {
-            if (!yShape.keys.includes(key)) {
-                if (strictMode || Reflect.get(x, key) !== undefined) return false;
-                // Missing own properties do not read inherited values or getters.
-                continue;
-            }
-            if (!equal(Reflect.get(x, key), Reflect.get(y, key), depth)) return false;
-        }
-        for (const key of yShape.keys) {
-            if (!xShape.keys.includes(key) && (strictMode || Reflect.get(y, key) !== undefined)) return false;
-        }
-        return true;
+        return propertiesFromKeys(x, y, xShape.keys, yShape.keys, depth);
     }
 
     function properties(x: object, y: object, depth: number, comparePrototype = strictMode): boolean {
@@ -334,17 +338,7 @@ export function deepEquals(a: unknown, b: unknown, strict = false): boolean {
             typeof key === 'symbol' && !!getOwnPropertyDescriptor(x, key)?.enumerable);
         const yKeys = Reflect.ownKeys(y).filter((key): key is symbol =>
             typeof key === 'symbol' && !!getOwnPropertyDescriptor(y, key)?.enumerable);
-        for (const key of xKeys) {
-            if (!yKeys.includes(key)) {
-                if (strictMode || Reflect.get(x, key) !== undefined) return false;
-                continue;
-            }
-            if (!equal(Reflect.get(x, key), Reflect.get(y, key), depth)) return false;
-        }
-        for (const key of yKeys) {
-            if (!xKeys.includes(key) && (strictMode || Reflect.get(y, key) !== undefined)) return false;
-        }
-        return true;
+        return propertiesFromKeys(x, y, xKeys, yKeys, depth);
     }
 
     function unordered(xs: unknown[], ys: unknown[], compare: (x: unknown, y: unknown) => boolean): boolean {
