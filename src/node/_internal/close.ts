@@ -8,13 +8,3 @@ export function closeQuietly(handle: { close(): unknown }): void {
         // Already closed.
     }
 }
-
-/** `closeQuietly` reporting success, for callers that must not replace the error they are propagating. */
-export function tryCloseQuietly(handle: { close(): unknown }): boolean {
-    try {
-        handle.close();
-        return true;
-    } catch {
-        return false;
-    }
-}

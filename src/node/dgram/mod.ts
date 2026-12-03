@@ -12,7 +12,7 @@ import { EventEmitter } from '../events';
 import { Buffer } from '../buffer';
 import { createSystemError, toErrnoException } from '../_internal/errno';
 import { flattenPrototype } from '../_internal/prototype';
-import { tryCloseQuietly } from '../_internal/close';
+import { closeQuietly } from '../_internal/close';
 import { errnoName, errorCode, isErrorValue } from '../../utils/errno';
 import {
     errnoError,
@@ -378,7 +378,7 @@ Socket.prototype._doBind = async function _doBind(this: Socket, portOrOptions?: 
         cb = addressOrCallback as (() => void) | undefined;
         if (portOrOptions.signal) {
             portOrOptions.signal.addEventListener('abort', () => {
-                tryCloseQuietly(this);
+                closeQuietly(this);
             });
         }
     } else {
@@ -892,7 +892,7 @@ export function createSocket(typeOrOptions: 'udp4' | 'udp6' | SocketOptions, cal
 
     if (signal) {
         signal.addEventListener('abort', () => {
-            tryCloseQuietly(socket);
+            closeQuietly(socket);
         });
     }
 
