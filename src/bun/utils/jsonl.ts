@@ -141,7 +141,7 @@ class Scanner {
     /** A token that cannot appear at this position. A bare-word run is pending only at the window end. */
     unexpected(index: number): number {
         const code = this.code(index);
-        if (code === 0x2d || isDigit(code)) return this.unexpectedNumber(index);
+        if (code === 0x2d || isDigit(code)) return this.number(index, true);
         if (isLetter(code)) {
             let stop = index;
             while (stop < this.end && (isLetter(this.code(stop)) || isDigit(this.code(stop)))) stop++;
@@ -158,35 +158,6 @@ class Scanner {
         return ERROR;
     }
 
-    /** Classifies a number-shaped token where a value is not currently allowed. */
-    unexpectedNumber(index: number): number {
-        let stop = index;
-        if (this.code(stop) === 0x2d) {
-            stop++;
-            if (stop >= this.end) return INCOMPLETE;
-        }
-        if (!isDigit(this.code(stop))) return ERROR;
-        if (this.code(stop) === 0x30) {
-            stop++;
-            if (stop < this.end && isDigit(this.code(stop))) return ERROR;
-        } else {
-            while (stop < this.end && isDigit(this.code(stop))) stop++;
-        }
-        if (stop < this.end && this.code(stop) === 0x2e) {
-            stop++;
-            if (stop >= this.end) return INCOMPLETE;
-            if (!isDigit(this.code(stop))) return ERROR;
-            while (stop < this.end && isDigit(this.code(stop))) stop++;
-        }
-        if (stop < this.end && (this.code(stop) === 0x65 || this.code(stop) === 0x45)) {
-            stop++;
-            if (stop < this.end && (this.code(stop) === 0x2b || this.code(stop) === 0x2d)) stop++;
-            if (stop >= this.end || !isDigit(this.code(stop))) return ERROR;
-            while (stop < this.end && isDigit(this.code(stop))) stop++;
-        }
-        return stop === this.end ? INCOMPLETE : ERROR;
-    }
-
     literal(index: number, word: string): number {
         for (let k = 0; k < word.length; k++) {
             if (index + k >= this.end) return INCOMPLETE;
@@ -195,7 +166,7 @@ class Scanner {
         return index + word.length;
     }
 
-    number(index: number): number {
+    number(index: number, unexpected = false): number {
         let stop = index;
         if (this.code(stop) === 0x2d) {
             stop++;
@@ -204,6 +175,7 @@ class Scanner {
         if (!isDigit(this.code(stop))) return ERROR;
         if (this.code(stop) === 0x30) {
             stop++;
+            if (unexpected && stop < this.end && isDigit(this.code(stop))) return ERROR;
         } else {
             while (stop < this.end && isDigit(this.code(stop))) stop++;
         }
@@ -223,6 +195,7 @@ class Scanner {
                 stop++;
             }
             if (stop >= this.end || !isDigit(this.code(stop))) {
+                if (unexpected) return ERROR;
                 // Oracle commits a top-level mantissa before reporting a bad exponent.
                 if (index === this.topStart) {
                     this.partialEnd = mantissaEnd;
@@ -232,7 +205,7 @@ class Scanner {
             }
             while (stop < this.end && isDigit(this.code(stop))) stop++;
         }
-        return stop;
+        return unexpected ? (stop === this.end ? INCOMPLETE : ERROR) : stop;
     }
 
     string(index: number): number {
