@@ -118,21 +118,10 @@ function normalizeString(
                     || res.charCodeAt(res.length - 1) !== CHAR_DOT
                     || res.charCodeAt(res.length - 2) !== CHAR_DOT
                 ) {
-                    if (res.length > 2) {
-                        const lastSlashIndex = res.lastIndexOf(separator);
-                        if (lastSlashIndex === -1) {
-                            res = '';
-                            lastSegmentLength = 0;
-                        } else {
-                            res = res.slice(0, lastSlashIndex);
-                            lastSegmentLength = res.length - 1 - res.lastIndexOf(separator);
-                        }
-                        lastSlash = i;
-                        dots = 0;
-                        continue;
-                    } else if (res.length !== 0) {
-                        res = '';
-                        lastSegmentLength = 0;
+                    if (res.length !== 0) {
+                        const lastSlashIndex = res.length > 2 ? res.lastIndexOf(separator) : -1;
+                        res = lastSlashIndex === -1 ? '' : res.slice(0, lastSlashIndex);
+                        lastSegmentLength = lastSlashIndex === -1 ? 0 : res.length - 1 - res.lastIndexOf(separator);
                         lastSlash = i;
                         dots = 0;
                         continue;
@@ -173,10 +162,6 @@ function getCwd(): string {
 
 function isWindowsPathSeparator(ch: string): boolean {
     return ch === '\\' || ch === '/';
-}
-
-function normalizeSlashes(path: string): string {
-    return path.replace(/\//g, '\\');
 }
 
 /**
@@ -373,10 +358,6 @@ function dirnameWin32(path: string): string {
     return path.slice(0, end);
 }
 
-function dirnameImpl(path: string, windows: boolean): string {
-    return windows ? dirnameWin32(path) : dirnamePosix(path);
-}
-
 function basenameImpl(path: string, suffix: string | undefined, windows: boolean): string {
     let start = 0;
     let end = -1;
@@ -522,7 +503,7 @@ function joinWin32(paths: string[]): string {
             joined += part;
         }
     }
-    if (joined === '' || firstPart === '') return '.';
+    if (joined === '') return '.';
 
     let needsReplace = true;
     let slashCount = 0;
@@ -592,7 +573,7 @@ function win32DriveCwd(device: string): string {
 
 /** Parse one win32 path segment the way Node's path.win32.resolve does. */
 function parseWin32ResolvePart(path: string): { device: string; isAbsolute: boolean; tail: string } {
-    const normalized = normalizeSlashes(path);
+    const normalized = path.replace(/\//g, '\\');
     const len = normalized.length;
     let rootEnd = 0;
     let device = '';
@@ -846,10 +827,6 @@ function relativePosix(from: string, to: string): string {
     return `${out}${toResolved.slice(toStart + lastCommonSep)}`;
 }
 
-function relativeImpl(from: string, to: string, windows: boolean): string {
-    return windows ? relativeWin32(from, to) : relativePosix(from, to);
-}
-
 function toNamespacedPathImpl(path: string, windows: boolean): string {
     // Node returns non-strings untouched here rather than throwing.
     if (typeof path !== 'string') return path;
@@ -880,7 +857,8 @@ function createPathApi(windows: boolean): PathApi {
             return basenameImpl(assertString(path, 'path'), ext, windows);
         },
         dirname(path) {
-            return dirnameImpl(assertString(path, 'path'), windows);
+            const input = assertString(path, 'path');
+            return windows ? dirnameWin32(input) : dirnamePosix(input);
         },
         extname(path) {
             return extnameImpl(assertString(path, 'path'), windows);
@@ -911,7 +889,9 @@ function createPathApi(windows: boolean): PathApi {
             return parseImpl(assertString(path, 'path'), windows);
         },
         relative(from, to) {
-            return relativeImpl(assertString(from, 'from'), assertString(to, 'to'), windows);
+            from = assertString(from, 'from');
+            to = assertString(to, 'to');
+            return windows ? relativeWin32(from, to) : relativePosix(from, to);
         },
         resolve(...paths) {
             return resolveImpl(paths, windows);
