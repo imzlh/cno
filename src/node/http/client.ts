@@ -74,26 +74,9 @@ export interface ClientRequestImpl extends ClientRequest, ClientRequestState<Soc
     socket: Socket | null;
     _options: ClientRequestArgs;
     _callback: ((res: IncomingMessageImpl) => void) | null;
-    _aborted: boolean;
-    _timeoutId: number | null;
-    _requestBody: ClientRequestState<Socket>['_requestBody'];
-    _bodySent: boolean;
     _response: IncomingMessageImpl | null;
-    _requestId: string;
-    _requestCallFrames: ClientRequestState<Socket>['_requestCallFrames'];
-    _abortHandler: (() => void) | null;
-    _streamedBeforeEnd: boolean;
-    _sendChain: Promise<void>;
-    _chunkedEncoding: boolean;
-    _headerFlushStarted: boolean;
-    _header: string | null;
-    outputData: Array<{ data: string }>;
-    _connectPromise: Promise<void> | null;
-    _streamErrored: boolean;
     _transport: Socket | null;
-    _transportCleanup: (() => void) | null;
     _connect(): Promise<void>;
-    _implicitHeader(): void;
 }
 
 export interface ClientRequestImplConstructor {
