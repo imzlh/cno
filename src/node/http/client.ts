@@ -256,18 +256,6 @@ export interface AgentOptions {
 type AgentSocketTable = Record<string, Socket[]>;
 type AgentRequestTable = Record<string, ClientRequestImpl[]>;
 
-function newAgentTable<T>(): Record<string, T[]> {
-    return Object.create(null);
-}
-
-function getSocketList(table: AgentSocketTable, name: string): Socket[] {
-    return table[name] ??= [];
-}
-
-function getRequestList(table: AgentRequestTable, name: string): ClientRequestImpl[] {
-    return table[name] ??= [];
-}
-
 function deleteEmptyList<T>(table: Record<string, T[]>, name: string): void {
     if (table[name]?.length === 0) delete table[name];
 }
@@ -292,9 +280,9 @@ export class Agent extends EventEmitter {
     maxFreeSockets: number = 256;
     maxTotalSockets: number = Infinity;
     maxSockets: number = Infinity;
-    sockets: AgentSocketTable = newAgentTable<Socket>();
-    freeSockets: AgentSocketTable = newAgentTable<Socket>();
-    requests: AgentRequestTable = newAgentTable<ClientRequestImpl>();
+    sockets: AgentSocketTable = Object.create(null);
+    freeSockets: AgentSocketTable = Object.create(null);
+    requests: AgentRequestTable = Object.create(null);
     /**
      * Sockets counted across every origin, for maxTotalSockets.
      */
@@ -363,8 +351,8 @@ export class Agent extends EventEmitter {
 
     addRequest(req: ClientRequestImpl, options: ClientRequestArgs): void {
         const name = this.getName(options);
-        const sockets = getSocketList(this.sockets, name);
-        const freeSockets = getSocketList(this.freeSockets, name);
+        const sockets = this.sockets[name] ??= [];
+        const freeSockets = this.freeSockets[name] ??= [];
         const lifo = (this.options.scheduling ?? 'lifo') === 'lifo';
 
         while (freeSockets.length > 0) {
@@ -421,7 +409,7 @@ export class Agent extends EventEmitter {
             // caller's object is derived, so recomputing getName() at pump time
             // could land on a different key.
             Reflect.set(req, QUEUED_AGENT_OPTIONS, options);
-            getRequestList(this.requests, name).push(req);
+            (this.requests[name] ??= []).push(req);
         }
     }
 
@@ -496,7 +484,7 @@ export class Agent extends EventEmitter {
         const next = isReusableSocket(socket) ? queued?.shift() : undefined;
         deleteEmptyList(this.requests, name);
         if (next && isReusableSocket(socket)) {
-            const active = getSocketList(this.sockets, name);
+            const active = this.sockets[name] ??= [];
             active.push(socket);
             next.reusedSocket = true;
             this.reuseSocket(socket, next);
@@ -517,7 +505,7 @@ export class Agent extends EventEmitter {
             return;
         }
 
-        const freeSockets = getSocketList(this.freeSockets, name);
+        const freeSockets = this.freeSockets[name] ??= [];
         if (freeSockets.length >= this.maxFreeSockets) {
             socket.destroy();
             deleteEmptyList(this.freeSockets, name);
@@ -598,9 +586,9 @@ export class Agent extends EventEmitter {
         for (const sockets of Object.values(this.freeSockets)) {
             for (const socket of sockets) socket.destroy();
         }
-        this.sockets = newAgentTable<Socket>();
-        this.freeSockets = newAgentTable<Socket>();
-        this.requests = newAgentTable<ClientRequestImpl>();
+        this.sockets = Object.create(null);
+        this.freeSockets = Object.create(null);
+        this.requests = Object.create(null);
         this.totalSocketCount = 0;
         this._counted = new WeakSet<Socket>();
         this._pendingByName = Object.create(null);

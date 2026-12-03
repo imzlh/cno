@@ -460,19 +460,15 @@ export async function connectSecureTransport<TRequest extends ClientRequestState
     return tlsSocket;
 }
 
-function removeAbortHandler(request: ClientRequestState): void {
-    if (request._abortHandler && request._options.signal) {
-        request._options.signal.removeEventListener('abort', request._abortHandler);
-        request._abortHandler = null;
-    }
-}
-
 export function releaseRequestTransport<TRequest extends ClientRequestState>(request: TRequest): void {
     if (request._timeoutId) {
         timers.clearTimeout(request._timeoutId);
         request._timeoutId = null;
     }
-    removeAbortHandler(request);
+    if (request._abortHandler && request._options.signal) {
+        request._options.signal.removeEventListener('abort', request._abortHandler);
+        request._abortHandler = null;
+    }
     request._transportCleanup?.();
     request._transport = null;
     request._connectPromise = null;
