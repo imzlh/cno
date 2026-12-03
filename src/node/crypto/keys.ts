@@ -47,30 +47,14 @@ export function normalizeKeySource(input: KeyInput | { key: KeyInput; format?: '
     };
 }
 
-export function toPemString(bytes: Uint8Array): string {
-    return engine.decodeString(bytes);
-}
-
 export function exportKeyObjectBytes(keyObject: KeyObject, format: 'pem' | 'der'): Uint8Array {
-    if (keyObject.type === 'private') {
-        if (format === 'pem') {
-            return keyObject[kKeyFormat] === 'pem'
-                ? keyObject[kKeyData]
-                : new Uint8Array(crypto.exportPrivateKeyPem(keyObject[kKeyData]));
-        }
-        return keyObject[kKeyFormat] === 'der'
-            ? keyObject[kKeyData]
-            : new Uint8Array(crypto.exportPrivateKeyDer(keyObject[kKeyData]));
-    }
-
-    if (format === 'pem') {
-        return keyObject[kKeyFormat] === 'pem'
-            ? keyObject[kKeyData]
-            : new Uint8Array(crypto.exportPublicKeyPem(keyObject[kKeyData]));
-    }
-    return keyObject[kKeyFormat] === 'der'
-        ? keyObject[kKeyData]
-        : new Uint8Array(crypto.exportPublicKeyDer(keyObject[kKeyData]));
+    const privateKey = keyObject.type === 'private';
+    const targetFormat = format === 'pem' ? 'pem' : 'der';
+    if (keyObject[kKeyFormat] === targetFormat) return keyObject[kKeyData];
+    const method = privateKey
+        ? (targetFormat === 'pem' ? 'exportPrivateKeyPem' : 'exportPrivateKeyDer')
+        : (targetFormat === 'pem' ? 'exportPublicKeyPem' : 'exportPublicKeyDer');
+    return new Uint8Array(crypto[method](keyObject[kKeyData]));
 }
 
 let keyObjectConstructionAllowed = false;
@@ -127,7 +111,7 @@ export class KeyObject implements KeyObjectShape {
         }
 
         const exported = exportKeyObjectBytes(this, format);
-        return format === 'pem' ? toPemString(exported) : Buffer.from(exported);
+        return format === 'pem' ? engine.decodeString(exported) : Buffer.from(exported);
     }
 }
 
