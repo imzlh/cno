@@ -380,48 +380,32 @@ export function normalizeHashAlgorithm(algorithm: string): string {
     return algorithm.toLowerCase().replace(/-/g, '');
 }
 
+const hmacAlgorithms = new Map<string, (key: Uint8Array, data: Uint8Array) => ArrayBuffer>([
+    ['md5', (key, data) => crypto.hmacMd5(key, data)],
+    ['ripemd160', (key, data) => crypto.hmacRipemd160(key, data)],
+    ['sha1', (key, data) => crypto.hmacSha1(key, data)],
+    ['sha224', (key, data) => crypto.hmacSha224(key, data)],
+    ['sha256', (key, data) => crypto.hmacSha256(key, data)],
+    ['sha384', (key, data) => crypto.hmacSha384(key, data)],
+    ['sha512', (key, data) => crypto.hmacSha512(key, data)],
+    ['sha512224', (key, data) => crypto.hmacSha512_224(key, data)],
+    ['sha512256', (key, data) => crypto.hmacSha512_256(key, data)],
+    ['sha3224', (key, data) => crypto.hmacSha3_224(key, data)],
+    ['sha3256', (key, data) => crypto.hmacSha3_256(key, data)],
+    ['sha3384', (key, data) => crypto.hmacSha3_384(key, data)],
+    ['sha3512', (key, data) => crypto.hmacSha3_512(key, data)],
+    ['blake2b512', (key, data) => crypto.hmacBlake2b512(key, data)],
+    ['blake2s256', (key, data) => crypto.hmacBlake2s256(key, data)],
+]);
+
 export function oneShotHmac(algorithm: string, key: Uint8Array, data: Uint8Array): ArrayBuffer {
-    switch (normalizeHashAlgorithm(algorithm)) {
-        case 'md5': return crypto.hmacMd5(key, data);
-        case 'ripemd160': return crypto.hmacRipemd160(key, data);
-        case 'sha1': return crypto.hmacSha1(key, data);
-        case 'sha224': return crypto.hmacSha224(key, data);
-        case 'sha256': return crypto.hmacSha256(key, data);
-        case 'sha384': return crypto.hmacSha384(key, data);
-        case 'sha512': return crypto.hmacSha512(key, data);
-        case 'sha512224': return crypto.hmacSha512_224(key, data);
-        case 'sha512256': return crypto.hmacSha512_256(key, data);
-        case 'sha3224': return crypto.hmacSha3_224(key, data);
-        case 'sha3256': return crypto.hmacSha3_256(key, data);
-        case 'sha3384': return crypto.hmacSha3_384(key, data);
-        case 'sha3512': return crypto.hmacSha3_512(key, data);
-        case 'blake2b512': return crypto.hmacBlake2b512(key, data);
-        case 'blake2s256': return crypto.hmacBlake2s256(key, data);
-        default: throw new Error(`Unsupported HMAC algorithm: ${algorithm}`);
-    }
+    const hmac = hmacAlgorithms.get(normalizeHashAlgorithm(algorithm));
+    if (!hmac) throw new Error(`Unsupported HMAC algorithm: ${algorithm}`);
+    return hmac(key, data);
 }
 
 export function isSupportedHmacAlgorithm(algorithm: string): boolean {
-    switch (normalizeHashAlgorithm(algorithm)) {
-        case 'md5':
-        case 'ripemd160':
-        case 'sha1':
-        case 'sha224':
-        case 'sha256':
-        case 'sha384':
-        case 'sha512':
-        case 'sha512224':
-        case 'sha512256':
-        case 'sha3224':
-        case 'sha3256':
-        case 'sha3384':
-        case 'sha3512':
-        case 'blake2b512':
-        case 'blake2s256':
-            return true;
-        default:
-            return false;
-    }
+    return hmacAlgorithms.has(normalizeHashAlgorithm(algorithm));
 }
 
 type AsymmetricCipherArgs = {
