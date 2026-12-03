@@ -1,6 +1,3 @@
-/* Node-layer copy of cno/src/utils/signals.ts: the node: install boundary
- * cannot reach the utils layer, so this bridge lives inside node/_internal.
- * Keep the two in sync. */
 const nativeSignals = import.meta.use('signals');
 const process = import.meta.use('process');
 const nativeError = import.meta.use('error');
