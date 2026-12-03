@@ -704,35 +704,30 @@ function installLazySandboxErrorStack(error: unknown, errorConstructor?: object)
                 const frames = sourceGetter ? sourceGetter.call(self) : (hasSourceValue ? sourceValue : undefined);
                 // Leave non-string stacks alone (prepareStackTrace CallSite
                 // arrays and arbitrary hook results must pass through).
-                if (typeof frames !== 'string') {
-                    customStack = frames;
-                    hasCustomStack = true;
-                    return frames;
+                let value: unknown = frames;
+                if (typeof frames === 'string') {
+                    // QuickJS stores the result of Error.prepareStackTrace in the
+                    // same stack slot as its ordinary string.  A hook's string is
+                    // already the complete public value and must not receive our
+                    // synthetic `name: message` header.
+                    let prepared = false;
+                    try {
+                        prepared = typeof (errorConstructor && Reflect.get(errorConstructor, 'prepareStackTrace')) === 'function';
+                    } catch {
+                        // The stack getter has already produced the observable
+                        // result; a hostile constructor property must not change
+                        // the formatting decision.
+                    }
+                    if (!prepared) {
+                        const name = self?.name === undefined ? 'Error' : String(self.name);
+                        const message = self?.message === undefined ? '' : String(self.message);
+                        const header = message === '' ? name : (name === '' ? message : `${name}: ${message}`);
+                        // Drop the frames our own Proxy traps add. Without this the
+                        // user sees the VM wrapper above their real frame.
+                        const captured = stripSandboxProxyFrames(frames);
+                        value = captured ? `${header}\n${captured}` : header;
+                    }
                 }
-                // QuickJS stores the result of Error.prepareStackTrace in the
-                // same stack slot as its ordinary string.  A hook's string is
-                // already the complete public value and must not receive our
-                // synthetic `name: message` header.
-                let prepared = false;
-                try {
-                    prepared = typeof (errorConstructor && Reflect.get(errorConstructor, 'prepareStackTrace')) === 'function';
-                } catch {
-                    // The stack getter has already produced the observable
-                    // result; a hostile constructor property must not change
-                    // the formatting decision.
-                }
-                if (prepared) {
-                    customStack = frames;
-                    hasCustomStack = true;
-                    return frames;
-                }
-                const name = self?.name === undefined ? 'Error' : String(self.name);
-                const message = self?.message === undefined ? '' : String(self.message);
-                const header = message === '' ? name : (name === '' ? message : `${name}: ${message}`);
-                // Drop the frames our own Proxy traps add. Without this the
-                // user sees the VM wrapper above their real frame.
-                const captured = stripSandboxProxyFrames(frames);
-                const value = captured ? `${header}\n${captured}` : header;
                 customStack = value;
                 hasCustomStack = true;
                 return value;

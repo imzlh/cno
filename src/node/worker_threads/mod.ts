@@ -892,16 +892,7 @@ export function postMessageToThread(
         return Promise.reject(new RangeError('timeout must be >= 0'));
     }
 
-    if (targetThreadId === 0 && parentPort) {
-        try {
-            parentPort.postMessage(value, transferList);
-            return Promise.resolve();
-        } catch (error) {
-            return Promise.reject(error);
-        }
-    }
-
-    const target = workerRegistry.get(targetThreadId);
+    const target = targetThreadId === 0 && parentPort ? parentPort : workerRegistry.get(targetThreadId);
     if (!target) {
         return Promise.reject(new Error(`Worker thread ${targetThreadId} is not running`));
     }
