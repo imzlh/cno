@@ -43,10 +43,6 @@ export class Channel {
     }
 
     unsubscribe(onMessage: MessageHandler): boolean {
-        return this._unsubscribe(onMessage);
-    }
-
-    private _unsubscribe(onMessage: MessageHandler): boolean {
         const index = this._subscribers.indexOf(onMessage);
         if (index === -1) return false;
         this._subscribers.splice(index, 1);

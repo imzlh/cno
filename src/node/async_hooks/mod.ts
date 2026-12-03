@@ -118,15 +118,11 @@ function pushStore(chain: StoreChain, store: AsyncLocalStorage<unknown>, value: 
     return hasValue ? { parent: next, store, value } : next;
 }
 
-function snapshotStores(): StoreChain {
-    return _currentStores;
-}
-
 function prepareState(
     type: string,
     triggerId = _currentId,
     resource: object = {},
-    stores = snapshotStores(),
+    stores = _currentStores,
 ): AsyncState {
     return {
         id: _nextId++,
@@ -141,7 +137,7 @@ function createState(
     type: string,
     triggerId = _currentId,
     resource: object = {},
-    stores = snapshotStores(),
+    stores = _currentStores,
 ): AsyncState {
     const state = prepareState(type, triggerId, resource, stores);
     emitInit(state);
@@ -220,7 +216,7 @@ function installPromiseHook(): void {
                     'PROMISE',
                     parentState?.id ?? _currentId,
                     promise,
-                    parentState ? parentState.stores : snapshotStores(),
+                    parentState ? parentState.stores : _currentStores,
                 );
                 _promiseStates.set(promise, state);
                 break;
@@ -419,7 +415,7 @@ export class AsyncLocalStorage<T = unknown> {
     }
 
     static snapshot<T extends (...args: unknown[]) => unknown>(fn?: T, _options?: { __proto__: null }): (...args: unknown[]) => unknown {
-        const stores = snapshotStores();
+        const stores = _currentStores;
         return (...args: unknown[]) => {
             const prevStores = _currentStores;
             _currentStores = stores;
@@ -434,7 +430,7 @@ export class AsyncLocalStorage<T = unknown> {
     }
 
     static bind<T extends (...args: unknown[]) => unknown>(fn: T): T {
-        const stores = snapshotStores();
+        const stores = _currentStores;
         return (function(this: unknown, ...args: Parameters<T>) {
             const prevStores = _currentStores;
             _currentStores = stores;
