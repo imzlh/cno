@@ -1120,7 +1120,7 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
             if (value.length === 0 && keys.length === 0) return `${braces[0]}]`;
             extrasType = kArrayExtrasType;
             formatter = formatList as unknown as Formatter;
-        } else if (isTypedArray(value)) {
+        } else if (hasGetterSlot(value, typedArrayLengthGetter)) {
             keys = getOwnNonIndexProperties(value as unknown as unknown[], ctx.showHidden);
             const bound = value;
             // A null prototype hides Symbol.toStringTag, so objTag is "[object
@@ -1140,8 +1140,8 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
             formatter = ((c: Ctx, _v: object, r: number) => formatTypedArray(c, bound as never, r)) as Formatter;
             extrasType = kArrayExtrasType;
         } else {
-            const isMap = hasCollectionSlot(value, mapSizeGetter);
-            if (isMap || hasCollectionSlot(value, setSizeGetter)) {
+            const isMap = hasGetterSlot(value, mapSizeGetter);
+            if (isMap || hasGetterSlot(value, setSizeGetter)) {
                 const size = Reflect.apply(isMap ? mapSizeGetter : setSizeGetter, value, []) as number;
                 const prefix = getPrefix(constructor, tag, isMap ? 'Map' : 'Set', `(${size})`);
                 keys = getKeys(value, ctx.showHidden);
@@ -1398,10 +1398,7 @@ function hasArrayBufferSlot(value: object): boolean {
     // engine.isArrayBuffer does not cover SharedArrayBuffer; probe both
     // byteLength getters directly.
     for (const getter of arrayBufferByteLengthGetters) {
-        try {
-            Reflect.apply(getter, value, []);
-            return true;
-        } catch { /* try the next one */ }
+        if (hasGetterSlot(value, getter)) return true;
     }
     return false;
 }
@@ -1452,13 +1449,7 @@ function hasRegExpSlot(value: object): boolean {
     try {
         if ((engine as { isRegExp?: (v: unknown) => boolean }).isRegExp?.(value) === true) return true;
     } catch { /* fall through */ }
-    try {
-        // `source` is an accessor on RegExp.prototype backed by the slot.
-        Reflect.apply(regExpSourceGetter, value, []);
-        return true;
-    } catch {
-        return false;
-    }
+    return hasGetterSlot(value, regExpSourceGetter);
 }
 
 const regExpSourceGetter = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')!.get!;
@@ -1479,15 +1470,6 @@ function formatExtraProperties(
         ctx.indentationLvl -= 2;
     }
     return `${ctx.stylize(`[${key}]`, 'string')}: ${str}`;
-}
-
-function isTypedArray(value: object): boolean {
-    try {
-        Reflect.apply(typedArrayLengthGetter, value, []);
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 const typedArrayLengthGetter = Object.getOwnPropertyDescriptor(
@@ -1519,15 +1501,10 @@ const mapSizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, 'size')!.ge
 const setValues = Set.prototype.values;
 const mapEntries = Map.prototype.entries;
 
-/**
- * Slot-based Set/Map probe. `Object.prototype.toString` resolves
- * Symbol.toStringTag through the prototype chain, so a null-prototype
- * collection reports `[object Object]` and would otherwise be printed as a
- * plain object, silently losing every entry.
- */
-function hasCollectionSlot(value: object, sizeGetter: () => unknown): boolean {
+/** Probe internal slots through intrinsic getters, independent of tags or prototypes. */
+function hasGetterSlot(value: object, getter: () => unknown): boolean {
     try {
-        Reflect.apply(sizeGetter, value, []);
+        Reflect.apply(getter, value, []);
         return true;
     } catch {
         return false;
