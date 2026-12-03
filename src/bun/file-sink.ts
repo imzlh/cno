@@ -213,31 +213,34 @@ class FileSinkImpl {
 
 // Native FileSink objects expose a built-in-style, illegal constructor rather
 // than the implementation class used to allocate them.
-const fileSinkConstructor = function FileSink(): never {
-    const error = new TypeError('Illegal constructor') as TypeError & { code: string };
-    error.code = 'ERR_ILLEGAL_CONSTRUCTOR';
-    throw error;
-};
-Object.defineProperty(fileSinkConstructor, 'prototype', { value: undefined });
+export function configureFileSinkPrototype(prototype: object): void {
+    const fileSinkConstructor = function FileSink(): never {
+        const error = new TypeError('Illegal constructor') as TypeError & { code: string };
+        error.code = 'ERR_ILLEGAL_CONSTRUCTOR';
+        throw error;
+    };
+    Object.defineProperty(fileSinkConstructor, 'prototype', { value: undefined });
 
-const fileSinkPrototype = FileSinkImpl.prototype;
-Object.defineProperty(fileSinkPrototype, 'constructor', {
-    value: fileSinkConstructor,
-    writable: true,
-    configurable: true,
-});
-for (const name of ['start', 'write', 'flush', 'end', 'ref', 'unref'] as const) {
-    Object.defineProperty(fileSinkPrototype, name, {
-        value: fileSinkPrototype[name],
-        enumerable: true,
-        writable: false,
-        configurable: false,
+    Object.defineProperty(prototype, 'constructor', {
+        value: fileSinkConstructor,
+        writable: true,
+        configurable: true,
+    });
+    for (const name of ['start', 'write', 'flush', 'end', 'ref', 'unref'] as const) {
+        Object.defineProperty(prototype, name, {
+            value: Reflect.get(prototype, name),
+            enumerable: true,
+            writable: false,
+            configurable: false,
+        });
+    }
+    Object.defineProperty(prototype, Symbol.toStringTag, {
+        value: 'FileSink',
+        configurable: true,
     });
 }
-Object.defineProperty(fileSinkPrototype, Symbol.toStringTag, {
-    value: 'FileSink',
-    configurable: true,
-});
+
+configureFileSinkPrototype(FileSinkImpl.prototype);
 
 export type FileSink = FileSinkImpl;
 

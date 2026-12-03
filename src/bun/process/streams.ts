@@ -1,5 +1,5 @@
 import { rawBufferByteLength } from '../../utils/bytes';
-import { sinkChunkBytes } from '../file-sink';
+import { configureFileSinkPrototype, sinkChunkBytes } from '../file-sink';
 import {
     readableStreamToBlob,
     readableStreamToBytes,
@@ -184,31 +184,7 @@ export class FileSink {
     }
 }
 
-const fileSinkConstructor = function FileSink(): never {
-    const error = new TypeError('Illegal constructor') as TypeError & { code: string };
-    error.code = 'ERR_ILLEGAL_CONSTRUCTOR';
-    throw error;
-};
-Object.defineProperty(fileSinkConstructor, 'prototype', { value: undefined });
-
-const fileSinkPrototype = FileSink.prototype;
-Object.defineProperty(fileSinkPrototype, 'constructor', {
-    value: fileSinkConstructor,
-    writable: true,
-    configurable: true,
-});
-for (const name of ['start', 'write', 'flush', 'end', 'ref', 'unref'] as const) {
-    Object.defineProperty(fileSinkPrototype, name, {
-        value: fileSinkPrototype[name],
-        enumerable: true,
-        writable: false,
-        configurable: false,
-    });
-}
-Object.defineProperty(fileSinkPrototype, Symbol.toStringTag, {
-    value: 'FileSink',
-    configurable: true,
-});
+configureFileSinkPrototype(FileSink.prototype);
 
 export function isBufferInput(value: unknown): value is string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView {
     return typeof value === 'string'

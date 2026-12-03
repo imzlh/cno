@@ -1,4 +1,4 @@
-import { rawBufferByteLength, sanitizeSurrogates, utf8Decode } from '../../utils/bytes';
+import { arrayBufferViewBytes, rawBufferByteLength, sanitizeSurrogates, utf8Decode } from '../../utils/bytes';
 import { blobBytesOf } from '../blob-intrinsics';
 import { isBunFile } from '../file';
 
@@ -9,11 +9,6 @@ const sharedArrayBufferByteLengthGetter = typeof SharedArrayBuffer === 'function
     : undefined;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
 const typedArrayBufferGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const typedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get! as BrandGetter<number>;
-const typedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get! as BrandGetter<number>;
-const dataViewBufferGetter = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
-const dataViewByteOffsetGetter = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get! as BrandGetter<number>;
-const dataViewByteLengthGetter = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get! as BrandGetter<number>;
 const arrayBufferIsView = ArrayBuffer.isView;
 const dateGetTime = Date.prototype.getTime;
 const dateToISOString = Date.prototype.toISOString;
@@ -36,27 +31,10 @@ function windowBytes(buffer: ArrayBufferLike, byteOffset: number, byteLength: nu
 }
 
 function viewBytes(value: ArrayBufferView): Uint8Array {
-    let buffer: ArrayBufferLike;
     try {
-        buffer = Reflect.apply(typedArrayBufferGetter, value, []);
-    } catch {
-        try {
-            buffer = Reflect.apply(dataViewBufferGetter, value, []);
-            return windowBytes(
-                buffer,
-                Reflect.apply(dataViewByteOffsetGetter, value, []),
-                Reflect.apply(dataViewByteLengthGetter, value, []),
-            );
-        } catch {
-            return emptyBytes;
-        }
-    }
-    try {
-        return windowBytes(
-            buffer,
-            Reflect.apply(typedArrayByteOffsetGetter, value, []),
-            Reflect.apply(typedArrayByteLengthGetter, value, []),
-        );
+        const bytes = arrayBufferViewBytes(value);
+        const buffer = Reflect.apply(typedArrayBufferGetter, bytes, []);
+        return hasSharedArrayBufferSlot(buffer) ? Uint8Array.from(bytes) : bytes;
     } catch {
         return emptyBytes;
     }
