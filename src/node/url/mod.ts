@@ -79,7 +79,6 @@ function stringifyQuery(query: Record<string, unknown>): string {
 }
 
 function stringifyQueryPrimitive(value: unknown): string {
-    if (value === null || value === undefined) return '';
     if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
     if (typeof value === 'bigint' || typeof value === 'boolean' || typeof value === 'string') return String(value);
     return '';

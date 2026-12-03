@@ -21,15 +21,11 @@ export function unescapeBuffer(str: string, decodeSpaces = false): Buffer {
     const out = Buffer.allocUnsafe(input.length);
     let index = 0;
     let outIndex = 0;
-    let currentChar: number;
-    let nextChar: number;
-    let hexHigh: number;
-    let hexLow: number;
     const maxLength = input.length - 2;
     let hasHex = false;
 
     while (index < input.length) {
-        currentChar = input.charCodeAt(index);
+        let currentChar = input.charCodeAt(index);
         if (currentChar === 43 /* + */ && decodeSpaces) {
             out[outIndex++] = 32; // ' '
             index++;
@@ -37,20 +33,18 @@ export function unescapeBuffer(str: string, decodeSpaces = false): Buffer {
         }
         if (currentChar === 37 /* % */ && index < maxLength) {
             currentChar = input.charCodeAt(++index);
-            hexHigh = unhexTable[currentChar]!;
+            const hexHigh = unhexTable[currentChar]!;
             if (!(hexHigh >= 0)) {
                 out[outIndex++] = 37; // '%'
                 continue;
+            }
+            const hexLow = unhexTable[input.charCodeAt(++index)]!;
+            if (!(hexLow >= 0)) {
+                out[outIndex++] = 37; // '%'
+                index--;
             } else {
-                nextChar = input.charCodeAt(++index);
-                hexLow = unhexTable[nextChar]!;
-                if (!(hexLow >= 0)) {
-                    out[outIndex++] = 37; // '%'
-                    index--;
-                } else {
-                    hasHex = true;
-                    currentChar = hexHigh * 16 + hexLow;
-                }
+                hasHex = true;
+                currentChar = hexHigh * 16 + hexLow;
             }
         }
         out[outIndex++] = currentChar;
@@ -115,7 +109,6 @@ function qsEscape(str: string): string {
 }
 
 function stringifyPrimitive(value: unknown): string {
-    if (value === null || value === undefined) return '';
     if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
     if (typeof value === 'bigint' || typeof value === 'boolean' || typeof value === 'string') return String(value);
     return '';
