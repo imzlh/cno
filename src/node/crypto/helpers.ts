@@ -155,12 +155,12 @@ export function detectEcCoordinateSize(bytes: Uint8Array): number | undefined {
 
 // ieee-p1363 needs the curve's coordinate size; see docs/node-internals.md#crypto-p1363-key-inspection.
 
-// OID content octets (hex) -> EC coordinate size in bytes.
-const EC_CURVE_COORDINATE_SIZE = new Map<string, number>([
-    ['2a8648ce3d030107', 32], // prime256v1 / secp256r1 / P-256  1.2.840.10045.3.1.7
-    ['2b81040022', 48],       // secp384r1 / P-384               1.3.132.0.34
-    ['2b81040023', 66],       // secp521r1 / P-521               1.3.132.0.35
-    ['2b8104000a', 32],       // secp256k1                       1.3.132.0.10
+// OID content octets (hex) -> curve metadata.
+const EC_CURVES = new Map<string, { coordinateSize: number; name: string }>([
+    ['2a8648ce3d030107', { coordinateSize: 32, name: 'prime256v1' }],
+    ['2b81040022', { coordinateSize: 48, name: 'secp384r1' }],
+    ['2b81040023', { coordinateSize: 66, name: 'secp521r1' }],
+    ['2b8104000a', { coordinateSize: 32, name: 'secp256k1' }],
 ]);
 
 // Algorithms for which Node ignores dsaEncoding entirely.
@@ -240,8 +240,8 @@ export function classifyKeyForP1363(keyBytes: Uint8Array): P1363KeyShape {
     // Curve OIDs first: an EC key carries ecPublicKey AND the curve, so checking
     // the curve before the algorithm list keeps the two from racing.
     for (const oid of oids) {
-        const size = EC_CURVE_COORDINATE_SIZE.get(oid);
-        if (size !== undefined) return { kind: 'ec', coordinateSize: size };
+        const curve = EC_CURVES.get(oid);
+        if (curve !== undefined) return { kind: 'ec', coordinateSize: curve.coordinateSize };
     }
     for (const oid of oids) {
         if (NON_EC_ALGORITHM_OIDS.has(oid)) return { kind: 'non-ec' };
@@ -446,14 +446,6 @@ export function readAsymmetricCipherArgs(
 
 // asymmetricKeyDetails for parsed keys (docs/node-internals.md#crypto-asymmetric-key-details)
 
-// OID content octets (hex) -> the curve name Node reports.
-const EC_CURVE_NAME = new Map<string, string>([
-    ['2a8648ce3d030107', 'prime256v1'],
-    ['2b81040022', 'secp384r1'],
-    ['2b81040023', 'secp521r1'],
-    ['2b8104000a', 'secp256k1'],
-]);
-
 const RSA_OIDS = new Set<string>(['2a864886f70d010101', '2a864886f70d01010a']);
 const RFC8410_OIDS = new Set<string>(['2b6570', '2b6571', '2b656e', '2b656f']);
 
@@ -510,8 +502,8 @@ export function keyDetailsFromBytes(keyBytes: Uint8Array): AsymmetricKeyDetails 
         const oids: string[] = [];
         collectDerOids(parsed.der, oids, 0);
         for (const oid of oids) {
-            const name = EC_CURVE_NAME.get(oid);
-            if (name !== undefined) return { namedCurve: name };
+            const curve = EC_CURVES.get(oid);
+            if (curve !== undefined) return { namedCurve: curve.name };
         }
         for (const oid of oids) {
             if (RFC8410_OIDS.has(oid)) return {};
@@ -526,8 +518,8 @@ export function keyDetailsFromBytes(keyBytes: Uint8Array): AsymmetricKeyDetails 
 
     const rawSize = detectEcCoordinateSize(keyBytes);
     if (rawSize !== undefined) {
-        for (const [oid, name] of EC_CURVE_NAME) {
-            if (EC_CURVE_COORDINATE_SIZE.get(oid) === rawSize) return { namedCurve: name };
+        for (const curve of EC_CURVES.values()) {
+            if (curve.coordinateSize === rawSize) return { namedCurve: curve.name };
         }
     }
     return undefined;
