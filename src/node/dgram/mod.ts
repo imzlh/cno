@@ -192,17 +192,6 @@ function asError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
 }
 
-/**
- * `uv_udp_set_ttl` range-checks 1..255 before touching the socket, so an
- * out-of-range value reports EINVAL even on an unbound socket. Multicast TTL
- * has no such check on Windows — Node happily returns 0/-1 there.
- */
-function validateTTL(ttl: unknown): number {
-    validateNumber(ttl, 'ttl');
-    if (ttl < 1 || ttl > 255) throw errnoError('EINVAL', 'setTTL');
-    return ttl;
-}
-
 /** Pack an IPv4 dotted quad into `offset..offset+4` of `target`. */
 function packIPv4(target: Uint8Array, offset: number, address: string): void {
     const parts = address.split('.');
@@ -232,7 +221,6 @@ export interface Socket extends EventEmitter {
     _address: AddressInfo | null;
     _remoteAddress: AddressInfo | null;
     _recvBufferSize: number;
-    _sendBufferSize: number;
     _ensureBound(): Promise<void>;
     bind(port?: number, address?: string, callback?: () => void): this;
     bind(options: BindOptions, callback?: () => void): this;
@@ -289,7 +277,6 @@ function initSocket(self: Socket, type: 'udp4' | 'udp6', reuseAddr?: boolean, ip
     self._address = null;
     self._remoteAddress = null;
     self._recvBufferSize = 65536;
-    self._sendBufferSize = 65536;
     self._type = type;
     self.type = type;
     self._reuseAddr = reuseAddr ?? false;
@@ -462,7 +449,6 @@ function readDestination(next: unknown, tail: unknown, type: 'udp4' | 'udp6'): {
     const target = (typeof next === 'string' ? next : undefined) || (type === 'udp6' ? DEFAULT_ADDRESS6 : DEFAULT_ADDRESS);
     const callback = typeof next === 'function' ? next : typeof tail === 'function' ? tail : undefined;
 
-    validateString(target, 'address');
     return { address: target, callback: callback as SendCallback | undefined };
 }
 
@@ -618,11 +604,17 @@ Socket.prototype.setBroadcast = function setBroadcast(this: Socket, flag: boolea
     setSockOpt(this, 'setBroadcast', sock.SOL_SOCKET, sock.SO_BROADCAST, uint32le(flag ? 1 : 0));
 };
 
+/**
+ * `uv_udp_set_ttl` range-checks 1..255 before touching the socket, so an
+ * out-of-range value reports EINVAL even on an unbound socket. Multicast TTL
+ * has no such check on Windows — Node happily returns 0/-1 there.
+ */
 Socket.prototype.setTTL = function setTTL(this: Socket, ttl: number): number {
-    const value = validateTTL(ttl);
+    validateNumber(ttl, 'ttl');
+    if (ttl < 1 || ttl > 255) throw errnoError('EINVAL', 'setTTL');
     const [level, option] = ipOpt(this, IP_TTL, IPV6_UNICAST_HOPS);
-    setSockOpt(this, 'setTTL', level, option, uint32le(value));
-    return value;
+    setSockOpt(this, 'setTTL', level, option, uint32le(ttl));
+    return ttl;
 };
 
 Socket.prototype.setMulticastTTL = function setMulticastTTL(this: Socket, ttl: number): number {
@@ -737,8 +729,8 @@ function bufferSizeError(nativeCode: string, syscall: string) {
 }
 
 const BUFFER_SIZE_OPTIONS = {
-    recv: { syscall: 'uv_recv_buffer_size', option: sock.SO_RCVBUF, field: '_recvBufferSize' },
-    send: { syscall: 'uv_send_buffer_size', option: sock.SO_SNDBUF, field: '_sendBufferSize' },
+    recv: { syscall: 'uv_recv_buffer_size', option: sock.SO_RCVBUF },
+    send: { syscall: 'uv_send_buffer_size', option: sock.SO_SNDBUF },
 } as const;
 
 function readBufferSize(self: Socket, { syscall, option }: typeof BUFFER_SIZE_OPTIONS[keyof typeof BUFFER_SIZE_OPTIONS]): number {
@@ -751,14 +743,13 @@ function readBufferSize(self: Socket, { syscall, option }: typeof BUFFER_SIZE_OP
     }
 }
 
-function writeBufferSize(self: Socket, { syscall, option, field }: typeof BUFFER_SIZE_OPTIONS[keyof typeof BUFFER_SIZE_OPTIONS], size: number): void {
+function writeBufferSize(self: Socket, { syscall, option }: typeof BUFFER_SIZE_OPTIONS[keyof typeof BUFFER_SIZE_OPTIONS], size: number): void {
     const s = bufferSizeSocket(self, syscall);
     try {
         s.setopt(sock.SOL_SOCKET, option, uint32le(size));
     } catch (err) {
         throw bufferSizeError(sockErrCode(err, syscall), syscall);
     }
-    self[field] = size;
 }
 
 Socket.prototype.getRecvBufferSize = function getRecvBufferSize(this: Socket): number {
@@ -767,6 +758,7 @@ Socket.prototype.getRecvBufferSize = function getRecvBufferSize(this: Socket): n
 
 Socket.prototype.setRecvBufferSize = function setRecvBufferSize(this: Socket, size: number): void {
     writeBufferSize(this, BUFFER_SIZE_OPTIONS.recv, size);
+    this._recvBufferSize = size;
 };
 
 Socket.prototype.getSendBufferSize = function getSendBufferSize(this: Socket): number {
@@ -844,7 +836,6 @@ export function createSocket(typeOrOptions: 'udp4' | 'udp6' | SocketOptions, cal
     // and apply them as soon as it does.
     if (recvBufferSize !== undefined || sendBufferSize !== undefined) {
         if (recvBufferSize !== undefined) socket._recvBufferSize = recvBufferSize;
-        if (sendBufferSize !== undefined) socket._sendBufferSize = sendBufferSize;
         socket.on('listening', () => {
             try {
                 if (recvBufferSize !== undefined) socket.setRecvBufferSize(recvBufferSize);
