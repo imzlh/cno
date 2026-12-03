@@ -23,10 +23,7 @@ function normalizeEncoding(encoding?: unknown): string | undefined {
         case 'utf8': case 'utf-8': return 'utf8';
         case 'ucs2': case 'ucs-2': case 'utf16le': case 'utf-16le': return 'utf16le';
         case 'latin1': case 'binary': return 'latin1';
-        case 'base64': return 'base64';
-        case 'base64url': return 'base64url';
-        case 'hex': return 'hex';
-        case 'ascii': return 'ascii';
+        case 'base64': case 'base64url': case 'hex': case 'ascii': return encoding;
     }
     const low = encoding.toLowerCase();
     return low === encoding ? undefined : normalizeEncoding(low);
@@ -64,7 +61,6 @@ function concatBytes(a: Uint8Array | null, b: Uint8Array): Uint8Array {
  */
 function utf8TrailingBytes(bytes: Uint8Array): number {
     const len = bytes.byteLength;
-    if (len === 0) return 0;
 
     let continuation = 0;
     for (let i = len - 1; i >= 0 && continuation < 4; i--) {
@@ -192,14 +188,12 @@ StringDecoder.prototype.write = function write(this: StringDecoder, buf: Buffer 
 
     if (isUtf16Encoding(this.encoding)) {
         let pendingBytes = bytes.byteLength % 2;
-        if (bytes.byteLength >= 2) {
-            const completeLength = bytes.byteLength - pendingBytes;
-            if (completeLength >= 2) {
-                const lo = bytes[completeLength - 2];
-                const hi = bytes[completeLength - 1];
-                const lastUnit = lo === undefined || hi === undefined ? 0 : lo | (hi << 8);
-                if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) pendingBytes += 2;
-            }
+        const completeLength = bytes.byteLength - pendingBytes;
+        if (completeLength >= 2) {
+            const lo = bytes[completeLength - 2];
+            const hi = bytes[completeLength - 1];
+            const lastUnit = lo === undefined || hi === undefined ? 0 : lo | (hi << 8);
+            if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) pendingBytes += 2;
         }
         if (pendingBytes > 0) {
             this._pending = bytes.subarray(bytes.byteLength - pendingBytes);
