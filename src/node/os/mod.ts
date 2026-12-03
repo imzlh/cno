@@ -362,25 +362,11 @@ export function arch(): NodeJS.Architecture {
         case 'i386':
         case 'i686':
             return 'ia32';
-        case 'arm':
-            return 'arm';
         case 'aarch64':
         case 'arm64':
             return 'arm64';
-        case 'mips':
-            return 'mips';
-        case 'mipsel':
-            return 'mipsel';
-        case 'ppc64':
-            return 'ppc64';
         case 'ppc64le':
             return 'ppc64';
-        case 's390x':
-            return 's390x';
-        case 'riscv64':
-            return 'riscv64';
-        case 'loong64':
-            return 'loong64';
         default:
             return machine as NodeJS.Architecture;
     }
