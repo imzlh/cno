@@ -2,8 +2,6 @@
  * Node.js dgram module, over CModuleUDP for UDP datagrams.
  */
 
-import { errMsg } from '../../utils/error';
-
 const udp = import.meta.use('udp');
 const os = import.meta.use('os');
 const sock = import.meta.use('socket');
@@ -151,30 +149,6 @@ function setSockOpt(self: Socket, syscall: string, level: number, option: number
     applySockOpt(boundOptionSocket(self, syscall), syscall, level, option, value);
 }
 
-/**
- * The `socket` C module reports setsockopt/getsockopt failures on Windows as a
- * bare `InternalError: WSA error <n>` with no .code/.errno, so the UV name is
- * recovered from the message. Anything unlisted falls through to UNKNOWN.
- */
-const WSA_TO_UV: Record<number, string> = {
-    10009: 'EBADF', // WSAEBADF
-    10013: 'EACCES', // WSAEACCES
-    10014: 'EFAULT', // WSAEFAULT
-    10022: 'EINVAL', // WSAEINVAL
-    10024: 'EMFILE', // WSAEMFILE
-    10035: 'EAGAIN', // WSAEWOULDBLOCK
-    10038: 'ENOTSOCK', // WSAENOTSOCK
-    10042: 'ENOPROTOOPT', // WSAENOPROTOOPT
-    10047: 'EAFNOSUPPORT', // WSAEAFNOSUPPORT
-    10048: 'EADDRINUSE', // WSAEADDRINUSE
-    10049: 'EADDRNOTAVAIL', // WSAEADDRNOTAVAIL
-    10050: 'ENETDOWN', // WSAENETDOWN
-    10051: 'ENETUNREACH', // WSAENETUNREACH
-    10055: 'ENOBUFS', // WSAENOBUFS
-    10056: 'EISCONN', // WSAEISCONN
-    10057: 'ENOTCONN', // WSAENOTCONN
-};
-
 /** Best-effort UV code for an error raised by the `socket` module. */
 function sockErrCode(err: unknown, syscall: string): string {
     // mod_socket.c passes POSIX errno directly to tjs_throw_errno(), while its
@@ -189,13 +163,6 @@ function sockErrCode(err: unknown, syscall: string): string {
         }
     }
     const normalized = toErrnoException(err, syscall);
-    if (typeof normalized.code === 'string' && normalized.code !== 'UNKNOWN') return normalized.code;
-    const message = errMsg(err);
-    const match = /WSA error (\d+)/.exec(message);
-    if (match) {
-        const mapped = WSA_TO_UV[Number(match[1])];
-        if (mapped) return mapped;
-    }
     return typeof normalized.code === 'string' ? normalized.code : 'UNKNOWN';
 }
 

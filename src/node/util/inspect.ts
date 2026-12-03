@@ -1192,7 +1192,7 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
             if (keys.length === 0 || (recurseTimes > (ctx.depth ?? 0) && ctx.depth !== null)) {
                 return ctx.stylize(base, 'regexp');
             }
-        } else if (objTag === '[object Date]' && hasDateSlot(value)) {
+        } else if (objTag === '[object Date]' && engine.isDate(value)) {
             const time = Date.prototype.getTime.call(value);
             base = Number.isNaN(time) ? 'Invalid Date' : Date.prototype.toISOString.call(value);
             const prefix = constructor !== 'Date' ? getPrefix(constructor, tag, 'Date') : '';
@@ -1421,9 +1421,7 @@ const arrayBufferByteLengthGetters: (() => unknown)[] = (() => {
  * as a plain object rather than routed through formatError.
  */
 function isErrorLike(value: object): boolean {
-    try {
-        if ((engine as { isError?: (v: unknown) => boolean }).isError?.(value) === true) return true;
-    } catch { /* fall through */ }
+    if (engine.isError(value)) return true;
     try {
         // `instanceof` walks the prototype chain, firing a Proxy `getPrototypeOf` trap.
         return value instanceof Error;
@@ -1432,24 +1430,8 @@ function isErrorLike(value: object): boolean {
     }
 }
 
-/** Date/RegExp slot probes, for the same spoofed-tag reason as above. */
-function hasDateSlot(value: object): boolean {
-    try {
-        if ((engine as { isDate?: (v: unknown) => boolean }).isDate?.(value) === true) return true;
-    } catch { /* fall through */ }
-    try {
-        Date.prototype.getTime.call(value as Date);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
 function hasRegExpSlot(value: object): boolean {
-    try {
-        if ((engine as { isRegExp?: (v: unknown) => boolean }).isRegExp?.(value) === true) return true;
-    } catch { /* fall through */ }
-    return hasGetterSlot(value, regExpSourceGetter);
+    return engine.isRegExp(value) || hasGetterSlot(value, regExpSourceGetter);
 }
 
 const regExpSourceGetter = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')!.get!;
@@ -1614,11 +1596,7 @@ function isUndetectableObject(v: unknown): boolean {
  * proxy without an `isExtensible` trap forwards to the target).
  */
 function isRevokedProxy(value: object): boolean {
-    try {
-        if (!(engine as { isProxy?: (v: unknown) => boolean }).isProxy?.(value)) return false;
-    } catch {
-        return false;
-    }
+    if (!engine.isProxy(value)) return false;
     try {
         Object.isExtensible(value);
         return false;
