@@ -306,8 +306,6 @@ class Scanner {
     }
 }
 
-type NormalizedInput = { source: string | Uint8Array } | { invalid: true };
-
 function typedArrayBytes(input: ArrayBufferView): Uint8Array {
     const buffer = Reflect.apply(typedArrayBuffer, input, []) as ArrayBufferLike;
     const byteOffset = Reflect.apply(typedArrayByteOffset, input, []) as number;
@@ -323,19 +321,19 @@ function typedArrayBytes(input: ArrayBufferView): Uint8Array {
     }
 }
 
-function normalize(input: unknown, method: string): NormalizedInput {
-    if (typeof input === 'string') return { source: input };
+function normalize(input: unknown, method: string): string | Uint8Array | undefined {
+    if (typeof input === 'string') return input;
     if (arrayBufferIsView(input)) {
         // The typed-array intrinsic rejects DataView without realm-sensitive instanceof.
         try {
-            return { source: typedArrayBytes(input) };
+            return typedArrayBytes(input);
         } catch (error) {
             // DataView is a valid view but not a TypedArray. Its byteLength
             // getter also throws after detachment, but the buffer getter keeps
             // the brand check independent of backing-store state.
             try {
                 Reflect.apply(dataViewBuffer, input, []);
-                return { invalid: true };
+                return undefined;
             } catch {
                 throw error;
             }
@@ -344,11 +342,10 @@ function normalize(input: unknown, method: string): NormalizedInput {
     if (input === null || input === undefined) {
         throw new TypeError(`JSONL.${method} requires a string argument`);
     }
-    return { source: `${input as string}` };
+    return `${input}`;
 }
 
-function clampOffset(value: unknown, fallback: number, max: number): number {
-    if (typeof value !== 'number') return fallback;
+function clampOffset(value: number, max: number): number {
     const offset = Math.min(Math.floor(value), max);
     return Object.is(offset, -0) ? 0 : offset;
 }
@@ -359,8 +356,8 @@ function runScan(
     end: unknown,
 ): JSONLParseChunkResult {
     const length = source.length;
-    const stop = typeof end === 'number' && end >= 0 ? clampOffset(end, length, length) : length;
-    const from = typeof start === 'number' && start >= 0 ? clampOffset(start, 0, length) : 0;
+    const stop = typeof end === 'number' && end >= 0 ? clampOffset(end, length) : length;
+    const from = typeof start === 'number' && start >= 0 ? clampOffset(start, length) : 0;
     const values: unknown[] = [];
     if (from >= stop) return { values, read: stop, done: true, error: null };
 
@@ -411,20 +408,20 @@ function runScan(
 
 /** Parses JSON Lines input and returns values, throwing only when no value precedes an error. */
 export const parseJSONL = (input: JSONLInput | string): unknown[] => {
-    const normalized = normalize(input, 'parse');
-    if ('invalid' in normalized) throw new SyntaxError(FAILURE_MESSAGE);
-    const result = runScan(normalized.source, 0, undefined);
+    const source = normalize(input, 'parse');
+    if (source === undefined) throw new SyntaxError(FAILURE_MESSAGE);
+    const result = runScan(source, 0, undefined);
     if (result.error && result.values.length === 0) throw result.error;
     return result.values;
 };
 
 /** Streaming parse. Never throws for malformed input; reports it through `error`. */
 export const parseJSONLChunk = (input: JSONLInput | string, start?: number, end?: number): JSONLParseChunkResult => {
-    const normalized = normalize(input, 'parseChunk');
-    if ('invalid' in normalized) {
+    const source = normalize(input, 'parseChunk');
+    if (source === undefined) {
         return { values: [], read: 0, done: false, error: new SyntaxError(FAILURE_MESSAGE) };
     }
-    return runScan(normalized.source, start, end);
+    return runScan(source, start, end);
 };
 
 Object.defineProperties(parseJSONL, {

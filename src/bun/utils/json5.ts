@@ -199,8 +199,7 @@ export function parseJSON5(input: unknown): any {
     const blob = blobBytesOf(input);
     // Bun decodes in-memory Blob data with replacement, unlike raw byte inputs.
     const binary = blob === undefined ? decodeBinary(input) : utf8Decode(blob);
-    const text = binary === undefined ? `${input}` : binary;
-    return new Parser(text).parse();
+    return new Parser(binary === undefined ? `${input}` : binary).parse();
 }
 
 function quote(value: string): string {
@@ -228,7 +227,7 @@ export function stringifyJSON5(value: any, replacer?: unknown, space?: unknown):
     if (typeof space === 'number') gap = ' '.repeat(Math.min(10, Math.max(0, Math.floor(space) || 0)));
     else if (typeof space === 'string') gap = space.slice(0, 10);
     const stack = new Set<object>();
-    function serialize(item: any, depth: number, key: string): string | undefined {
+    function serialize(item: any, depth: number): string | undefined {
         if (item && typeof item === 'object') {
             if (hasBoxedValue(item, numberValueOf)) item = NumberConstructor(item);
             else if (hasBoxedValue(item, stringValueOf)) item = StringConstructor(item);
@@ -246,10 +245,10 @@ export function stringifyJSON5(value: any, replacer?: unknown, space?: unknown):
         // enumerable indices are kept, holes are skipped, and `length` stays hidden.
         const array = !engine.isProxy(item) && Array.isArray(item); const parts: string[] = [];
         if (array) {
-            for (let i = 0; i < item.length; i++) parts.push(serialize(item[i], depth + 1, StringConstructor(i)) ?? 'null');
+            for (let i = 0; i < item.length; i++) parts.push(serialize(item[i], depth + 1) ?? 'null');
         } else {
             for (const key of Object.keys(item)) {
-                const v = serialize(item[key], depth + 1, key);
+                const v = serialize(item[key], depth + 1);
                 if (v !== undefined) parts.push((isBareKey(key) ? key : quote(key)) + (gap ? ': ' : ':') + v);
             }
         }
@@ -259,7 +258,7 @@ export function stringifyJSON5(value: any, replacer?: unknown, space?: unknown):
         if (!gap) return open + parts.join(',') + close;
         return open + '\n' + gap.repeat(depth + 1) + parts.join(',\n' + gap.repeat(depth + 1)) + ',\n' + gap.repeat(depth) + close;
     }
-    return serialize(value, 0, '');
+    return serialize(value, 0);
 }
 export const JSON5 = {
     parse(input: unknown): any { return parseJSON5(input); },
