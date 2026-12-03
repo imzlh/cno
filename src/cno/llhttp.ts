@@ -298,9 +298,21 @@ function createResponseStreamParser(onMessage: (msg: CNO.HttpResponseMessage) =>
 // One-shot parse
 
 function parseRequest(data: Uint8Array | ArrayBuffer): CNO.HttpRequestMessage {
+    return parseMessage(data, 0);
+}
+
+function parseResponse(data: Uint8Array | ArrayBuffer): CNO.HttpResponseMessage {
+    return parseMessage(data, 1);
+}
+
+function parseMessage(data: Uint8Array | ArrayBuffer, type: 0): CNO.HttpRequestMessage;
+function parseMessage(data: Uint8Array | ArrayBuffer, type: 1): CNO.HttpResponseMessage;
+function parseMessage(data: Uint8Array | ArrayBuffer, type: 0 | 1): HttpStreamMessage {
     const buf = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
     let method: CNO.HttpMethod = 'GET';
     let url = '';
+    let statusCode = 0;
+    let statusText = '';
     let headerField = '';
     const headers = new Headers();
     let upgrade = false;
@@ -309,8 +321,12 @@ function parseRequest(data: Uint8Array | ArrayBuffer): CNO.HttpRequestMessage {
     let httpMinor = 1;
     const bodyChunks: Uint8Array[] = [];
 
-    const parser = new http.Parser(http.REQUEST);
-    parser.onUrl = (b, off, len) => { url += decode(b, off, len); };
+    const parser = new http.Parser(type === 0 ? http.REQUEST : http.RESPONSE);
+    if (type === 0) {
+        parser.onUrl = (buffer, offset, length) => { url += decode(buffer, offset, length); };
+    } else {
+        parser.onStatus = (buffer, offset, length) => { statusText += decode(buffer, offset, length); };
+    }
     let headerValue: string | null = null;
     parser.onHeaderField = (b, off, len) => {
         if (headerValue !== null) {
@@ -325,17 +341,22 @@ function parseRequest(data: Uint8Array | ArrayBuffer): CNO.HttpRequestMessage {
             headers.append(headerField, headerValue);
             headerField = ''; headerValue = null;
         }
-        const s = parser.state;
-        method = METHODS[s.method] ?? 'GET';
-        upgrade = s.upgrade;
-        keepAlive = s.keepAlive;
-        httpMajor = s.httpMajor;
-        httpMinor = s.httpMinor;
+        const state = parser.state;
+        if (type === 0) {
+            method = METHODS[state.method] ?? 'GET';
+            upgrade = state.upgrade;
+        } else {
+            statusCode = state.status;
+        }
+        keepAlive = state.keepAlive;
+        httpMajor = state.httpMajor;
+        httpMinor = state.httpMinor;
+        if (type === 1 && !statusText) statusText = http.strstatus(statusCode);
     };
     parser.onBody = (b, off, len) => { bodyChunks.push(toByteView(b).slice(off, off + len)); };
 
     const result = parser.execute(buf);
-    if (result.errno !== 0 && result.name !== 'HPE_PAUSED_UPGRADE') {
+    if (result.errno !== 0 && (type === 1 || result.name !== 'HPE_PAUSED_UPGRADE')) {
         throw new Error(`HTTP parse error: ${result.reason ?? result.name}`);
     }
     parser.finish();
@@ -344,55 +365,9 @@ function parseRequest(data: Uint8Array | ArrayBuffer): CNO.HttpRequestMessage {
         ? new ReadableStream({ start(c) { for (const ch of bodyChunks) c.enqueue(ch); c.close(); } })
         : null;
 
-    return { method, url, httpVersion: `${httpMajor}.${httpMinor}`, headers, body, upgrade, keepAlive };
-}
-
-function parseResponse(data: Uint8Array | ArrayBuffer): CNO.HttpResponseMessage {
-    const buf = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
-    let statusCode = 0;
-    let statusText = '';
-    let headerField = '';
-    const headers = new Headers();
-    let keepAlive = false;
-    let httpMajor = 1;
-    let httpMinor = 1;
-    const bodyChunks: Uint8Array[] = [];
-
-    const parser = new http.Parser(http.RESPONSE);
-    parser.onStatus = (b, off, len) => { statusText += decode(b, off, len); };
-    let headerValue: string | null = null;
-    parser.onHeaderField = (b, off, len) => {
-        if (headerValue !== null) {
-            headers.append(headerField, headerValue);
-            headerField = ''; headerValue = null;
-        }
-        headerField += decode(b, off, len);
-    };
-    parser.onHeaderValue = (b, off, len) => { headerValue = (headerValue ?? '') + decode(b, off, len); };
-    parser.onHeadersComplete = () => {
-        if (headerValue !== null) {
-            headers.append(headerField, headerValue);
-            headerField = ''; headerValue = null;
-        }
-        const s = parser.state;
-        statusCode = s.status;
-        keepAlive = s.keepAlive;
-        httpMajor = s.httpMajor;
-        httpMinor = s.httpMinor;
-        if (!statusText) statusText = http.strstatus(statusCode);
-    };
-    parser.onBody = (b, off, len) => { bodyChunks.push(toByteView(b).slice(off, off + len)); };
-
-    const result = parser.execute(buf);
-    if (result.errno !== 0) {
-        throw new Error(`HTTP parse error: ${result.reason ?? result.name}`);
+    if (type === 0) {
+        return { method, url, httpVersion: `${httpMajor}.${httpMinor}`, headers, body, upgrade, keepAlive };
     }
-    parser.finish();
-
-    const body = bodyChunks.length > 0
-        ? new ReadableStream({ start(c) { for (const ch of bodyChunks) c.enqueue(ch); c.close(); } })
-        : null;
-
     return { statusCode, statusText, httpVersion: `${httpMajor}.${httpMinor}`, headers, body, keepAlive };
 }
 
