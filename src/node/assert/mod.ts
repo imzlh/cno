@@ -455,20 +455,13 @@ function describeValue(value: unknown): string {
 }
 
 function resolveRejectsPromise(block: unknown): Promise<unknown> {
-    if (typeof block !== 'function') {
-        if (isPromiseLike(block)) return block;
-        const err = new TypeError(
-            `The "promiseFn" argument must be of type function or an instance of Promise. Received ${describeValue(block)}`,
-        ) as TypeError & { code?: string };
-        err.code = 'ERR_INVALID_ARG_TYPE';
-        throw err;
-    }
-    const returned = (block as () => unknown)();
+    const isFunction = typeof block === 'function';
+    const returned = isFunction ? block() : block;
     if (isPromiseLike(returned)) return returned;
-    const err = new TypeError(
-        `Expected instance of Promise to be returned from the "promiseFn" function but got ${describeValue(returned)}.`,
-    ) as TypeError & { code?: string };
-    err.code = 'ERR_INVALID_RETURN_VALUE';
+    const err: TypeError & { code?: string } = new TypeError(isFunction
+        ? `Expected instance of Promise to be returned from the "promiseFn" function but got ${describeValue(returned)}.`
+        : `The "promiseFn" argument must be of type function or an instance of Promise. Received ${describeValue(block)}`);
+    err.code = isFunction ? 'ERR_INVALID_RETURN_VALUE' : 'ERR_INVALID_ARG_TYPE';
     throw err;
 }
 
