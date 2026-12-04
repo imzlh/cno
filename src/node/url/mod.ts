@@ -11,7 +11,7 @@ import path from '../path';
 import { decode as punyDecode, encode as punyEncode } from '../punycode/mod';
 import { getCtsBridge } from '../_internal/cts-bridge';
 import { describeReceivedCompat } from '../_internal/errors';
-import { formatIpv6, parseIpv6Parts } from '../../utils/ip';
+import { formatIpv6, parseIpv4Host, parseIpv6Parts } from '../../utils/ip';
 import { convertToASCII, convertToUnicode } from '../../utils/idna';
 
 export const URLSearchParams = globalThis.URLSearchParams;
@@ -395,7 +395,7 @@ function formatWhatwgUrl(url: URL, options?: UrlFormatOptions): string {
 
 export function format(url: string | URL | UrlObject, options?: UrlFormatOptions): string {
     if (typeof url === 'string') {
-        return formatWhatwgUrl(new URL(url), options);
+        return format(parse(url));
     }
     // Prefer WHATWG URL instances over legacy UrlObject duck-types.
     if (url instanceof globalThis.URL) {
@@ -594,8 +594,8 @@ export function domainToASCII(domain: string): string {
     if (DISALLOWED_DOMAIN_ASCII.test(input)) return '';
 
     const result = convertToASCII(input);
-    if (!result.error && !DISALLOWED_DOMAIN_ASCII.test(result.domain)) return result.domain;
-    if (/^[\x00-\x7F]*$/.test(input) && !DISALLOWED_DOMAIN_ASCII.test(input)) return result.domain;
+    if (!result.error && !DISALLOWED_DOMAIN_ASCII.test(result.domain)) return parseIpv4Host(result.domain) ?? '';
+    if (/^[\x00-\x7F]*$/.test(input) && !DISALLOWED_DOMAIN_ASCII.test(input)) return parseIpv4Host(result.domain) ?? '';
     return '';
 }
 
@@ -616,8 +616,8 @@ export function domainToUnicode(domain: string): string {
     if (DISALLOWED_DOMAIN_ASCII.test(input)) return '';
 
     const result = convertToUnicode(input);
-    if (!result.error && !DISALLOWED_DOMAIN_ASCII.test(result.domain)) return result.domain;
-    if (/^[\x00-\x7F]*$/.test(input) && !DISALLOWED_DOMAIN_ASCII.test(input)) return result.domain;
+    if (!result.error && !DISALLOWED_DOMAIN_ASCII.test(result.domain)) return parseIpv4Host(result.domain) ?? '';
+    if (/^[\x00-\x7F]*$/.test(input) && !DISALLOWED_DOMAIN_ASCII.test(input)) return parseIpv4Host(result.domain) ?? '';
     return '';
 }
 

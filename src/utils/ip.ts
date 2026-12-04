@@ -9,6 +9,53 @@ export function isIPv4(input: string): boolean {
     });
 }
 
+function parseIpv4Number(input: string): number | null {
+    if (input === '') return null;
+    let radix = 10;
+    let digits = input;
+    if (/^0[xX]/.test(digits)) {
+        radix = 16;
+        digits = digits.slice(2);
+    } else if (digits.length > 1 && digits.startsWith('0')) {
+        radix = 8;
+        digits = digits.slice(1);
+    }
+    if (!digits) return 0;
+    if (!(radix === 16 ? /^[\da-fA-F]+$/ : radix === 8 ? /^[0-7]+$/ : /^\d+$/).test(digits)) return null;
+    const value = Number.parseInt(digits, radix);
+    return Number.isSafeInteger(value) && value <= 0xFFFFFFFF ? value : null;
+}
+
+function endsInIpv4Number(parts: readonly string[]): boolean {
+    const last = parts[parts.length - 1]!;
+    return parseIpv4Number(last) !== null || /^\d+$/.test(last) || /^0[xX][\da-fA-F]*$/.test(last);
+}
+
+export function parseIpv4Host(host: string): string | null {
+    const parts = host.split('.');
+    if (parts[parts.length - 1] === '') parts.pop();
+    if (!parts.length || !endsInIpv4Number(parts)) return host;
+    if (parts.length > 4) return null;
+
+    const numbers: number[] = [];
+    for (const part of parts) {
+        const number = parseIpv4Number(part);
+        if (number === null) return null;
+        numbers.push(number);
+    }
+    for (let index = 0; index < numbers.length - 1; index++) {
+        if (numbers[index]! > 255) return null;
+    }
+    const lastLimit = 2 ** (8 * (5 - numbers.length));
+    if (numbers[numbers.length - 1]! >= lastLimit) return null;
+
+    let address = numbers[numbers.length - 1]!;
+    for (let index = 0; index < numbers.length - 1; index++) {
+        address += numbers[index]! * 2 ** (8 * (3 - index));
+    }
+    return [24, 16, 8, 0].map(shift => String((address >>> shift) & 0xFF)).join('.');
+}
+
 export function parseIpv6Parts(input: string): number[] | null {
     if (typeof input !== 'string') return null;
     const zoneIndex = input.indexOf('%');
