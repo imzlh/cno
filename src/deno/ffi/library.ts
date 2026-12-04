@@ -103,24 +103,31 @@ class DynamicLibrary<S extends Deno.ForeignLibraryInterface> implements Deno.Dyn
 
         for (const [name, definition] of Object.entries(definitions)) {
             const symbolName = definition.name ?? name;
-            const key = name as keyof S;
+            let value: unknown;
 
             try {
                 if ('parameters' in definition) {
-                    result[key] = this.createFunction(symbolName, definition);
+                    value = this.createFunction(symbolName, definition);
                 } else if ('type' in definition) {
-                    result[key] = this.createStatic(symbolName, definition);
+                    value = this.createStatic(symbolName, definition);
                 }
             } catch (error) {
                 // The native binding reports lookup failures as ReferenceError.
                 // Optional symbols suppress only that failure; an invalid ABI
                 // descriptor or an allocation failure must remain observable.
                 if (definition.optional && error instanceof ReferenceError) {
-                    result[key] = null;
+                    value = null;
                 } else {
                     throw error;
                 }
             }
+
+            Object.defineProperty(result, name, {
+                value,
+                writable: true,
+                enumerable: true,
+                configurable: true,
+            });
         }
 
         return result as Deno.StaticForeignLibraryInterface<S>;
