@@ -69,7 +69,7 @@ export interface NodeModuleInterop {
     setCache?: (value: Record<string, unknown>) => void;
     setExtensions?: (value: Record<string, unknown>) => void;
     replaceCache?: (value: Record<string, unknown>) => void;
-    resetCache?: (value?: Record<string, unknown>) => void;
+    resetCache?: () => void;
     cacheIsDefault?: () => boolean;
     load?: (specifier: string, parent: { filename: string; id: string }, isMain: boolean) => unknown;
     resolve?: (specifier: string, parent: { filename: string; id: string }, options?: { paths?: string[] }) => string;
@@ -345,14 +345,7 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
             Reflect.set(bridge, key, value);
         }
         interop.replaceCache = value => { replacementCache = value; };
-        interop.resetCache = value => {
-            replacementCache = undefined;
-            for (const key of Object.keys(overrides)) delete overrides[key];
-            overrideCount = 0;
-            if (value) {
-                for (const key of Object.keys(value)) cache.set(key.replace(/\\/g, '/'), value[key]);
-            }
-        };
+        interop.resetCache = () => { replacementCache = undefined; };
         if (!existing) evbus.set('cts.internal', 'bridge', bridge);
         evbus.emit('cts.internal', 'bridge-ready', bridge);
         if (bridge.mkRequire !== mkRequire) return dispose;
