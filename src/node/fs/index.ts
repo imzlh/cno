@@ -3,5 +3,12 @@
  * Based on CModuleFS and CModuleAsyncFS implementation
  */
 
-export * as default from "./mod";
-export * from "./mod";
+import * as fs from './mod';
+
+declare const __CNO_EMBEDDED__: boolean | undefined;
+
+const fsModule: typeof fs = { ...fs };
+
+if (typeof __CNO_EMBEDDED__ === 'undefined') module.exports = fsModule;
+export default fsModule;
+export * from './mod';
