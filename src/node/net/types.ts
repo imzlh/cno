@@ -2,6 +2,7 @@
 // merged type+value declarations live in ./socket and ./server.
 
 import type { EventEmitter } from '../events';
+import type { LookupFunction } from 'node:net';
 import type { Duplex } from '../stream';
 import type { setTimeout as nodeSetTimeout } from '../timers';
 
@@ -26,7 +27,9 @@ export interface TcpNetConnectOpts {
     localPort?: number;
     family?: number;
     hints?: number;
-    lookup?: (hostname: string, options: unknown, callback: (err: Error | null, address: string, family: number) => void) => void;
+    lookup?: LookupFunction;
+    autoSelectFamily?: boolean;
+    autoSelectFamilyAttemptTimeout?: number;
     noDelay?: boolean;
     keepAlive?: boolean;
     keepAliveInitialDelay?: number;
@@ -88,6 +91,11 @@ export interface HttpOwnedTransport {
     close(): void;
 }
 
+export interface ConnectRequest {
+    timer: ReturnType<typeof nodeSetTimeout> | null;
+    cancelAttempt: (() => void) | null;
+}
+
 export interface Socket extends Duplex {
     _tcp: CModuleStreams.TCP | null;
     _stream: CModuleStreams.Pipe | null;
@@ -102,6 +110,7 @@ export interface Socket extends Duplex {
     _remoteAddress: AddressInfo | null;
     _timeout: number | null;
     _timeoutId: ReturnType<typeof nodeSetTimeout> | null;
+    _connectRequest: ConnectRequest | null;
     _keepAlive: boolean;
     _keepAliveDelay: number;
     _noDelay: boolean;
@@ -124,6 +133,7 @@ export interface Socket extends Duplex {
     remoteAddress?: string;
     remotePort?: number;
     remoteFamily?: string;
+    autoSelectFamilyAttemptedAddresses?: string[];
     readonly pending: boolean;
     timeout?: number;
     readyState: 'opening' | 'open' | 'readOnly' | 'writeOnly' | 'closed';

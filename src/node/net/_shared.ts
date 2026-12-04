@@ -3,11 +3,13 @@
  * options, quiet cleanup, listen-error shaping, tick deferral, port/address
  * normalisation, connect-time DNS, and the IP-literal utilities.
  *
- * mod.ts re-exports only `isIP` / `isIPv4` / `isIPv6` from here.
+ * mod.ts re-exports IP utilities and connection defaults from here.
  */
 
 import type { EventEmitter } from '../events';
+import type { LookupAddress } from 'node:dns';
 import { normalizeErrnoError } from '../_internal/errno';
+import { describeReceived, withCode } from '../_internal/errors';
 import { deferTick } from '../_internal/defer-tick';
 import { isIPv4, parseIpv6Parts } from '../_internal/ip';
 import { errnoDescription, errnoName, errorCode, hasErrno, isErrorValue } from '../../utils/errno';
@@ -21,6 +23,43 @@ export { isIPv4, parseIpv6Parts };
 const os = import.meta.use('os');
 const nativeDns = import.meta.use('dns');
 const nativeError = import.meta.use('error');
+
+let defaultAutoSelectFamily = true;
+let defaultAutoSelectFamilyAttemptTimeout = 250;
+
+export function validateAutoSelectFamily(value: unknown, name = 'value'): boolean {
+    if (typeof value !== 'boolean') {
+        throw withCode(new TypeError(`The "${name}" argument must be of type boolean. Received ${describeReceived(value)}`), 'ERR_INVALID_ARG_TYPE');
+    }
+    return value;
+}
+
+export function normalizeAutoSelectFamilyAttemptTimeout(value: unknown, name = 'value'): number {
+    if (typeof value !== 'number') {
+        throw withCode(new TypeError(`The "${name}" argument must be of type number. Received ${describeReceived(value)}`), 'ERR_INVALID_ARG_TYPE');
+    }
+    const range = Number.isInteger(value) ? '>= 1 && <= 2147483647' : 'an integer';
+    if (!Number.isInteger(value) || value < 1 || value > 2147483647) {
+        throw withCode(new RangeError(`The value of "${name}" is out of range. It must be ${range}. Received ${Object.is(value, -0) ? '-0' : value}`), 'ERR_OUT_OF_RANGE');
+    }
+    return Math.max(10, value);
+}
+
+export function getDefaultAutoSelectFamily(): boolean {
+    return defaultAutoSelectFamily;
+}
+
+export function setDefaultAutoSelectFamily(value: boolean): void {
+    defaultAutoSelectFamily = validateAutoSelectFamily(value);
+}
+
+export function getDefaultAutoSelectFamilyAttemptTimeout(): number {
+    return defaultAutoSelectFamilyAttemptTimeout;
+}
+
+export function setDefaultAutoSelectFamilyAttemptTimeout(value: number): void {
+    defaultAutoSelectFamilyAttemptTimeout = normalizeAutoSelectFamilyAttemptTimeout(value);
+}
 
 export function normalizeTcpHost(host: string): string {
     if (!host || host === '*') return '0.0.0.0';
@@ -123,7 +162,7 @@ export function emitListeningAsync(server: Server): void {
 // Port validation, address-family normalisation, and connect-time DNS
 // resolution. Internal to the net module — not re-exported from mod.ts.
 
-type ResolvedConnectAddress = { address: string; family: 4 | 6 };
+export type ResolvedConnectAddress = { address: string; family: 4 | 6 };
 
 export function normalizeFamily(value: unknown): 0 | 4 | 6 {
     if (value === undefined || value === 0) return 0;
@@ -160,7 +199,7 @@ export function abortError(): Error & { code: string; name: string } {
     return error;
 }
 
-export function resolveConnectAddress(hostname: string, options: TcpNetConnectOpts): Promise<ResolvedConnectAddress> {
+export function resolveConnectAddresses(hostname: string, options: TcpNetConnectOpts, all: boolean): Promise<LookupAddress[]> {
     const requestedFamily = normalizeFamily(options.family);
     const literalFamily = isIPv4(hostname) ? 4 : isIPv6(hostname) ? 6 : 0;
     if (literalFamily) {
@@ -169,16 +208,24 @@ export function resolveConnectAddress(hostname: string, options: TcpNetConnectOp
             error.code = 'EAI_FAMILY';
             return Promise.reject(error);
         }
-        return Promise.resolve({ address: hostname, family: literalFamily });
+        return Promise.resolve([{ address: hostname, family: literalFamily }]);
     }
 
     return new Promise((resolve, reject) => {
         let settled = false;
-        const finish = (error: unknown, address?: string, family?: number | string): void => {
+        const finish = (error: unknown, address?: string | LookupAddress[], family?: number | string): void => {
             if (settled) return;
             settled = true;
             if (error) {
                 reject(error);
+                return;
+            }
+            if (all) {
+                if (!Array.isArray(address) || address.length === 0) {
+                    reject(Object.assign(new Error('Invalid address returned by lookup'), { code: 'EAI_FAIL' }));
+                } else {
+                    resolve(address);
+                }
                 return;
             }
             const resolvedFamily = family === 'IPv4' ? 4 : family === 'IPv6' ? 6 : family;
@@ -190,15 +237,17 @@ export function resolveConnectAddress(hostname: string, options: TcpNetConnectOp
                 reject(Object.assign(new Error('Address family not supported'), { code: 'EAI_FAMILY' }));
                 return;
             }
-            resolve({ address, family: resolvedFamily });
+            resolve([{ address, family: resolvedFamily }]);
         };
 
         if (options.lookup) {
             try {
-                options.lookup(hostname, {
+                const lookupOptions = {
                     family: requestedFamily,
                     hints: options.hints ?? 0,
-                }, finish);
+                    ...(all ? { all: true } : {}),
+                };
+                options.lookup(hostname, lookupOptions, finish);
             } catch (error) {
                 finish(error);
             }
@@ -207,11 +256,33 @@ export function resolveConnectAddress(hostname: string, options: TcpNetConnectOp
 
         nativeDns.resolve(hostname, {
             family: requestedFamily === 4 ? os.AF_INET : requestedFamily === 6 ? os.AF_INET6 : os.AF_UNSPEC,
+            hints: options.hints ?? 0,
         }).then((addresses: Array<{ ip: string; family: number }>) => {
             const first = addresses[0];
-            finish(first ? null : Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' }), first?.ip, first?.family);
+            const error = first ? null : Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' });
+            finish(error, all ? addresses.map(({ ip, family }) => ({ address: ip, family })) : first?.ip, first?.family);
         }, finish);
     });
+}
+
+export function orderConnectAddresses(addresses: LookupAddress[]): ResolvedConnectAddress[] {
+    const preferred: ResolvedConnectAddress[] = [];
+    const alternate: ResolvedConnectAddress[] = [];
+    const seen = new Set<string>();
+    for (const { address, family } of addresses) {
+        if (typeof address !== 'string' || (family !== 4 && family !== 6) || isIP(address) !== family) continue;
+        const key = `${family}:${address}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const destination = preferred.length === 0 || family === preferred[0].family ? preferred : alternate;
+        destination.push({ address, family });
+    }
+    const ordered: ResolvedConnectAddress[] = [];
+    for (let index = 0; index < Math.max(preferred.length, alternate.length); index++) {
+        if (index < preferred.length) ordered.push(preferred[index]);
+        if (index < alternate.length) ordered.push(alternate[index]);
+    }
+    return ordered;
 }
 
 // IP-literal utilities: `isIP` / `isIPv4` / `isIPv6` plus the IPv6 parser

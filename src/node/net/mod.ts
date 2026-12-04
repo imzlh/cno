@@ -53,4 +53,12 @@ export { Server } from './server';
 
 export { BlockList, SocketAddress, type SocketAddressInit } from './blocklist';
 
-export { isIP, isIPv4, isIPv6 } from './_shared';
+export {
+    getDefaultAutoSelectFamily,
+    getDefaultAutoSelectFamilyAttemptTimeout,
+    isIP,
+    isIPv4,
+    isIPv6,
+    setDefaultAutoSelectFamily,
+    setDefaultAutoSelectFamilyAttemptTimeout,
+} from './_shared';

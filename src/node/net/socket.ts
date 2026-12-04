@@ -1,7 +1,3 @@
-const streams = import.meta.use('streams');
-const os = import.meta.use('os');
-const engine = import.meta.use('engine');
-
 import { Duplex } from '../stream';
 import { clearTimeout, setTimeout } from '../timers';
 import { normalizeErrnoError } from '../_internal/errno';
@@ -14,15 +10,23 @@ import {
     destroyWithReadError,
     emitErrorQuietly,
     flattenPrototype,
+    getDefaultAutoSelectFamily,
+    getDefaultAutoSelectFamilyAttemptTimeout,
     isIPv4,
     isIPv6,
-    resolveConnectAddress,
+    normalizeAutoSelectFamilyAttemptTimeout,
+    normalizeFamily,
+    orderConnectAddresses,
+    resolveConnectAddresses,
     setTcpKeepAlive,
     stopPipeReadQuietly,
+    validateAutoSelectFamily,
     validatePort,
 } from './_shared';
+import type { ResolvedConnectAddress } from './_shared';
 import type {
     AddressInfo,
+    ConnectRequest,
     HttpOwnedTransport,
     NetConnectOpts,
     Socket as SocketShape,
@@ -31,6 +35,10 @@ import type {
     TcpNetConnectOpts,
     UpgradeHandle,
 } from './types';
+
+const streams = import.meta.use('streams');
+const os = import.meta.use('os');
+const engine = import.meta.use('engine');
 
 /** Guards net.client.socket against the pipe branch's re-entrant connect(). */
 const kNetClientSocketPublished = Symbol('kNetClientSocketPublished');
@@ -66,6 +74,7 @@ function initSocket(self: Socket, options?: SocketConstructorOpts): void {
     self._remoteAddress = null;
     self._timeout = null;
     self._timeoutId = null;
+    self._connectRequest = null;
     self._keepAlive = false;
     self._keepAliveDelay = 0;
     self._noDelay = false;
@@ -212,6 +221,137 @@ function armSocketTimeout(socket: Socket): void {
     socket._timeoutId.unref();
 }
 
+function clearConnectAttemptTimer(request: ConnectRequest): void {
+    const timer = request.timer;
+    request.timer = null;
+    if (timer) clearTimeout(timer);
+}
+
+function isConnectRequestActive(socket: Socket, request: ConnectRequest): boolean {
+    return socket._connectRequest === request && !socket._destroyed;
+}
+
+function cancelConnectRequest(request: ConnectRequest): void {
+    if (request.cancelAttempt) request.cancelAttempt();
+    else clearConnectAttemptTimer(request);
+}
+
+function connectAddressError(raw: unknown, address: string, port: number): Error & { code?: string } {
+    const error = normalizeErrnoError(raw, 'connect');
+    Reflect.set(error, 'address', address);
+    Reflect.set(error, 'port', port);
+    return error;
+}
+
+function connectTcpAddress(
+    socket: Socket,
+    request: ConnectRequest,
+    destination: ResolvedConnectAddress,
+    options: TcpNetConnectOpts,
+    timeout?: number,
+): Promise<CModuleStreams.TCP | undefined> {
+    const { address, family } = destination;
+    const { port } = options;
+    return new Promise((resolve, reject) => {
+        if (!isConnectRequestActive(socket, request)) {
+            resolve(undefined);
+            return;
+        }
+        let tcp: CModuleStreams.TCP | null = null;
+        const cancel = () => {
+            request.cancelAttempt = null;
+            const handle = tcp;
+            tcp = null;
+            if (socket._tcp === handle) socket._tcp = null;
+            try {
+                clearConnectAttemptTimer(request);
+            } finally {
+                if (handle) closeQuietly(handle);
+                resolve(undefined);
+            }
+        };
+        const active = () => isConnectRequestActive(socket, request) && request.cancelAttempt === cancel;
+        const finish = (raw?: unknown, event?: 'connectionAttemptFailed' | 'connectionAttemptTimeout') => {
+            if (!active()) return;
+            const error = raw === undefined ? undefined : connectAddressError(raw, address, port);
+            if (!active()) return;
+            const handle = tcp;
+            if (error) {
+                request.cancelAttempt = null;
+                tcp = null;
+                if (socket._tcp === handle) socket._tcp = null;
+            }
+            try {
+                clearConnectAttemptTimer(request);
+            } finally {
+                if (error) {
+                    if (handle) closeQuietly(handle);
+                    reject(error);
+                    if (event && isConnectRequestActive(socket, request)) {
+                        if (event === 'connectionAttemptTimeout') socket.emit(event, address, port, family);
+                        else socket.emit(event, address, port, family, error);
+                    }
+                } else {
+                    resolve(isConnectRequestActive(socket, request) && socket._tcp === handle ? handle ?? undefined : undefined);
+                }
+            }
+        };
+        request.cancelAttempt = cancel;
+        try {
+            tcp = new streams.TCP(family === 6 ? os.AF_INET6 : os.AF_INET);
+            if (!active()) {
+                closeQuietly(tcp);
+                tcp = null;
+                return;
+            }
+            socket._tcp = tcp;
+            if (!socket._refed) tcp.unref();
+            const localAddress = options.localAddress || undefined;
+            const localPort = options.localPort || undefined;
+            if (localAddress !== undefined) {
+                const localFamily = isIPv4(localAddress) ? 4 : isIPv6(localAddress) ? 6 : 0;
+                if (!localFamily) throw Object.assign(new Error(`bind EINVAL ${localAddress}`), { code: 'EINVAL' });
+                if (localFamily !== family) throw Object.assign(new Error('bind EAFNOSUPPORT'), { code: 'EAFNOSUPPORT' });
+            }
+            if (localPort !== undefined) validatePort(localPort, 'localPort');
+            if (localAddress !== undefined || localPort !== undefined) {
+                tcp.bind({
+                    ip: localAddress ?? (family === 6 ? '::' : '0.0.0.0'),
+                    port: localPort ?? 0,
+                });
+            }
+            if (!active()) return;
+            if (socket._noDelay) tcp.setNoDelay(true);
+            if (!active()) return;
+            socket.emit('connectionAttempt', address, port, family);
+            if (!active()) return;
+            socket.autoSelectFamilyAttemptedAddresses?.push(`${address}:${port}`);
+            try {
+                tcp.connect({ ip: address, port }).then(() => finish(), (raw) => finish(raw, 'connectionAttemptFailed'));
+                if (!active()) return;
+                if (timeout !== undefined) {
+                    const timer = setTimeout(() => {
+                        finish(Object.assign(new Error(`connect ETIMEDOUT ${address}:${port}`), {
+                            code: 'ETIMEDOUT',
+                            syscall: 'connect',
+                        }), 'connectionAttemptTimeout');
+                    }, timeout);
+                    if (!active()) {
+                        clearTimeout(timer);
+                        return;
+                    }
+                    request.timer = timer;
+                    if (!socket._refed) timer.unref();
+                }
+            } catch (error) {
+                finish(error, 'connectionAttemptFailed');
+            }
+        } catch (error) {
+            finish(error);
+        }
+    });
+}
+
 Socket.prototype.connect = function connect(
     this: Socket,
     portOrPath: number | string | NetConnectOpts,
@@ -260,6 +400,10 @@ Socket.prototype.connect = function connect(
         }
     } else {
         // Unix socket path
+        const previousRequest = this._connectRequest;
+        this._connectRequest = null;
+        if (previousRequest) cancelConnectRequest(previousRequest);
+        if (this._destroyed) return this;
         this.connecting = true;
         this._connecting = true;
         this.readyState = 'opening';
@@ -293,48 +437,59 @@ Socket.prototype.connect = function connect(
     port = validatePort(port);
     options = { ...options, port };
     host = host || 'localhost';
+    const autoSelectFamily = options.autoSelectFamily == null
+        ? getDefaultAutoSelectFamily()
+        : validateAutoSelectFamily(options.autoSelectFamily, 'options.autoSelectFamily');
+    const attemptTimeout = options.autoSelectFamilyAttemptTimeout == null
+        ? getDefaultAutoSelectFamilyAttemptTimeout()
+        : normalizeAutoSelectFamilyAttemptTimeout(options.autoSelectFamilyAttemptTimeout, 'options.autoSelectFamilyAttemptTimeout');
+    const allAddresses = autoSelectFamily && normalizeFamily(options.family) === 0 && !options.localAddress;
     if (connectListener) this.once('connect', connectListener);
 
+    const request: ConnectRequest = { timer: null, cancelAttempt: null };
+    const previousRequest = this._connectRequest;
+    this._connectRequest = request;
+    if (previousRequest) cancelConnectRequest(previousRequest);
+    if (!isConnectRequestActive(this, request)) return this;
     this.connecting = true;
     this._connecting = true;
     this.readyState = 'opening';
 
     let lookupSucceeded = false;
-    let resolvedAddress: string | undefined;
-    resolveConnectAddress(host, options).then(({ address, family }) => {
-        if (this._destroyed) return;
+    resolveConnectAddresses(host, options, allAddresses).then(async (addresses) => {
+        if (!isConnectRequestActive(this, request)) return;
         lookupSucceeded = true;
-        resolvedAddress = address;
-        if (!isIPv4(host) && !isIPv6(host)) this.emit('lookup', null, address, family, host);
-
-        // Node gates the local bind on truthiness (`if (localAddress || localPort)`);
-        // undici passes `localAddress: null`.
-        const localAddress = options?.localAddress || undefined;
-        const localPort = options?.localPort || undefined;
-        if (localAddress !== undefined) {
-            const localFamily = isIPv4(localAddress) ? 4 : isIPv6(localAddress) ? 6 : 0;
-            if (!localFamily) throw Object.assign(new Error(`bind EINVAL ${localAddress}`), { code: 'EINVAL' });
-            if (localFamily !== family) throw Object.assign(new Error('bind EAFNOSUPPORT'), { code: 'EAFNOSUPPORT' });
+        if (!isIPv4(host) && !isIPv6(host)) {
+            for (const { address, family } of addresses) {
+                this.emit('lookup', null, address, family, host);
+                if (!isConnectRequestActive(this, request)) return;
+            }
         }
-        if (localPort !== undefined) validatePort(localPort, 'localPort');
-
-        const tcp = new streams.TCP(family === 6 ? os.AF_INET6 : os.AF_INET);
-        this._tcp = tcp;
-        if (!this._refed) tcp.unref();
-        if (localAddress !== undefined || localPort !== undefined) {
-            tcp.bind({
-                ip: localAddress ?? (family === 6 ? '::' : '0.0.0.0'),
-                port: localPort ?? 0,
-            });
+        const destinations = orderConnectAddresses(addresses);
+        if (destinations.length === 0) {
+            throw Object.assign(new Error('Invalid address returned by lookup'), { code: 'EAI_FAIL' });
         }
-        if (this._noDelay) tcp.setNoDelay(true);
-        return tcp.connect({ ip: address, port }).then(() => tcp);
+        if (destinations.length > 1) this.autoSelectFamilyAttemptedAddresses = [];
+        const errors: Array<Error & { code?: string }> = [];
+        for (let index = 0; index < destinations.length; index++) {
+            if (!isConnectRequestActive(this, request)) return;
+            try {
+                return await connectTcpAddress(this, request, destinations[index], options, index < destinations.length - 1 ? attemptTimeout : undefined);
+            } catch (error) {
+                if (!isConnectRequestActive(this, request)) return;
+                if (destinations.length === 1) throw error;
+                errors.push(normalizeErrnoError(error, 'connect'));
+            }
+        }
+        throw Object.assign(new AggregateError(errors), { code: errors[0].code });
     }).then((tcp) => {
-        if (!tcp || this._destroyed) return;
+        if (!tcp || !isConnectRequestActive(this, request) || this._tcp !== tcp) return;
+        request.cancelAttempt = null;
         this.connecting = false;
         this._connecting = false;
         this.readyState = 'open';
         armSocketTimeout(this);
+        if (!isConnectRequestActive(this, request)) return;
 
         const localInfo = tcp.sockname;
         this.localAddress = localInfo.ip;
@@ -350,23 +505,27 @@ Socket.prototype.connect = function connect(
             setTcpKeepAlive(tcp, true, this._keepAliveDelay);
         }
 
+        if (!isConnectRequestActive(this, request)) return;
         this.emit('connect');
+        if (!isConnectRequestActive(this, request)) return;
         this.emit('ready');
+        if (!isConnectRequestActive(this, request)) return;
         // A listener may have handed the TCP to http/http2.
         if (!this._destroyed && !this._httpOwned) this._startTcpRead();
+        if (isConnectRequestActive(this, request)) {
+            request.cancelAttempt = null;
+            this._connectRequest = null;
+        }
     }).catch((err) => {
+        if (!isConnectRequestActive(this, request)) return;
         if (!lookupSucceeded && !isIPv4(host) && !isIPv6(host) && !this._destroyed) {
             this.emit('lookup', normalizeErrnoError(err, 'getaddrinfo'), undefined, undefined, host);
         }
+        if (!isConnectRequestActive(this, request)) return;
         this.connecting = false;
         this._connecting = false;
-        // Node connect errors carry the dialed address/port — user code reads them.
         const error = normalizeErrnoError(err, 'connect');
-        if (lookupSucceeded) {
-            Reflect.set(error, 'address', resolvedAddress ?? host);
-            Reflect.set(error, 'port', port);
-        }
-        if (!this._destroyed) this.destroy(error);
+        if (isConnectRequestActive(this, request)) this.destroy(error);
     });
 
     return this;
@@ -493,6 +652,7 @@ Socket.prototype.unref = function unref(this: Socket): Socket {
     this._refed = false;
     if (this._tcp) this._tcp.unref();
     if (this._stream) this._stream.unref();
+    if (this._connectRequest?.timer) this._connectRequest.timer.unref();
     return this;
 };
 
@@ -500,6 +660,7 @@ Socket.prototype.ref = function ref(this: Socket): Socket {
     this._refed = true;
     if (this._tcp) this._tcp.ref();
     if (this._stream) this._stream.ref();
+    if (this._connectRequest?.timer) this._connectRequest.timer.ref();
     return this;
 };
 
@@ -731,6 +892,9 @@ Socket.prototype.destroy = function destroy(this: Socket, error?: Error): Socket
     this.readyState = 'closed';
     this.readable = false;
     this.writable = false;
+    const connectRequest = this._connectRequest;
+    this._connectRequest = null;
+    if (connectRequest) cancelConnectRequest(connectRequest);
 
     if (this._timeoutId) {
         clearTimeout(this._timeoutId);
