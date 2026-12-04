@@ -184,7 +184,7 @@ const HASH_FUNCTIONS: Record<string, (data: ArrayBuffer) => ArrayBuffer> = {
 };
 
 function getHashFunction(algorithm: HashAlgorithmIdentifier): (data: ArrayBuffer) => ArrayBuffer {
-    const normalized = typeof algorithm === 'string' ? algorithm.toUpperCase() : normalizeAlgorithm(algorithm).name;
+    const normalized = normalizeAlgorithm(algorithm).name;
     const fn = HASH_FUNCTIONS[normalized];
     // WebCrypto requires NotSupportedError, not a bare Error.
     if (!fn) throw new DOMException(`Unrecognized algorithm name: ${normalized}`, 'NotSupportedError');
@@ -192,7 +192,7 @@ function getHashFunction(algorithm: HashAlgorithmIdentifier): (data: ArrayBuffer
 }
 
 function getHmacDefaultLength(algorithm: HashAlgorithmIdentifier): number {
-    const normalized = typeof algorithm === 'string' ? algorithm.toUpperCase() : normalizeAlgorithm(algorithm).name;
+    const normalized = normalizeAlgorithm(algorithm).name;
     return normalized === 'SHA-384' || normalized === 'SHA-512' ? 1024 : 512;
 }
 
@@ -212,7 +212,7 @@ const JWK_HMAC_ALGS: Record<string, HashAlgorithmIdentifier> = {
 };
 
 function hmacJwkAlg(hash: HashAlgorithmIdentifier): string | undefined {
-    const normalized = typeof hash === 'string' ? hash.toUpperCase() : normalizeAlgorithm(hash).name;
+    const normalized = normalizeAlgorithm(hash).name;
     const value = HMAC_JWK_ALGS[normalized];
     return typeof value === 'string' ? value : undefined;
 }
@@ -254,6 +254,12 @@ const EC_CURVES: Record<string, EcCurveImplementation> = {
         sign: crypto.ecdsaSignP521, verify: crypto.ecdsaVerifyP521, derive: crypto.ecdhDeriveP521,
     },
 };
+
+const AES_CBC: Record<number, readonly [typeof crypto.aes128CbcEncrypt, typeof crypto.aes128CbcDecrypt]> = {
+    128: [crypto.aes128CbcEncrypt, crypto.aes128CbcDecrypt],
+    192: [crypto.aes192CbcEncrypt, crypto.aes192CbcDecrypt],
+    256: [crypto.aes256CbcEncrypt, crypto.aes256CbcDecrypt],
+} as const;
 
 // DER SEQUENCE { INTEGER r, INTEGER s }  ->  r||s, each left-padded to coordLen.
 function ecdsaDerToRaw(der: ArrayBuffer, coordLen: number): ArrayBuffer {
@@ -803,23 +809,9 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             const params = algorithm as AesCbcParams;
             const keyAlg = keyImpl.algorithm as AesKeyAlgorithm;
             const iv = toArrayBuffer(params.iv);
-
-            if (keyAlg.length === 128) {
-                return mode === 'encrypt'
-                    ? crypto.aes128CbcEncrypt(keyHandle, iv, dataBuffer)
-                    : crypto.aes128CbcDecrypt(keyHandle, iv, dataBuffer);
-            }
-            if (keyAlg.length === 192) {
-                return mode === 'encrypt'
-                    ? crypto.aes192CbcEncrypt(keyHandle, iv, dataBuffer)
-                    : crypto.aes192CbcDecrypt(keyHandle, iv, dataBuffer);
-            }
-            if (keyAlg.length === 256) {
-                return mode === 'encrypt'
-                    ? crypto.aes256CbcEncrypt(keyHandle, iv, dataBuffer)
-                    : crypto.aes256CbcDecrypt(keyHandle, iv, dataBuffer);
-            }
-            throw new Error(`Unsupported AES key length: ${keyAlg.length}`);
+            const implementation = AES_CBC[keyAlg.length];
+            if (!implementation) throw new Error(`Unsupported AES key length: ${keyAlg.length}`);
+            return implementation[mode === 'encrypt' ? 0 : 1](keyHandle, iv, dataBuffer);
         }
 
         // AES-GCM

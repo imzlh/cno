@@ -316,10 +316,6 @@ class IncomingStreamController {
     #uniOpen = true;
     #bidiOpen = true;
     #closed = false;
-    #onstream: CModuleExternalQuic.Callback<[number, boolean]> | null = null;
-    #ondata: CModuleExternalQuic.Callback<[number, NativeChunk, boolean]> | null = null;
-    #onstreamreset: CModuleExternalQuic.Callback<[number, number]> | null = null;
-    #onstreamstop: CModuleExternalQuic.Callback<[number, number]> | null = null;
 
     constructor(conn: CModuleExternalQuic.Connection) {
         this.#conn = conn;
@@ -332,12 +328,12 @@ class IncomingStreamController {
             cancel: () => this.#cancelIncomingStreams('bidirectional'),
         });
 
-        this.#onstream = (streamId: number, bidirectional: boolean) => {
+        conn.onstream = (streamId: number, bidirectional: boolean) => {
             if (this.#closed) return;
             if (this.#receivers.has(streamId)) return;
             this.#openIncomingStream(streamId, bidirectional);
         };
-        this.#ondata = (streamId: number, chunk: NativeChunk, fin: boolean) => {
+        conn.ondata = (streamId: number, chunk: NativeChunk, fin: boolean) => {
             if (this.#closed) return;
             let receive = this.#receivers.get(streamId);
             if (!receive) {
@@ -351,22 +347,18 @@ class IncomingStreamController {
                 this.#receivers.delete(streamId);
             }
         };
-        this.#onstreamreset = (streamId: number, errorCode: number) => {
+        conn.onstreamreset = (streamId: number, errorCode: number) => {
             if (this.#closed) return;
             this.#receivers.get(streamId)?._reset(errorCode);
             this.#receivers.delete(streamId);
             this.#forgetIncomingStream(streamId);
         };
-        this.#onstreamstop = (streamId: number, errorCode: number) => {
+        conn.onstreamstop = (streamId: number, errorCode: number) => {
             if (this.#closed) return;
             this.#senders.get(streamId)?._stop(errorCode);
             this.#senders.delete(streamId);
             this.#forgetIncomingStream(streamId);
         };
-        conn.onstream = this.#onstream;
-        conn.ondata = this.#ondata;
-        conn.onstreamreset = this.#onstreamreset;
-        conn.onstreamstop = this.#onstreamstop;
     }
 
     #openIncomingStream(streamId: number, bidirectional: boolean): WebTransportReceiveStream | undefined {
@@ -430,10 +422,6 @@ class IncomingStreamController {
         try { this.#conn.ondata = null; } catch { /* native connection may already be disposed */ }
         try { this.#conn.onstreamreset = null; } catch { /* native connection may already be disposed */ }
         try { this.#conn.onstreamstop = null; } catch { /* native connection may already be disposed */ }
-        this.#onstream = null;
-        this.#ondata = null;
-        this.#onstreamreset = null;
-        this.#onstreamstop = null;
         for (const receive of Array.from(this.#receivers.values())) receive._connectionClosed(reason);
         for (const send of Array.from(this.#senders.values())) send._connectionClosed(reason);
         this.#receivers.clear();
@@ -534,9 +522,6 @@ export class WebTransport {
     #closedResult = Promise.withResolvers<WebTransportCloseInfo>();
     #drainingResult = Promise.withResolvers<void>();
     #state: SessionState = 'connecting';
-    #onError: ((message: string) => void) | null = null;
-    #onConnected: (() => void) | null = null;
-    #onClose: ((closeCode: number, reason: string) => void) | null = null;
 
     constructor(url: string | URL, options: WebTransportOptions = {}) {
         const target = url instanceof URL ? new URL(url.href) : new URL(url);
@@ -568,13 +553,13 @@ export class WebTransport {
             this.incomingUnidirectionalStreams = this.#streams.incomingUnidirectionalStreams;
             this.incomingBidirectionalStreams = this.#streams.incomingBidirectionalStreams;
 
-            this.#onError = (message: string) => this.#fail(message);
-            this.#onConnected = () => {
+            const onError = (message: string) => this.#fail(message);
+            const onConnected = () => {
                 if (this.#state !== 'connecting') return;
                 this.#state = 'connected';
                 this.#readyResult.resolve();
             };
-            this.#onClose = (closeCode: number, reason: string) => {
+            const onClose = (closeCode: number, reason: string) => {
                 if (this.#state === 'closed') return;
                 const connecting = this.#state === 'connecting';
                 this.#state = 'closed';
@@ -586,10 +571,10 @@ export class WebTransport {
                 this.#closedResult.resolve({ closeCode, reason });
                 this.#socket.close();
             };
-            socket.onerror = this.#onError;
-            this.#connection.onerror = this.#onError;
-            this.#connection.onconnected = this.#onConnected;
-            this.#connection.onclose = this.#onClose;
+            socket.onerror = onError;
+            this.#connection.onerror = onError;
+            this.#connection.onconnected = onConnected;
+            this.#connection.onclose = onClose;
         } catch (error) {
             try { socket.onerror = null; } catch { /* socket may already be disposed */ }
             try { socket.close(); } catch { /* preserve the construction error */ }
@@ -676,9 +661,6 @@ export class WebTransport {
         try { this.#connection.onerror = null; } catch { /* native connection may already be disposed */ }
         try { this.#connection.onconnected = null; } catch { /* native connection may already be disposed */ }
         try { this.#connection.onclose = null; } catch { /* native connection may already be disposed */ }
-        this.#onError = null;
-        this.#onConnected = null;
-        this.#onClose = null;
     }
 }
 
@@ -693,9 +675,6 @@ export class WebTransportSession {
     #readyResult = Promise.withResolvers<void>();
     #closedResult = Promise.withResolvers<WebTransportCloseInfo>();
     #state: SessionState = 'connecting';
-    #onConnected: (() => void) | null = null;
-    #onError: ((message: string) => void) | null = null;
-    #onClose: ((closeCode: number, reason: string) => void) | null = null;
 
     constructor(conn: CModuleExternalQuic.Connection) {
         this.#conn = conn;
@@ -705,16 +684,13 @@ export class WebTransportSession {
         this.datagrams = new WebTransportDatagramDuplexStream(conn);
         this.incomingUnidirectionalStreams = this.#streams.incomingUnidirectionalStreams;
         this.incomingBidirectionalStreams = this.#streams.incomingBidirectionalStreams;
-        this.#onConnected = () => {
+        conn.onconnected = () => {
             if (this.#state !== 'connecting') return;
             this.#state = 'connected';
             this.#readyResult.resolve();
         };
-        this.#onError = (message: string) => this._terminate({ closeCode: 0, reason: message }, true);
-        this.#onClose = (closeCode: number, reason: string) => this._terminate({ closeCode, reason });
-        conn.onconnected = this.#onConnected;
-        conn.onerror = this.#onError;
-        conn.onclose = this.#onClose;
+        conn.onerror = (message: string) => this._terminate({ closeCode: 0, reason: message }, true);
+        conn.onclose = (closeCode: number, reason: string) => this._terminate({ closeCode, reason });
     }
 
     async createUnidirectionalStream(
@@ -771,16 +747,12 @@ export class WebTransportSession {
         try { this.#conn.onconnected = null; } catch { /* native connection may already be disposed */ }
         try { this.#conn.onerror = null; } catch { /* native connection may already be disposed */ }
         try { this.#conn.onclose = null; } catch { /* native connection may already be disposed */ }
-        this.#onConnected = null;
-        this.#onError = null;
-        this.#onClose = null;
     }
 }
 
 export class WebTransportServer {
     #socket: CModuleExternalQuic.Socket;
     #onSession: ((session: WebTransportSession) => void) | null = null;
-    #onError: ((message: string) => void) | null = null;
     #sessions = new Set<WebTransportSession>();
     #pending: WebTransportSession[] = [];
     #closed = false;
@@ -797,10 +769,9 @@ export class WebTransportServer {
         });
         this.#socket = socket;
         try {
-            this.#onError = (message: string) => {
+            socket.onerror = (message: string) => {
                 this.#shutdown(message || 'WebTransport server failed', true);
             };
-            socket.onerror = this.#onError;
             socket.onconnection = (conn: CModuleExternalQuic.Connection) => {
                 if (this.#closed) {
                     try { conn.close(0, 'WebTransport server closed'); } catch { /* socket teardown owns the connection */ }
@@ -852,7 +823,6 @@ export class WebTransportServer {
         this.#closed = true;
         try { this.#socket.onerror = null; } catch { /* native socket may already be disposed */ }
         try { this.#socket.onconnection = null; } catch { /* native socket may already be disposed */ }
-        this.#onError = null;
         this.#onSession = null;
         for (const session of this.#sessions) {
             session._terminate({ closeCode: 0, reason }, failed);
