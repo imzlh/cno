@@ -11,7 +11,8 @@ import path from '../path';
 import { decode as punyDecode, encode as punyEncode } from '../punycode/mod';
 import { getCtsBridge } from '../_internal/cts-bridge';
 import { describeReceivedCompat } from '../_internal/errors';
-import { parseIpv6Parts } from '../_internal/ip';
+import { formatIpv6, parseIpv6Parts } from '../../utils/ip';
+import { convertToASCII, convertToUnicode } from '../../utils/idna';
 
 export const URLSearchParams = globalThis.URLSearchParams;
 // The webapi boot installs URLPattern through the shared lazy accessor; normal
@@ -570,32 +571,8 @@ function lenientDomainToASCII(domain: string): string {
 function normalizeBracketedIpv6(input: string): string | null {
     if (!input.startsWith('[') || !input.endsWith(']')) return null;
 
-    const address = input.slice(1, -1);
-    if (!address || address.includes('%')) return '';
-    const words = parseIpv6Parts(address);
-    if (!words) return '';
-
-    let bestStart = -1;
-    let bestLength = 1;
-    for (let index = 0; index < words.length;) {
-        if (words[index] !== 0) {
-            index++;
-            continue;
-        }
-        let end = index + 1;
-        while (end < words.length && words[end] === 0) end++;
-        if (end - index > bestLength) {
-            bestStart = index;
-            bestLength = end - index;
-        }
-        index = end;
-    }
-
-    const formatWords = (start: number, end: number) => words.slice(start, end).map(word => word.toString(16)).join(':');
-    const normalized = bestStart === -1
-        ? formatWords(0, words.length)
-        : `${formatWords(0, bestStart)}::${formatWords(bestStart + bestLength, words.length)}`;
-    return `[${normalized}]`;
+    const normalized = formatIpv6(input.slice(1, -1));
+    return normalized === null ? '' : `[${normalized}]`;
 }
 
 export function domainToASCII(domain: string): string {
@@ -609,26 +586,17 @@ export function domainToASCII(domain: string): string {
     const ipv6 = normalizeBracketedIpv6(input);
     if (ipv6 !== null) return ipv6;
 
-    const converted: string[] = [];
-    for (const label of splitDomain(input)) {
-        if (/^xn--/i.test(label) && decodeALabel(label) === null) return '';
-        if (/^[\x00-\x7F]+$/.test(label)) {
-            // Node runs UTS-46 with VerifyDnsLength=false, so a long ASCII label passes.
-            if (DISALLOWED_DOMAIN_ASCII.test(label)) return '';
-            converted.push(label.toLowerCase());
-        } else if (label === '') {
-            converted.push('');
-        } else {
-            try {
-                const ascii = `xn--${punyEncode(label)}`;
-                if (ascii.length > 63) return '';
-                converted.push(ascii.toLowerCase());
-            } catch {
-                return '';
-            }
-        }
+    try {
+        input = decodeURIComponent(input);
+    } catch {
+        return '';
     }
-    return converted.join('.');
+    if (DISALLOWED_DOMAIN_ASCII.test(input)) return '';
+
+    const result = convertToASCII(input);
+    if (!result.error && !DISALLOWED_DOMAIN_ASCII.test(result.domain)) return result.domain;
+    if (/^[\x00-\x7F]*$/.test(input) && !DISALLOWED_DOMAIN_ASCII.test(input)) return result.domain;
+    return '';
 }
 
 export function domainToUnicode(domain: string): string {
@@ -640,18 +608,17 @@ export function domainToUnicode(domain: string): string {
     const ipv6 = normalizeBracketedIpv6(input);
     if (ipv6 !== null) return ipv6;
 
-    const converted: string[] = [];
-    for (const label of splitDomain(input)) {
-        if (/^xn--/i.test(label)) {
-            const decoded = decodeALabel(label);
-            if (decoded === null) return '';
-            converted.push(decoded);
-        } else {
-            if (/^[\x00-\x7F]*$/.test(label) && DISALLOWED_DOMAIN_ASCII.test(label)) return '';
-            converted.push(label.toLowerCase());
-        }
+    try {
+        input = decodeURIComponent(input);
+    } catch {
+        return '';
     }
-    return converted.join('.');
+    if (DISALLOWED_DOMAIN_ASCII.test(input)) return '';
+
+    const result = convertToUnicode(input);
+    if (!result.error && !DISALLOWED_DOMAIN_ASCII.test(result.domain)) return result.domain;
+    if (/^[\x00-\x7F]*$/.test(input) && !DISALLOWED_DOMAIN_ASCII.test(input)) return result.domain;
+    return '';
 }
 
 function isUrl(value: unknown): value is URL {

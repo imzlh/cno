@@ -10,6 +10,8 @@ import {
 } from './object-url';
 export { resolveObjectURL, resolveObjectURLBytes } from './object-url';
 import { percentDecodeBytes, sanitizeSurrogates } from '../utils/bytes';
+import { convertToASCII } from '../utils/idna';
+import { formatIpv6 } from '../utils/ip';
 
 const textMod = import.meta.use('text');
 const utf8Encoder = new textMod.Encoder('utf-8');
@@ -54,6 +56,21 @@ const percentDecode = (str: string): string => {
 };
 
 const URL_TEXT_ENCODE_SET = /[^\x21-\x7E]/gu;
+const FORBIDDEN_HOST_CODE_POINT = /[\u0000-\u0020\u007F#%/:<>?@[\\\]^|]/u;
+
+function parseSpecialIpv6(input: string): string | null {
+    if (!input.startsWith('[')) return null;
+    const end = input.indexOf(']');
+    if (end === -1 || (input.length > end + 1 && !input.slice(end + 1).startsWith(':'))) return '';
+    const address = formatIpv6(input.slice(1, end));
+    return address === null ? '' : `[${address}]`;
+}
+
+function stripHostSuffix(input: string): string {
+    input = input.replace(/[\t\n\r]/g, '');
+    const end = input.search(/[/?#\\]/);
+    return end === -1 ? input : input.slice(0, end);
+}
 
 // Lone surrogates make encodeURIComponent throw; the URL spec UTF-8-encodes
 // them as U+FFFD instead.
@@ -76,6 +93,64 @@ const formUrlDecode = (str: string): string => {
         return percentDecodeUtf8(str.replace(/\+/g, ' '));
     }
 };
+
+function parseSpecialDomain(input: string): string | null {
+    const decoded = percentDecode(input);
+    if (FORBIDDEN_HOST_CODE_POINT.test(decoded)) return null;
+
+    const result = convertToASCII(decoded);
+    if (result.error && /[^\x00-\x7F]/u.test(decoded)) return null;
+    const host = result.error ? decoded.toLowerCase() : result.domain;
+    if (FORBIDDEN_HOST_CODE_POINT.test(host)) return null;
+    return parseIpv4Host(host);
+}
+
+function parseIpv4Number(input: string): number | null {
+    if (input === '') return null;
+    let radix = 10;
+    let digits = input;
+    if (/^0[xX]/.test(digits)) {
+        radix = 16;
+        digits = digits.slice(2);
+    } else if (digits.length > 1 && digits.startsWith('0')) {
+        radix = 8;
+        digits = digits.slice(1);
+    }
+    if (!digits) return 0;
+    if (!(radix === 16 ? /^[\da-fA-F]+$/ : radix === 8 ? /^[0-7]+$/ : /^\d+$/).test(digits)) return null;
+    const value = Number.parseInt(digits, radix);
+    return Number.isSafeInteger(value) && value <= 0xFFFFFFFF ? value : null;
+}
+
+function endsInIpv4Number(parts: readonly string[]): boolean {
+    const last = parts[parts.length - 1]!;
+    return parseIpv4Number(last) !== null || /^\d+$/.test(last) || /^0[xX][\da-fA-F]*$/.test(last);
+}
+
+function parseIpv4Host(host: string): string | null {
+    const parts = host.split('.');
+    if (parts[parts.length - 1] === '') parts.pop();
+    if (!parts.length || !endsInIpv4Number(parts)) return host;
+    if (parts.length > 4) return null;
+
+    const numbers: number[] = [];
+    for (const part of parts) {
+        const number = parseIpv4Number(part);
+        if (number === null) return null;
+        numbers.push(number);
+    }
+    for (let index = 0; index < numbers.length - 1; index++) {
+        if (numbers[index]! > 255) return null;
+    }
+    const lastLimit = 2 ** (8 * (5 - numbers.length));
+    if (numbers[numbers.length - 1]! >= lastLimit) return null;
+
+    let address = numbers[numbers.length - 1]!;
+    for (let index = 0; index < numbers.length - 1; index++) {
+        address += numbers[index]! * 2 ** (8 * (3 - index));
+    }
+    return [24, 16, 8, 0].map(shift => String((address >>> shift) & 0xFF)).join('.');
+}
 
 const isIterable = (value: unknown): value is Iterable<unknown> => {
     if (value === null || value === undefined) return false;
@@ -482,8 +557,17 @@ class URL implements globalThis.URL {
             input = input.slice(2);
 
             const authorityEnd = input.search(isSpecial ? /[/?#\\]/ : /[/?#]/);
-            const authority = authorityEnd === -1 ? input : input.slice(0, authorityEnd);
-            const rest = authorityEnd === -1 ? '' : input.slice(authorityEnd);
+            let authority = authorityEnd === -1 ? input : input.slice(0, authorityEnd);
+            let rest = authorityEnd === -1 ? '' : input.slice(authorityEnd);
+
+            if (isSpecial && this.#scheme !== 'file' && authority === '' && rest !== '') {
+                const hostStart = rest.search(/[^/\\]/);
+                if (hostStart !== -1) {
+                    const hostEnd = rest.slice(hostStart).search(/[/?#\\]/);
+                    authority = hostEnd === -1 ? rest.slice(hostStart) : rest.slice(hostStart, hostStart + hostEnd);
+                    rest = hostEnd === -1 ? '' : rest.slice(hostStart + hostEnd);
+                }
+            }
 
             // "file host state": a Windows drive letter is never a host — it starts
             // the path (`file://C:/x` is `file:///C:/x`), and `localhost` drops.
@@ -491,7 +575,10 @@ class URL implements globalThis.URL {
                 input = '/' + authority + rest;
             } else {
                 input = rest;
-                this.#parseAuthority(authority);
+                this.#parseAuthority(authority, isSpecial);
+                if (isSpecial && this.#scheme !== 'file' && this.#host === '') {
+                    throw invalidUrl('Invalid URL: empty host');
+                }
                 if (this.#scheme === 'file' && this.#host.toLowerCase() === 'localhost') {
                     this.#host = '';
                 }
@@ -520,7 +607,7 @@ class URL implements globalThis.URL {
         }
     }
 
-    #parseAuthority(authority: string): void {
+    #parseAuthority(authority: string, isSpecial: boolean): void {
         // Extract userinfo
         const atIndex = authority.lastIndexOf('@');
         if (atIndex !== -1) {
@@ -540,17 +627,32 @@ class URL implements globalThis.URL {
         if (authority.startsWith('[')) {
             // IPv6
             const endBracket = authority.indexOf(']');
-            if (endBracket === -1) {
+            const host = parseSpecialIpv6(authority);
+            if (endBracket === -1 || host === null || host === '') {
                 throw invalidUrl('Invalid URL: unclosed IPv6 address');
             }
-            this.#host = authority.slice(0, endBracket + 1).toLowerCase();
+            this.#host = host;
             authority = authority.slice(endBracket + 1);
         } else {
             const colonIndex = authority.lastIndexOf(':');
             if (colonIndex === -1) {
-                this.#host = authority.toLowerCase();
+                if (isSpecial && authority !== '') {
+                    const host = parseSpecialDomain(authority);
+                    if (host === null) throw invalidUrl('Invalid URL: invalid host');
+                    this.#host = host;
+                } else {
+                    this.#host = authority.toLowerCase();
+                }
             } else {
-                this.#host = authority.slice(0, colonIndex).toLowerCase();
+                const domain = authority.slice(0, colonIndex);
+                if (isSpecial && domain === '') throw invalidUrl('Invalid URL: empty host');
+                if (isSpecial && domain !== '') {
+                    const host = parseSpecialDomain(domain);
+                    if (host === null) throw invalidUrl('Invalid URL: invalid host');
+                    this.#host = host;
+                } else {
+                    this.#host = domain.toLowerCase();
+                }
                 authority = authority.slice(colonIndex);
             }
         }
@@ -697,39 +799,57 @@ class URL implements globalThis.URL {
     set host(value: string) {
         if (this.#scheme === 'file') return;
 
-        const str = String(value);
+        const str = this.#scheme in SPECIAL_SCHEMES ? stripHostSuffix(String(value)) : String(value);
+        if (str === '') return;
         let hostPart: string;
         let portStr = '';
+        let hasPortDelimiter = false;
 
         if (str.startsWith('[')) {
             const endBracket = str.indexOf(']');
-            if (endBracket === -1) {
-                this.#host = str.toLowerCase();
-                this.#port = '';
-                return;
-            }
-            hostPart = str.slice(0, endBracket + 1).toLowerCase();
-            if (str[endBracket + 1] === ':') portStr = str.slice(endBracket + 2);
+            const host = parseSpecialIpv6(str);
+            if (endBracket === -1 || host === null || host === '') return;
+            hostPart = host;
+            hasPortDelimiter = str[endBracket + 1] === ':';
+            if (hasPortDelimiter) portStr = str.slice(endBracket + 2);
         } else {
-            const colonIndex = str.lastIndexOf(':');
+            const colonIndex = str.indexOf(':');
             if (colonIndex === -1) {
-                hostPart = str.toLowerCase();
+                if (this.#scheme in SPECIAL_SCHEMES) {
+                    const host = parseSpecialDomain(str);
+                    if (host === null) return;
+                    hostPart = host;
+                } else {
+                    hostPart = str.toLowerCase();
+                }
             } else {
-                hostPart = str.slice(0, colonIndex).toLowerCase();
+                const domain = str.slice(0, colonIndex);
+                if (this.#scheme in SPECIAL_SCHEMES) {
+                    if (domain === '') return;
+                    const host = parseSpecialDomain(domain);
+                    if (host === null) return;
+                    hostPart = host;
+                } else {
+                    hostPart = domain.toLowerCase();
+                }
+                hasPortDelimiter = true;
                 portStr = str.slice(colonIndex + 1);
             }
         }
 
-        this.#host = hostPart;
-        if (portStr && /^\d+$/.test(portStr)) {
-            const port = parseInt(portStr, 10);
-            if (port <= 65535) {
-                const defaultPort = SPECIAL_SCHEMES[this.#scheme];
-                this.#port = defaultPort === port ? '' : String(port);
+        let port = this.#port;
+        if (hasPortDelimiter && portStr !== '') {
+            const digits = /^(\d+)/.exec(portStr)?.[1];
+            if (digits !== undefined) {
+                const parsed = parseInt(digits, 10);
+                if (parsed <= 65535) {
+                    const defaultPort = SPECIAL_SCHEMES[this.#scheme];
+                    port = defaultPort === parsed ? '' : String(parsed);
+                }
             }
-        } else {
-            this.#port = '';
         }
+        this.#host = hostPart;
+        this.#port = port;
     }
 
     get hostname(): string {
@@ -738,7 +858,19 @@ class URL implements globalThis.URL {
 
     set hostname(value: string) {
         if (this.#scheme === 'file') return;
-        this.#host = String(value).toLowerCase();
+        const hostname = this.#scheme in SPECIAL_SCHEMES ? stripHostSuffix(String(value)) : String(value);
+        if (hostname === '') return;
+        if (this.#scheme in SPECIAL_SCHEMES && hostname.startsWith('[')) {
+            const host = parseSpecialIpv6(hostname);
+            if (host === null || host === '' || hostname.includes(']:')) return;
+            this.#host = host;
+        } else if (this.#scheme in SPECIAL_SCHEMES) {
+            const host = parseSpecialDomain(hostname);
+            if (host === null) return;
+            this.#host = host;
+        } else {
+            this.#host = hostname.toLowerCase();
+        }
     }
 
     get port(): string {
