@@ -535,20 +535,10 @@ function installPrimitiveCoercion(fn: () => unknown): void {
 
 // Node installs Symbol.toPrimitive on every zero-arg os getter, so `${os.arch}`
 // and `os.homedir + ''` work without the call.
-installPrimitiveCoercion(arch);
-installPrimitiveCoercion(availableParallelism);
-installPrimitiveCoercion(endianness);
-installPrimitiveCoercion(freemem);
-installPrimitiveCoercion(homedir);
-installPrimitiveCoercion(hostname);
-installPrimitiveCoercion(machine);
-installPrimitiveCoercion(platform);
-installPrimitiveCoercion(release);
-installPrimitiveCoercion(tmpdir);
-installPrimitiveCoercion(totalmem);
-installPrimitiveCoercion(type);
-installPrimitiveCoercion(uptime);
-installPrimitiveCoercion(version);
+for (const getter of [
+    arch, availableParallelism, endianness, freemem, homedir, hostname, machine,
+    platform, release, tmpdir, totalmem, type, uptime, version,
+]) installPrimitiveCoercion(getter);
 
 // `export type` (not `export interface`) so `export * from './mod'`
 // cannot materialise these as undefined runtime exports.
