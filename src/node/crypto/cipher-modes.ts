@@ -43,66 +43,38 @@ export function toCipherKey(key: KeyInput): Uint8Array {
 }
 
 export function getEcbFns(algorithm: string): BlockFns<null> {
+    let bits: 128 | 192 | 256;
     switch (algorithm) {
-        case 'aes-128-ecb':
-            return {
-                keyLength: 16,
-                encrypt: crypto.aes128EcbEncrypt,
-                encryptRaw: crypto.aes128EcbEncryptRaw,
-                decrypt: crypto.aes128EcbDecrypt,
-                decryptRaw: crypto.aes128EcbDecryptRaw,
-            };
-        case 'aes-192-ecb':
-            return {
-                keyLength: 24,
-                encrypt: crypto.aes192EcbEncrypt,
-                encryptRaw: crypto.aes192EcbEncryptRaw,
-                decrypt: crypto.aes192EcbDecrypt,
-                decryptRaw: crypto.aes192EcbDecryptRaw,
-            };
-        case 'aes-256-ecb':
-            return {
-                keyLength: 32,
-                encrypt: crypto.aes256EcbEncrypt,
-                encryptRaw: crypto.aes256EcbEncryptRaw,
-                decrypt: crypto.aes256EcbDecrypt,
-                decryptRaw: crypto.aes256EcbDecryptRaw,
-            };
-        default:
-            throw createUnknownCipherError(algorithm);
+        case 'aes-128-ecb': bits = 128; break;
+        case 'aes-192-ecb': bits = 192; break;
+        case 'aes-256-ecb': bits = 256; break;
+        default: throw createUnknownCipherError(algorithm);
     }
+    return {
+        keyLength: bits / 8,
+        encrypt: crypto[`aes${bits}EcbEncrypt`],
+        encryptRaw: crypto[`aes${bits}EcbEncryptRaw`],
+        decrypt: crypto[`aes${bits}EcbDecrypt`],
+        decryptRaw: crypto[`aes${bits}EcbDecryptRaw`],
+    };
 }
 
 export function getCbcFns(algorithm: string): BlockFns<Uint8Array> {
+    let bits: 128 | 192 | 256;
     switch (algorithm) {
-        case 'aes-128-cbc':
-            return {
-                keyLength: 16,
-                encrypt: crypto.aes128CbcEncrypt,
-                encryptRaw: crypto.aes128CbcEncryptRaw,
-                decrypt: crypto.aes128CbcDecrypt,
-                decryptRaw: crypto.aes128CbcDecryptRaw,
-            };
-        case 'aes-192-cbc':
-            return {
-                keyLength: 24,
-                encrypt: crypto.aes192CbcEncrypt,
-                encryptRaw: crypto.aes192CbcEncryptRaw,
-                decrypt: crypto.aes192CbcDecrypt,
-                decryptRaw: crypto.aes192CbcDecryptRaw,
-            };
+        case 'aes-128-cbc': bits = 128; break;
+        case 'aes-192-cbc': bits = 192; break;
         case 'aes-256-cbc':
-        case 'aes256':
-            return {
-                keyLength: 32,
-                encrypt: crypto.aes256CbcEncrypt,
-                encryptRaw: crypto.aes256CbcEncryptRaw,
-                decrypt: crypto.aes256CbcDecrypt,
-                decryptRaw: crypto.aes256CbcDecryptRaw,
-            };
-        default:
-            throw createUnknownCipherError(algorithm);
+        case 'aes256': bits = 256; break;
+        default: throw createUnknownCipherError(algorithm);
     }
+    return {
+        keyLength: bits / 8,
+        encrypt: crypto[`aes${bits}CbcEncrypt`],
+        encryptRaw: crypto[`aes${bits}CbcEncryptRaw`],
+        decrypt: crypto[`aes${bits}CbcDecrypt`],
+        decryptRaw: crypto[`aes${bits}CbcDecryptRaw`],
+    };
 }
 
 // The C layer (circu.js mod_crypto.c) collapses every OpenSSL failure into a
