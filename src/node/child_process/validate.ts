@@ -61,14 +61,43 @@ export function validateTimeout(timeout: unknown): void {
     }
 }
 
-export function validateAbortSignal(signal: unknown, name: string): void {
-    if (signal === undefined) return;
-    if (signal === null || typeof signal !== 'object' || !('aborted' in signal)) {
+export interface ValidatedAbortSignal {
+    readonly receiver: object;
+    readonly aborted: boolean;
+    readonly addEventListener: (event: string, listener: () => void, options?: { once?: boolean }) => void;
+    readonly removeEventListener: (event: string, listener: () => void) => void;
+}
+
+export function validateAbortSignal(signal: unknown, name: string): ValidatedAbortSignal | undefined {
+    if (signal === undefined) return undefined;
+    if (signal === null || typeof signal !== 'object') {
         throw withCode(
             new TypeError(`The "${name}" property must be an instance of AbortSignal. Received ${describeReceivedCompat(signal)}`),
             'ERR_INVALID_ARG_TYPE',
         );
     }
+
+    const aborted = Reflect.get(signal, 'aborted');
+    if (typeof aborted !== 'boolean') {
+        throw withCode(
+            new TypeError(`The "${name}" property must be an instance of AbortSignal. Received ${describeReceivedCompat(signal)}`),
+            'ERR_INVALID_ARG_TYPE',
+        );
+    }
+    const addEventListener = Reflect.get(signal, 'addEventListener');
+    const removeEventListener = Reflect.get(signal, 'removeEventListener');
+    if (typeof addEventListener !== 'function' || typeof removeEventListener !== 'function') {
+        throw withCode(
+            new TypeError(`The "${name}" property must be an instance of AbortSignal. Received ${describeReceivedCompat(signal)}`),
+            'ERR_INVALID_ARG_TYPE',
+        );
+    }
+    return {
+        receiver: signal,
+        aborted,
+        addEventListener: addEventListener as ValidatedAbortSignal['addEventListener'],
+        removeEventListener: removeEventListener as ValidatedAbortSignal['removeEventListener'],
+    };
 }
 
 export function validateStdio(stdio: SpawnOptions['stdio']): void {

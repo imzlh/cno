@@ -37,7 +37,7 @@ export function spawn(command: string, argsOrOptions?: string[] | SpawnOptions, 
     // Reject unrecognised stdio entries the way Node does, before anything is
     // spawned.
     validateTimeout(opts.timeout);
-    validateAbortSignal(opts.signal, 'options.signal');
+    const signal = validateAbortSignal(opts.signal, 'options.signal');
     validateStdio(opts.stdio);
     validateStdioFdRedirects(opts.stdio);
 
@@ -93,6 +93,33 @@ export function spawn(command: string, argsOrOptions?: string[] | SpawnOptions, 
         ...((spawnOpts.stdioExtra ?? []) as (string | undefined)[]),
     ];
 
+    const activeSignal = signal?.aborted === false ? signal : undefined;
+    let process: CModuleProcess.ChildProcess | undefined;
+    let abortPending = signal?.aborted ?? false;
+    let abortDelivered = false;
+    let closed = false;
+    let subscribed = false;
+    const onAbort = () => {
+        if (closed || abortDelivered) return;
+        if (!process) {
+            abortPending = true;
+            return;
+        }
+        abortDelivered = true;
+        child.kill(opts.killSignal ?? 'SIGTERM');
+        child.emit('error', Object.assign(new Error('The operation was aborted'), {
+            name: 'AbortError',
+            code: 'ABORT_ERR',
+        }));
+    };
+    const removeAbortListener = () => {
+        if (!activeSignal || !subscribed) return;
+        subscribed = false;
+        try {
+            Reflect.apply(activeSignal.removeEventListener, activeSignal.receiver, ['abort', onAbort]);
+        } catch {}
+    };
+
     // Set IPC option in spawn options
     if (ipcFd >= 0) {
         const serialization: IPCSerialization = opts.serialization === 'advanced' ? 'advanced' : 'json';
@@ -111,10 +138,24 @@ export function spawn(command: string, argsOrOptions?: string[] | SpawnOptions, 
         };
     }
 
-    let process: CModuleProcess.ChildProcess;
+    if (signal) {
+        abortPending ||= Reflect.get(signal.receiver, 'aborted') === true;
+        if (activeSignal && !abortPending) {
+            subscribed = true;
+            try {
+                Reflect.apply(activeSignal.addEventListener, activeSignal.receiver, ['abort', onAbort, { once: true }]);
+                abortPending ||= Reflect.get(signal.receiver, 'aborted') === true;
+            } catch (error) {
+                removeAbortListener();
+                throw error;
+            }
+        }
+    }
+
     try {
         process = proc.spawn([command, ...args], spawnOpts);
     } catch (err) {
+        removeAbortListener();
         const code = errorCode(err);
         if (typeof code === 'number' && code < 0
             && !matchesErrnoCode(err, 'EACCES', 'EAGAIN', 'EMFILE', 'ENFILE', 'ENOENT')) {
@@ -131,25 +172,12 @@ export function spawn(command: string, argsOrOptions?: string[] | SpawnOptions, 
         child._setupIPC(process.ipc, opts.serialization === 'advanced' ? 'advanced' : 'json');
     }
 
-    if (opts.signal) {
-        const signal = opts.signal;
-        let closed = false;
-        const onAbort = () => {
-            if (closed) return;
-            child.kill(opts.killSignal ?? 'SIGTERM');
-            // Node always builds its own AbortError and ignores signal.reason.
-            child.emit('error', Object.assign(new Error('The operation was aborted'), {
-                name: 'AbortError',
-                code: 'ABORT_ERR',
-            }));
-        };
+    if (signal) {
         child.once('close', () => {
             closed = true;
-            signal.removeEventListener('abort', onAbort);
+            removeAbortListener();
         });
-        // An already-aborted signal must kill immediately — 'abort' never fires again.
-        if (signal.aborted) queueMicrotask(onAbort);
-        else signal.addEventListener('abort', onAbort, { once: true });
+        if (abortPending) queueMicrotask(onAbort);
     }
 
     if (opts.timeout !== undefined && opts.timeout > 0) {
