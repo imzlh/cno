@@ -182,7 +182,7 @@ function parseHostPart(result: Url, rest: string, urlStr: string): string {
 
     let start = 0;
     if (atSign !== -1) {
-        result.auth = safeDecode(rest.slice(0, atSign));
+        result.auth = decodeURIComponent(rest.slice(0, atSign));
         start = atSign + 1;
     }
     if (nonHost === -1) {
