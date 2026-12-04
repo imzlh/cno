@@ -20,6 +20,7 @@ import {
     toNativeExtraStdio,
     validateStdio,
     validateStdioFdRedirects,
+    validateAbortSignal,
     validateTimeout,
 } from './validate';
 
@@ -35,9 +36,10 @@ export function spawn(command: string, argsOrOptions?: string[] | SpawnOptions, 
 
     // Reject unrecognised stdio entries the way Node does, before anything is
     // spawned.
+    validateTimeout(opts.timeout);
+    validateAbortSignal(opts.signal, 'options.signal');
     validateStdio(opts.stdio);
     validateStdioFdRedirects(opts.stdio);
-    validateTimeout(opts.timeout);
 
     // CVE-2024-27980: refuse a direct .bat/.cmd spawn (see isBatchFileCommand).
     // Must precede the shell rewrite, which would turn `command` into cmd.exe.

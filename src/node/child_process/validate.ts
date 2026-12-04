@@ -1,4 +1,5 @@
 import type { NativeStdio, SpawnOptions, StdioEntry } from './types';
+import { describeReceivedCompat, withCode } from '../_internal/errors';
 
 // Reject unknown entries rather than silently inheriting stdio.
 export function stdioEntryIsValid(value: unknown): boolean {
@@ -56,6 +57,16 @@ export function validateTimeout(timeout: unknown): void {
         throw Object.assign(
             new RangeError(`The value of "timeout" is out of range. It must be an unsigned integer. Received ${received}`),
             { code: 'ERR_OUT_OF_RANGE' },
+        );
+    }
+}
+
+export function validateAbortSignal(signal: unknown, name: string): void {
+    if (signal === undefined) return;
+    if (signal === null || typeof signal !== 'object' || !('aborted' in signal)) {
+        throw withCode(
+            new TypeError(`The "${name}" property must be an instance of AbortSignal. Received ${describeReceivedCompat(signal)}`),
+            'ERR_INVALID_ARG_TYPE',
         );
     }
 }
