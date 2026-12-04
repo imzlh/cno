@@ -712,7 +712,7 @@ export class Worker extends EventEmitter {
                 }
                 resolve();
             };
-            this._waitForJoin().then(settle, settle);
+            this._waitForJoin().then(settle);
             timer = timers.setTimeout(settle, WORKER_JOIN_GRACE_MS);
         });
     }
