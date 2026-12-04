@@ -99,6 +99,8 @@ export interface ModuleLoaderBridge {
     registerModuleHooks?: (hooks: ModuleHooks) => { deregister(): void };
     nodeModuleInterop: NodeModuleInterop;
     rememberLocation(location: ModuleLoaderLocation): void;
+    moduleIdentity(module: object): string | undefined;
+    registerModuleFacade(module: object, location: ModuleLoaderLocation): void;
     cacheView: Record<string, unknown>;
     cache: {
         get(key: string): unknown;
@@ -136,9 +138,10 @@ function attachRequireProperties(
     });
 }
 
-export function createModuleRequire(location: ModuleLoaderLocation, fallback: RawRequire): NodeJS.Require {
+export function createModuleRequire(location: ModuleLoaderLocation, fallback: RawRequire, module?: object): NodeJS.Require {
     const bridge = getCtsBridge() as unknown as ModuleLoaderBridge | undefined;
     if (!bridge?.mkRequire) return fallback as NodeJS.Require;
+    if (module) bridge.registerModuleFacade(module, location);
     bridge.rememberLocation(location);
     const raw = bridge.mkRequire(location.specPath);
     const interop = bridge.nodeModuleInterop;
@@ -162,6 +165,7 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         ? previousInterop as NodeModuleInterop : {};
     const locations: Record<string, ModuleLoaderLocation> = Object.create(null);
     const identities: Record<string, ModuleLoaderLocation> = Object.create(null);
+    const moduleIdentities = new WeakMap<object, string>();
     const overrides: Record<string, unknown> = Object.create(null);
     let overrideCount = 0;
     let replacementCache: Record<string, unknown> | undefined;
@@ -307,6 +311,10 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         cacheView,
         nodeModuleInterop: interop,
         rememberLocation: remember,
+        moduleIdentity: (module: object): string | undefined => moduleIdentities.get(module),
+        registerModuleFacade(module: object, location: ModuleLoaderLocation): void {
+            moduleIdentities.set(module, location.specPath);
+        },
         registerModuleHooks: options.moduleHooks?.registerModuleHooks,
         resolveEsmForInspection(specifier: string, parent: string, esm = true): string {
             const location = resolve(specifier, parent, { esm });

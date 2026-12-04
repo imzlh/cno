@@ -177,7 +177,8 @@ const setExtensionsRef = (value: RequireExtensionMap): void => {
 export function _resolveFilename(request: string, parent?: { id?: string; filename?: string }, isMain?: boolean, options?: { paths?: string[] }): string {
     // Node returns the request unchanged for builtins instead of a polyfill path.
     if (isBuiltin(request)) return request;
-    return rawRequire(parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js')).resolve(request, options);
+    const moduleIdentity = parent && getCtsInternal()?.moduleIdentity?.(parent);
+    return rawRequire(moduleIdentity ?? parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js')).resolve(request, options);
 }
 
 const builtinModulesTarget: string[] = [];
@@ -491,7 +492,8 @@ export function _resolveLookupPaths(request: string, parent?: { paths?: string[]
 }
 
 export function _load(request: string, parent?: { id?: string; filename?: string } | null, isMain?: boolean): unknown {
-    const rawParent = parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js');
+    const moduleIdentity = parent && getCtsInternal()?.moduleIdentity?.(parent);
+    const rawParent = moduleIdentity ?? parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js');
     const parentPath = normalizeParent(rawParent);
     if (isBuiltin(request)) return rawRequire(parentPath)(request);
     if (extensionsRef) {
