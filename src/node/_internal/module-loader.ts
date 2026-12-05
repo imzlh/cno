@@ -1,4 +1,3 @@
-import path from '../path';
 import { getCtsBridge } from './cts-bridge';
 
 const engine = import.meta.use('engine');
@@ -79,6 +78,7 @@ export interface NodeModuleInterop {
 
 export interface ModuleLoaderOptions {
     readonly builtinModules: readonly string[];
+    readonly host?: ModuleLoaderHost;
     readonly moduleHooks?: {
         registerModuleHooks(hooks: ModuleHooks): { deregister(): void };
     };
@@ -90,15 +90,29 @@ export interface ModuleLoaderOptions {
     readonly specToLocalPath?: (specifier: string) => string | null;
 }
 
+export interface ModuleLoaderHost {
+    readonly defaultParent: string;
+    readonly moduleIdentities: Pick<WeakMap<object, string>, 'get' | 'set'>;
+    createCacheView(bridge: Partial<ModuleLoaderBridge>): Record<string, unknown>;
+    toHostPath(key: string): string;
+    resolve(
+        specifier: string,
+        parent: string,
+        paths: string[] | undefined,
+        next: (parent: string) => ModuleLoaderLocation,
+    ): ModuleLoaderLocation;
+}
+
 export interface ModuleLoaderBridge {
     mkRequire(parent: string): NodeJS.Require;
+    resolveFilename(specifier: string, parent: string, options?: { paths?: string[] }, parentModule?: object): string;
     requireResolved(
         specifier: string,
         parent: string,
         resolvedSpecifier: string,
         captured?: ModuleLoaderLocation,
     ): unknown;
-    beginResolutionCapture?(): object;
+    beginResolutionCapture?(parentModule: object): object;
     endResolutionCapture?(capture: object, resolvedSpecifier?: string): ModuleLoaderLocation | undefined;
     requireSource(source: string, filename: string): unknown;
     preloadModule(specifier: string, parent: string): unknown;
@@ -109,7 +123,7 @@ export interface ModuleLoaderBridge {
     rememberLocation(location: ModuleLoaderLocation): void;
     moduleIdentity(module: object): string | undefined;
     registerModuleFacade(module: object, location: ModuleLoaderLocation): void;
-    cacheView: Record<string, unknown>;
+    cacheView?: Record<string, unknown>;
     cache: {
         get(key: string): unknown;
         has(key: string): boolean;
@@ -173,14 +187,15 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         ? previousInterop as NodeModuleInterop : {};
     const locations: Record<string, ModuleLoaderLocation> = Object.create(null);
     const identities: Record<string, ModuleLoaderLocation> = Object.create(null);
-    const moduleIdentities = new WeakMap<object, string>();
+    const host = options.host;
     const overrides: Record<string, unknown> = Object.create(null);
     let overrideCount = 0;
     let replacementCache: Record<string, unknown> | undefined;
-    type ResolutionCapture = { locations: ModuleLoaderLocation[] };
+    type ResolutionCapture = { parentModule: object; locations: ModuleLoaderLocation[] };
     const resolutionCaptures: ResolutionCapture[] = [];
     const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
-    const keyFor = (location: ModuleLoaderLocation): string => (location.localPath ?? location.specPath).replace(/\\/g, '/');
+    const normalizeKey = (key: string): string => key.includes('\\') ? key.split('\\').join('/') : key;
+    const keyFor = (location: ModuleLoaderLocation): string => normalizeKey(location.localPath ?? location.specPath);
     const remember = (location: ModuleLoaderLocation): ModuleLoaderLocation => {
         const known = identities[location.specPath];
         const resolved = known?.localPath && !location.localPath ? known : location;
@@ -219,61 +234,31 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
             yield* Object.keys(overrides);
         },
     };
-    const cacheView = bridge.cacheView ?? new Proxy(Object.create(null) as Record<string, unknown>, {
-        get: (_target, key) => {
-            if (typeof key === 'string') return bridge.cache?.get(key.replace(/\\/g, '/'));
-        },
-        has: (_target, key) => typeof key === 'string' && (bridge.cache?.has(key.replace(/\\/g, '/')) ?? false),
-        set: (_target, key, value) => {
-            if (typeof key === 'string') bridge.cache?.set(key.replace(/\\/g, '/'), value);
-            return true;
-        },
-        deleteProperty: (_target, key) => {
-            if (typeof key === 'string') bridge.cache?.delete(key.replace(/\\/g, '/'));
-            return true;
-        },
-        ownKeys: () => [...(bridge.cache?.keys() ?? [])]
-            .map(key => path.sep === '\\' ? key.replace(/\//g, '\\') : key),
-        getOwnPropertyDescriptor: (_target, key) => {
-            const current = bridge.cache;
-            if (typeof key !== 'string' || !current?.has(key.replace(/\\/g, '/'))) return undefined;
-            return { value: current.get(key.replace(/\\/g, '/')), enumerable: true, writable: true, configurable: true };
-        },
-    });
-    const resolve = (specifier: string, parent: string, resolveOptions?: { paths?: string[]; esm?: boolean }): ModuleLoaderLocation => {
+    const cacheView = bridge.cacheView ?? host?.createCacheView(bridge);
+    const resolve = (
+        specifier: string,
+        parent: string,
+        resolveOptions?: { paths?: string[]; esm?: boolean },
+        parentModule?: object,
+    ): ModuleLoaderLocation => {
         const inspect = (from: string): ModuleLoaderLocation => options.resolveForInspection
             ? options.resolveForInspection(specifier, from, { esm: resolveOptions?.esm })
             : runtime.resolve(specifier, from);
         const resolveOne = (from: string): ModuleLoaderLocation => {
-            const capture = resolutionCaptures[resolutionCaptures.length - 1];
+            const active = resolutionCaptures[resolutionCaptures.length - 1];
+            const capture = parentModule !== undefined && active?.parentModule === parentModule ? active : undefined;
             const location = capture ? runtime.resolve(specifier, from) : inspect(from);
             capture?.locations.push(location);
             return location;
         };
-        if (resolveOptions?.paths === undefined || specifier.startsWith('.') || path.isAbsolute(specifier) ||
-            /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(specifier)) return remember(resolveOne(parent));
-        if (!Array.isArray(resolveOptions.paths)) {
-            throw Object.assign(new TypeError('The "options.paths" property must be an array'), { code: 'ERR_INVALID_ARG_TYPE' });
-        }
-        let lastError: unknown;
-        for (const directory of resolveOptions.paths) {
-            if (typeof directory !== 'string') {
-                throw Object.assign(new TypeError('The "options.paths" entries must be strings'), { code: 'ERR_INVALID_ARG_TYPE' });
-            }
-            try {
-                return remember(resolveOne(path.join(path.resolve(directory), '__cno_require__.js')));
-            } catch (error) {
-                const code = error !== null && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-                if (code !== 'MODULE_NOT_FOUND' && code !== 'ERR_MODULE_NOT_FOUND' && code !== 'ENOENT') throw error;
-                lastError = error;
-            }
-        }
-        throw lastError ?? Object.assign(new Error(`Cannot find module '${specifier}'`), { code: 'MODULE_NOT_FOUND' });
+        return remember(host
+            ? host.resolve(specifier, parent, resolveOptions?.paths, resolveOne)
+            : resolveOne(parent));
     };
     const loadLocation = (location: ModuleLoaderLocation): unknown => {
         const key = keyFor(location);
         const store = replacementCache ?? overrides;
-        const storeKey = replacementCache && path.sep === '\\' ? key.replace(/\//g, '\\') : key;
+        const storeKey = replacementCache ? host?.toHostPath(key) ?? key : key;
         const cached = own(store, storeKey) ? store[storeKey] : undefined;
         if (own(store, storeKey) && cached !== getModule(key)) {
             return cached !== null && (typeof cached === 'object' || typeof cached === 'function')
@@ -283,14 +268,13 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         if (replacementCache && !own(store, storeKey)) store[storeKey] = getModule(key);
         return result;
     };
-    const normalizedLocation = (specifier: string): string => specifier.replace(/\\/g, '/');
     const sameLocation = (specifier: string, location: ModuleLoaderLocation): boolean => {
-        const normalized = normalizedLocation(specifier);
-        return normalized === normalizedLocation(location.specPath) ||
-            location.localPath !== undefined && normalized === normalizedLocation(location.localPath);
+        const normalized = normalizeKey(specifier);
+        return normalized === normalizeKey(location.specPath) ||
+            location.localPath !== undefined && normalized === normalizeKey(location.localPath);
     };
-    const beginResolutionCapture = (): ResolutionCapture => {
-        const capture: ResolutionCapture = { locations: [] };
+    const beginResolutionCapture = (parentModule: object): ResolutionCapture => {
+        const capture: ResolutionCapture = { parentModule, locations: [] };
         resolutionCaptures.push(capture);
         return capture;
     };
@@ -299,11 +283,18 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         const index = resolutionCaptures.lastIndexOf(typed);
         if (index !== -1) resolutionCaptures.splice(index, 1);
         if (typeof resolvedSpecifier !== 'string') return undefined;
-        for (let index = typed.locations.length - 1; index >= 0; index--) {
-            const location = typed.locations[index]!;
-            if (sameLocation(resolvedSpecifier, location)) return location;
+        const normalized = normalizeKey(resolvedSpecifier);
+        const exact = typed.locations.find(location => normalizeKey(location.specPath) === normalized);
+        if (exact) return exact;
+        let matched: ModuleLoaderLocation | undefined;
+        for (const location of typed.locations) {
+            if (!sameLocation(resolvedSpecifier, location)) continue;
+            if (matched !== undefined && matched.specPath !== location.specPath) {
+                throw new TypeError(`Module._resolveFilename returned an ambiguous filename: '${resolvedSpecifier}'`);
+            }
+            matched = location;
         }
-        return undefined;
+        return matched;
     };
     const requireResolved = (
         _specifier: string,
@@ -318,6 +309,18 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
                 : runtime.resolve(resolvedSpecifier, parent);
         return loadLocation(remember(location));
     };
+    const resolveFilename = (
+        specifier: string,
+        parent: string,
+        resolveOptions?: { paths?: string[] },
+        parentModule?: object,
+    ): string => {
+        const location = resolve(specifier, parent, resolveOptions, parentModule);
+        if (location.specPath.startsWith('node:') || location.specPath === 'bun' || location.specPath.startsWith('bun:')) {
+            return location.specPath;
+        }
+        return location.localPath ?? location.specPath;
+    };
     const mkRequire = (parent: string): NodeJS.Require => {
         const require = ((specifier: string): unknown => {
             if (overrideCount === 0 && replacementCache === undefined) {
@@ -326,13 +329,8 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
             const location = remember(runtime.resolve(specifier, parent));
             return loadLocation(location);
         }) as NodeJS.Require;
-        require.resolve = ((specifier: string, resolveOptions?: { paths?: string[] }): string => {
-            const location = resolve(specifier, parent, resolveOptions);
-            if (location.specPath.startsWith('node:') || location.specPath === 'bun' || location.specPath.startsWith('bun:')) {
-                return location.specPath;
-            }
-            return location.localPath ?? location.specPath;
-        }) as NodeJS.RequireResolve;
+        require.resolve = ((specifier: string, resolveOptions?: { paths?: string[] }): string =>
+            resolveFilename(specifier, parent, resolveOptions)) as NodeJS.RequireResolve;
         require.resolve.paths = () => null;
         attachRequireProperties(require, bridge as unknown as ModuleLoaderBridge, () =>
             runtime.entry ? runtime.getModule(runtime.entry) : undefined);
@@ -340,20 +338,21 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
     };
     const values = {
         mkRequire,
+        resolveFilename,
         requireResolved,
         beginResolutionCapture,
         endResolutionCapture,
         requireSource: (source: string, filename: string) => runtime.requireSource(source, filename),
         preloadModule: (specifier: string, parent: string) => mkRequire(parent)(specifier),
-        getModule: (specifier: string) => getModule(specifier.replace(/\\/g, '/')),
+        getModule: (specifier: string) => getModule(normalizeKey(specifier)),
         builtinModules: [...options.builtinModules],
         cache,
         cacheView,
         nodeModuleInterop: interop,
         rememberLocation: remember,
-        moduleIdentity: (module: object): string | undefined => moduleIdentities.get(module),
+        moduleIdentity: (module: object): string | undefined => host?.moduleIdentities.get(module),
         registerModuleFacade(module: object, location: ModuleLoaderLocation): void {
-            moduleIdentities.set(module, location.specPath);
+            host?.moduleIdentities.set(module, location.specPath);
         },
         registerModuleHooks: options.moduleHooks?.registerModuleHooks,
         resolveEsmForInspection(specifier: string, parent: string, esm = true): string {
@@ -372,7 +371,7 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
     const restoreRequire = previousOwnedRequire ? undefined : previousRequire;
     const requireFunctions: Record<string, NodeJS.Require> = Object.create(null);
     const requireGetter = (): NodeJS.Require => {
-        const parent = engine.getScriptOrModuleName(2) || runtime.entry || path.join(os.cwd, '__cno_require__.js');
+        const parent = engine.getScriptOrModuleName(2) || runtime.entry || host?.defaultParent || `${os.cwd}/__cno_require__.js`;
         return requireFunctions[parent] ??= createModuleRequire(identities[parent] ?? { specPath: parent }, mkRequire(parent));
     };
     const dispose = (): boolean => {

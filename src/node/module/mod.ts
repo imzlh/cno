@@ -178,8 +178,10 @@ const setExtensionsRef = (value: RequireExtensionMap): void => {
 export function _resolveFilename(request: string, parent?: { id?: string; filename?: string }, isMain?: boolean, options?: { paths?: string[] }): string {
     // Node returns the request unchanged for builtins instead of a polyfill path.
     if (isBuiltin(request)) return request;
-    const moduleIdentity = parent && getCtsInternal()?.moduleIdentity?.(parent);
-    return rawRequire(moduleIdentity ?? parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js')).resolve(request, options);
+    const bridge = getCtsInternal();
+    if (!bridge) throw new Error('cts internal bridge unavailable');
+    const moduleIdentity = parent && bridge.moduleIdentity(parent);
+    return bridge.resolveFilename(request, moduleIdentity ?? parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js'), options, parent);
 }
 
 export const builtinModules: string[] = [...PREFIX_ONLY_BUILTINS];
@@ -500,9 +502,10 @@ export function _load(request: string, parent?: { id?: string; filename?: string
     }
     if (Module._resolveFilename === _resolveFilename) return rawRequire(parentPath)(request);
     const bridge = getCtsInternal();
-    const capture = bridge?.beginResolutionCapture?.();
+    const resolverParent = { id: parentPath, filename: parent?.filename ?? parentPath };
+    const capture = bridge?.beginResolutionCapture?.(resolverParent);
     try {
-        const filename = Module._resolveFilename(request, { id: parentPath, filename: parent?.filename ?? parentPath }, isMain);
+        const filename = Module._resolveFilename(request, resolverParent, isMain);
         const location = capture === undefined ? undefined : bridge?.endResolutionCapture?.(capture, filename);
         return bridge ? bridge.requireResolved(request, parentPath, filename, location) : rawRequire(parentPath)(filename);
     } catch (error) {
