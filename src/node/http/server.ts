@@ -651,6 +651,7 @@ export class ServerImpl extends NetServer implements Server {
     /** One Node facade per native TCP (keep-alive reuses it). */
     private _httpSocketByTcp = new WeakMap<object, Socket>();
     private _httpDraining = new Set<HttpServer>();
+    private _httpRefed = true;
 
     constructor(options: ServerOptions | RequestListener, requestListener?: RequestListener) {
         super();
@@ -899,6 +900,7 @@ export class ServerImpl extends NetServer implements Server {
         const core = this._createNativeServer(host, port, handler);
         core.onRequestError = (err: Error, tcpSock) => this._handleNativeRequestError(err, tcpSock);
         core.listen();
+        if (!this._httpRefed) core.unref();
         this._httpServer = core;
         this._listening = true;
         this.listening = true;
@@ -950,6 +952,18 @@ export class ServerImpl extends NetServer implements Server {
                 this.emitCloseIfDrained();
             });
         }
+        return this;
+    }
+
+    ref(): this {
+        this._httpRefed = true;
+        this._httpServer?.ref();
+        return this;
+    }
+
+    unref(): this {
+        this._httpRefed = false;
+        this._httpServer?.unref();
         return this;
     }
 
