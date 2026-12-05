@@ -650,8 +650,7 @@ export class ServerImpl extends NetServer implements Server {
     private _httpUpgradedSockets: Set<Socket> = new Set();
     /** One Node facade per native TCP (keep-alive reuses it). */
     private _httpSocketByTcp = new WeakMap<object, Socket>();
-    private _httpClosePromise: Promise<void> | null = null;
-    private _httpCloseCallbacks: Array<(err?: Error) => void> = [];
+    private _httpDraining = new Set<HttpServer>();
 
     constructor(options: ServerOptions | RequestListener, requestListener?: RequestListener) {
         super();
@@ -886,6 +885,11 @@ export class ServerImpl extends NetServer implements Server {
     }
 
     listen(arg1?: number | ListenOptions | string, arg2?: string | number | (() => void), arg3?: number | (() => void), arg4?: () => void): this {
+        if (this._httpServer) {
+            throw Object.assign(new Error('Listen method has been called more than once without closing'), {
+                code: 'ERR_SERVER_ALREADY_LISTEN',
+            });
+        }
         // Capture call frames HERE — the user's code is on the stack.
         const listenEntryCallFrames = captureNodeNetworkCallFrames();
         const { port, host: rawHost, listener } = normalizeServerListenArgs(arg1, arg2, arg3, arg4);
@@ -895,16 +899,17 @@ export class ServerImpl extends NetServer implements Server {
             await this._handleNativeRequest(req, res, host, listenEntryCallFrames);
         };
 
-        this._httpServer = this._createNativeServer(host, port, handler);
-        this._httpServer.onRequestError = (err: Error, tcpSock) => this._handleNativeRequestError(err, tcpSock);
-        this._httpServer.listen(); 
+        const core = this._createNativeServer(host, port, handler);
+        core.onRequestError = (err: Error, tcpSock) => this._handleNativeRequestError(err, tcpSock);
+        core.listen();
+        this._httpServer = core;
         this._listening = true;
         this.listening = true;
-        this._httpServer.acceptLoop().catch((err: unknown) => {
-            if (this._listening && !this._httpClosePromise) this.emit('error', err);
+        core.acceptLoop().catch((err: unknown) => {
+            if (this._httpServer === core) this.emit('error', err);
         });
         queueMicrotask(() => {
-            if (!this._listening) return;
+            if (this._httpServer !== core) return;
             this.emit('listening');
             listener?.();
         });
@@ -912,41 +917,42 @@ export class ServerImpl extends NetServer implements Server {
         return this;
     }
 
+    private emitCloseIfDrained(): void {
+        if (!this._httpServer && this._httpDraining.size === 0) {
+            queueMicrotask(() => this.emit('close'));
+        }
+    }
+
     close(callback?: (err?: Error) => void): this {
-        if (callback) this._httpCloseCallbacks.push(callback);
-        if (this._httpClosePromise) return this;
         const core = this._httpServer;
-        if (!this._listening || !core) {
-            const error = Object.assign(new Error('Server is not running'), {
-                code: 'ERR_SERVER_NOT_RUNNING',
-            });
-            if (callback) queueMicrotask(() => {
-                const callbacks = this._httpCloseCallbacks.splice(0);
-                for (const cb of callbacks) cb(error);
-            });
+        if (callback) {
+            if (core) this.once('close', callback);
+            else {
+                const error = Object.assign(new Error('Server is not running'), {
+                    code: 'ERR_SERVER_NOT_RUNNING',
+                });
+                this.once('close', () => callback.call(this, error));
+            }
+        }
+        if (!core) {
+            this.emitCloseIfDrained();
             return this;
         }
 
-        // Node flips `listening` false at once; the callback/event still wait for requests to drain.
+        this._httpServer = null;
+        this._listening = false;
         this.listening = false;
-        this._httpClosePromise = Promise.resolve().then(() => core.closeGracefully());
-        void this._httpClosePromise.then(() => {
-            this._httpServer = null;
-            this._listening = false;
-            this.listening = false;
-            const callbacks = this._httpCloseCallbacks.splice(0);
-            this._httpClosePromise = null;
-            // Never delegate to super.close(): that would run net.Server's close state machine again.
-            this.emit('close');
-            for (const cb of callbacks) cb();
-        }, (err: unknown) => {
-            this._httpClosePromise = null;
-            const error = err instanceof Error ? err : new Error(String(err));
-            const callbacks = this._httpCloseCallbacks.splice(0);
-            this._listening = false;
-            this.listening = false;
-            for (const cb of callbacks) cb(error);
-        });
+        this._httpDraining.add(core);
+        const completion = core.closeGracefully();
+        if (!core.hasConnections) {
+            this._httpDraining.delete(core);
+            this.emitCloseIfDrained();
+        } else {
+            void completion.then(() => {
+                this._httpDraining.delete(core);
+                this.emitCloseIfDrained();
+            });
+        }
         return this;
     }
 
