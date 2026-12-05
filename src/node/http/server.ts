@@ -678,11 +678,8 @@ export class ServerImpl extends NetServer implements Server {
     }
 
     closeAllConnections(): void {
-        for (const socket of [...this._httpConnections]) {
-            if (this._httpUpgradedSockets.has(socket)) continue;
-            socket.destroy();
-        }
-        this._httpActiveSockets.clear();
+        this._httpServer?.closeAllConnections();
+        for (const core of this._httpDraining) core.closeAllConnections();
     }
 
     closeIdleConnections(): void {
