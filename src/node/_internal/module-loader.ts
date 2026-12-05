@@ -20,6 +20,7 @@ export interface ModuleFacade {
 export interface ModuleLoaderRuntime {
     readonly entry: string | undefined;
     resolve(specifier: string, parent: string): ModuleLoaderLocation;
+    resolveFinalTarget?(specifier: string, parent: string): ModuleLoaderLocation;
     require(specifier: string, parent: string): unknown;
     requireLocation(location: ModuleLoaderLocation): unknown;
     requireSource(source: string, filename: string): unknown;
@@ -91,7 +92,14 @@ export interface ModuleLoaderOptions {
 
 export interface ModuleLoaderBridge {
     mkRequire(parent: string): NodeJS.Require;
-    requireResolved(specifier: string, parent: string, resolvedSpecifier: string): unknown;
+    requireResolved(
+        specifier: string,
+        parent: string,
+        resolvedSpecifier: string,
+        captured?: ModuleLoaderLocation,
+    ): unknown;
+    beginResolutionCapture?(): object;
+    endResolutionCapture?(capture: object, resolvedSpecifier?: string): ModuleLoaderLocation | undefined;
     requireSource(source: string, filename: string): unknown;
     preloadModule(specifier: string, parent: string): unknown;
     getModule(specifier: string): ModuleFacade | undefined;
@@ -169,6 +177,8 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
     const overrides: Record<string, unknown> = Object.create(null);
     let overrideCount = 0;
     let replacementCache: Record<string, unknown> | undefined;
+    type ResolutionCapture = { locations: ModuleLoaderLocation[] };
+    const resolutionCaptures: ResolutionCapture[] = [];
     const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
     const keyFor = (location: ModuleLoaderLocation): string => (location.localPath ?? location.specPath).replace(/\\/g, '/');
     const remember = (location: ModuleLoaderLocation): ModuleLoaderLocation => {
@@ -234,8 +244,14 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         const inspect = (from: string): ModuleLoaderLocation => options.resolveForInspection
             ? options.resolveForInspection(specifier, from, { esm: resolveOptions?.esm })
             : runtime.resolve(specifier, from);
+        const resolveOne = (from: string): ModuleLoaderLocation => {
+            const capture = resolutionCaptures[resolutionCaptures.length - 1];
+            const location = capture ? runtime.resolve(specifier, from) : inspect(from);
+            capture?.locations.push(location);
+            return location;
+        };
         if (resolveOptions?.paths === undefined || specifier.startsWith('.') || path.isAbsolute(specifier) ||
-            /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(specifier)) return remember(inspect(parent));
+            /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(specifier)) return remember(resolveOne(parent));
         if (!Array.isArray(resolveOptions.paths)) {
             throw Object.assign(new TypeError('The "options.paths" property must be an array'), { code: 'ERR_INVALID_ARG_TYPE' });
         }
@@ -245,7 +261,7 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
                 throw Object.assign(new TypeError('The "options.paths" entries must be strings'), { code: 'ERR_INVALID_ARG_TYPE' });
             }
             try {
-                return remember(inspect(path.join(path.resolve(directory), '__cno_require__.js')));
+                return remember(resolveOne(path.join(path.resolve(directory), '__cno_require__.js')));
             } catch (error) {
                 const code = error !== null && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
                 if (code !== 'MODULE_NOT_FOUND' && code !== 'ERR_MODULE_NOT_FOUND' && code !== 'ENOENT') throw error;
@@ -273,12 +289,34 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         return normalized === normalizedLocation(location.specPath) ||
             location.localPath !== undefined && normalized === normalizedLocation(location.localPath);
     };
-    const requireResolved = (specifier: string, parent: string, resolvedSpecifier: string): unknown => {
-        const requested = remember(runtime.resolve(specifier, parent));
-        const location = sameLocation(resolvedSpecifier, requested)
-            ? requested
-            : remember(runtime.resolve(resolvedSpecifier, parent));
-        return loadLocation(location);
+    const beginResolutionCapture = (): ResolutionCapture => {
+        const capture: ResolutionCapture = { locations: [] };
+        resolutionCaptures.push(capture);
+        return capture;
+    };
+    const endResolutionCapture = (capture: object, resolvedSpecifier?: string): ModuleLoaderLocation | undefined => {
+        const typed = capture as ResolutionCapture;
+        const index = resolutionCaptures.lastIndexOf(typed);
+        if (index !== -1) resolutionCaptures.splice(index, 1);
+        if (typeof resolvedSpecifier !== 'string') return undefined;
+        for (let index = typed.locations.length - 1; index >= 0; index--) {
+            const location = typed.locations[index]!;
+            if (sameLocation(resolvedSpecifier, location)) return location;
+        }
+        return undefined;
+    };
+    const requireResolved = (
+        _specifier: string,
+        parent: string,
+        resolvedSpecifier: string,
+        captured?: ModuleLoaderLocation,
+    ): unknown => {
+        const location = captured && sameLocation(resolvedSpecifier, captured)
+            ? captured
+            : runtime.resolveFinalTarget
+                ? runtime.resolveFinalTarget(resolvedSpecifier, parent)
+                : runtime.resolve(resolvedSpecifier, parent);
+        return loadLocation(remember(location));
     };
     const mkRequire = (parent: string): NodeJS.Require => {
         const require = ((specifier: string): unknown => {
@@ -303,6 +341,8 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
     const values = {
         mkRequire,
         requireResolved,
+        beginResolutionCapture,
+        endResolutionCapture,
         requireSource: (source: string, filename: string) => runtime.requireSource(source, filename),
         preloadModule: (specifier: string, parent: string) => mkRequire(parent)(specifier),
         getModule: (specifier: string) => getModule(specifier.replace(/\\/g, '/')),

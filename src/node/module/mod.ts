@@ -11,6 +11,7 @@ import { getEnv } from '../../utils/env';
 
 const os = import.meta.use('os');
 const fs = import.meta.use('fs');
+const evbus = import.meta.use('evbus');
 
 const { basename, dirname, isAbsolute: isAbsolutePath, join, resolve: resolvePath } = path;
 
@@ -181,28 +182,26 @@ export function _resolveFilename(request: string, parent?: { id?: string; filena
     return rawRequire(moduleIdentity ?? parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js')).resolve(request, options);
 }
 
-const builtinModulesTarget: string[] = [];
-/** Frozen once the cts bridge reports a non-empty table; before that the
- *  bridge may still be absent, so recompute until it lands. PREFIX_ONLY
- *  entries must not count: they would freeze an empty table early. */
-let allBuiltinsCache: string[] | undefined;
+export const builtinModules: string[] = [...PREFIX_ONLY_BUILTINS];
+let builtinModulesReady = false;
+let stopBuiltinInitialization: (() => void) | undefined;
 function allBuiltinModules(): string[] {
-    if (allBuiltinsCache !== undefined) return allBuiltinsCache;
+    if (builtinModulesReady) return builtinModules;
     const names = getCtsInternal()?.builtinModules ?? [];
-    const missing = PREFIX_ONLY_BUILTINS.filter(name => !names.includes(name));
-    const all = [...names, ...missing];
-    if (names.length > 0) allBuiltinsCache = all;
-    return all;
+    if (names.length > 0) {
+        const missing = PREFIX_ONLY_BUILTINS.filter(name => !names.includes(name));
+        builtinModules.splice(0, builtinModules.length, ...names, ...missing);
+        Object.freeze(builtinModules);
+        builtinModulesReady = true;
+        stopBuiltinInitialization?.();
+        stopBuiltinInitialization = undefined;
+    }
+    return builtinModules;
 }
-export const builtinModules: string[] = new Proxy(builtinModulesTarget, {
-    get: (_t, key) => Reflect.get(allBuiltinModules(), key),
-    has: (_t, key) => key in allBuiltinModules(),
-    ownKeys: () => Reflect.ownKeys(allBuiltinModules()),
-    getOwnPropertyDescriptor: (_t, key) => {
-        const desc = Object.getOwnPropertyDescriptor(allBuiltinModules(), key);
-        return desc ? { ...desc, configurable: true } : undefined;
-    },
-});
+allBuiltinModules();
+if (!builtinModulesReady) {
+    stopBuiltinInitialization = evbus.on('cts.internal', 'bridge-ready', allBuiltinModules);
+}
 
 // The Node cache is a facade and override store; deletion does not evict the graph.
 const isWindowsHost = path.sep === '\\';
@@ -500,9 +499,16 @@ export function _load(request: string, parent?: { id?: string; filename?: string
         for (const [extension, handler] of Object.entries(extensionsRef)) assertExtension(extension, handler);
     }
     if (Module._resolveFilename === _resolveFilename) return rawRequire(parentPath)(request);
-    const filename = Module._resolveFilename(request, { id: parentPath, filename: parent?.filename ?? parentPath }, isMain);
     const bridge = getCtsInternal();
-    return bridge ? bridge.requireResolved(request, parentPath, filename) : rawRequire(parentPath)(filename);
+    const capture = bridge?.beginResolutionCapture?.();
+    try {
+        const filename = Module._resolveFilename(request, { id: parentPath, filename: parent?.filename ?? parentPath }, isMain);
+        const location = capture === undefined ? undefined : bridge?.endResolutionCapture?.(capture, filename);
+        return bridge ? bridge.requireResolved(request, parentPath, filename, location) : rawRequire(parentPath)(filename);
+    } catch (error) {
+        if (capture !== undefined) bridge?.endResolutionCapture?.(capture);
+        throw error;
+    }
 }
 
 function normalizeParent(filename: string): string {
