@@ -272,12 +272,7 @@ export class Agent extends EventEmitter {
      */
     totalSocketCount: number = 0;
     private _freeTimers = new WeakMap<Socket, number>();
-    /**
-     * Slots reserved per origin between addRequest() and the connect callback.
-     * `sockets[name]` only grows in the async callback, so without this a
-     * synchronous burst of requests all see length 0 and all pass the
-     * `maxSockets` check.
-     */
+    /** Slots reserved while a connection factory has not produced a socket. */
     private _pendingByName: Record<string, number> = Object.create(null);
     /** Sockets already counted in totalSocketCount, so release cannot double-count. */
     private _counted = new WeakSet<Socket>();
@@ -292,8 +287,6 @@ export class Agent extends EventEmitter {
         if (options?.maxTotalSockets !== undefined) this.maxTotalSockets = options.maxTotalSockets;
     }
 
-    // Returns `Socket | null` and may pass null: a subclass (https.Agent) can
-    // fail to produce a socket, and createSocket guards on `!socket`.
     createConnection(options: ClientRequestArgs, callback: (err: Error | null, socket: Socket | null) => void): Socket | null {
         const socket = new Socket();
         const port = typeof options.port === 'string' ? parseInt(options.port) : options.port || this.defaultPort;
@@ -311,13 +304,7 @@ export class Agent extends EventEmitter {
             callback(err, socket ?? undefined);
         };
         const socket = this.createConnection(options, oncreate);
-        if (!socket || done) return;
-        if (socket.readyState === 'open' || !socket.connecting) {
-            oncreate(null, socket);
-            return;
-        }
-        socket.once('connect', () => oncreate(null, socket));
-        socket.once('error', (err) => oncreate(err instanceof Error ? err : new Error(String(err)), socket));
+        if (socket) oncreate(null, socket);
     }
 
     getName(options: ClientRequestArgs): string {
@@ -354,9 +341,6 @@ export class Agent extends EventEmitter {
         }
         deleteEmptyList(this.freeSockets, name);
 
-        // Reserve synchronously: `sockets` grows only in the async callback
-        // below, so the count must include slots already promised to earlier
-        // requests in this same tick or the cap never binds for a burst.
         const pending = this._pendingByName[name] ?? 0;
         const activeForName = (this.sockets[name]?.length ?? 0) + pending;
         const totalActive = this.totalSocketCount + this._totalPending();
@@ -370,23 +354,60 @@ export class Agent extends EventEmitter {
                 if (remaining > 0) this._pendingByName[name] = remaining;
                 else delete this._pendingByName[name];
             };
-            this.createSocket(req, options, (err, assignedSocket) => {
+            try {
+                this.createSocket(req, options, (err, assignedSocket) => {
+                    releasePending();
+                    if (err) {
+                        this._pumpQueue(name, options);
+                        req.destroy(err);
+                    } else if (assignedSocket) {
+                        if (!this._registerSocket(assignedSocket, name, options)) {
+                            req.destroy(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+                            return;
+                        }
+                        if (req.destroyed || req._aborted) {
+                            assignedSocket.destroy();
+                            return;
+                        }
+                        req.reusedSocket = false;
+                        if (!assignedSocket.connecting) {
+                            req.onSocket(assignedSocket);
+                            return;
+                        }
+                        const cleanup = () => {
+                            assignedSocket.off('connect', onConnect);
+                            assignedSocket.off('error', onError);
+                            assignedSocket.off('close', onClose);
+                            req.off('close', onRequestClose);
+                        };
+                        const onConnect = () => {
+                            cleanup();
+                            req.onSocket(assignedSocket);
+                        };
+                        const onError = (error: Error) => {
+                            cleanup();
+                            assignedSocket.destroy();
+                            req.destroy(error);
+                        };
+                        const onClose = () => onError(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+                        const onRequestClose = () => {
+                            cleanup();
+                            assignedSocket.destroy();
+                        };
+                        assignedSocket.once('connect', onConnect);
+                        assignedSocket.once('error', onError);
+                        assignedSocket.once('close', onClose);
+                        req.once('close', onRequestClose);
+                        if (assignedSocket.destroyed) onClose();
+                    } else {
+                        this._pumpQueue(name, options);
+                    }
+                });
+            } catch (error) {
                 releasePending();
-                if (err) {
-                    // The reservation is gone; let a queued request take the slot.
-                    this._pumpQueue(name, options);
-                    req.emit('error', err);
-                } else if (assignedSocket) {
-                    req.reusedSocket = false;
-                    (this.sockets[name] ??= []).push(assignedSocket);
-                    this._countSocket(assignedSocket);
-                    assignedSocket.once('close', () => this.removeSocket(assignedSocket, options));
-                    assignedSocket.once('error', () => this.removeSocket(assignedSocket, options));
-                    req.onSocket(assignedSocket);
-                } else {
-                    this._pumpQueue(name, options);
-                }
-            });
+                this._pumpQueue(name, options);
+                throw error;
+            }
         } else {
             // Remember the exact options this request was queued under: the
             // caller's object is derived, so recomputing getName() at pump time
@@ -396,17 +417,24 @@ export class Agent extends EventEmitter {
         }
     }
 
-    /** Reserved-but-not-yet-connected slots across all origins. */
+    /** Pending factory reservations across all origins. */
     private _totalPending(): number {
         let n = 0;
         for (const key of Object.keys(this._pendingByName)) n += this._pendingByName[key] ?? 0;
         return n;
     }
 
-    private _countSocket(socket: Socket): void {
-        if (this._counted.has(socket)) return;
+    private _registerSocket(socket: Socket, name: string, options: ClientRequestArgs): boolean {
+        if (this._counted.has(socket)) return !socket.destroyed;
         this._counted.add(socket);
+        (this.sockets[name] ??= []).push(socket);
         this.totalSocketCount++;
+        const onClose = () => this.removeSocket(socket, options);
+        socket.once('close', onClose);
+        if (!socket.destroyed) return true;
+        socket.off('close', onClose);
+        if (this._counted.has(socket)) this.removeSocket(socket, options);
+        return false;
     }
 
     private _uncountSocket(socket: Socket): void {
@@ -544,8 +572,6 @@ export class Agent extends EventEmitter {
 
     removeSocket(socket: Socket, options: ClientRequestArgs): void {
         this._clearFreeTimer(socket);
-        // The socket is gone for good (this is the 'close'/'error' path), so it
-        // must stop counting against maxTotalSockets or the cap ratchets shut.
         this._uncountSocket(socket);
         const name = this.getName(options);
         const sockets = this.sockets[name];
@@ -564,18 +590,8 @@ export class Agent extends EventEmitter {
     }
 
     destroy(): void {
-        for (const sockets of Object.values(this.sockets)) {
-            for (const socket of sockets) socket.destroy();
-        }
-        for (const sockets of Object.values(this.freeSockets)) {
-            for (const socket of sockets) socket.destroy();
-        }
-        this.sockets = Object.create(null);
-        this.freeSockets = Object.create(null);
-        this.requests = Object.create(null);
-        this.totalSocketCount = 0;
-        this._counted = new WeakSet<Socket>();
-        this._pendingByName = Object.create(null);
+        const sockets = [...Object.values(this.sockets), ...Object.values(this.freeSockets)].flat();
+        for (const socket of sockets) socket.destroy();
     }
 }
 

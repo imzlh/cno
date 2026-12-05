@@ -501,7 +501,7 @@ export class Agent extends HttpAgent {
             callback(err, socket);
         };
 
-        (async () => {
+        try {
             const tlsSocket = connectSecureSocket({
                 ...merged,
                 // ClientRequestArgs permits null for Node HTTP option parity,
@@ -515,9 +515,11 @@ export class Agent extends HttpAgent {
             });
             tlsSocket.once('secureConnect', () => finish(null, tlsSocket));
             tlsSocket.once('error', (err: Error) => finish(err));
-        })().catch((err: Error) => finish(err));
-
-        return null;
+            return tlsSocket;
+        } catch (error) {
+            queueMicrotask(() => finish(error instanceof Error ? error : new Error(String(error))));
+            return null;
+        }
     }
 }
 
