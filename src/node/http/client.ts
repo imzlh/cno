@@ -244,7 +244,8 @@ function deleteEmptyList<T>(table: Record<string, T[]>, name: string): void {
 }
 
 function isReusableSocket(socket: Socket): boolean {
-    return !socket._destroyed && socket.readyState === 'open';
+    return !socket._destroyed && socket.readyState === 'open'
+        && socket.readableLength === 0 && !socket._tcp?.hasPendingRead();
 }
 
 /**
@@ -334,7 +335,6 @@ export class Agent extends EventEmitter {
 
     addRequest(req: ClientRequestImpl, options: ClientRequestArgs): void {
         const name = this.getName(options);
-        const sockets = this.sockets[name] ??= [];
         const freeSockets = this.freeSockets[name] ??= [];
         const lifo = (this.options.scheduling ?? 'lifo') === 'lifo';
 
@@ -345,7 +345,7 @@ export class Agent extends EventEmitter {
                 socket.destroy();
                 continue;
             }
-            sockets.push(socket);
+            (this.sockets[name] ??= []).push(socket);
             req.reusedSocket = true;
             this.reuseSocket(socket, req);
             req.onSocket(socket);
@@ -358,7 +358,7 @@ export class Agent extends EventEmitter {
         // below, so the count must include slots already promised to earlier
         // requests in this same tick or the cap never binds for a burst.
         const pending = this._pendingByName[name] ?? 0;
-        const activeForName = sockets.length + pending;
+        const activeForName = (this.sockets[name]?.length ?? 0) + pending;
         const totalActive = this.totalSocketCount + this._totalPending();
         if (activeForName < this.maxSockets && totalActive < this.maxTotalSockets) {
             this._pendingByName[name] = pending + 1;
@@ -378,7 +378,7 @@ export class Agent extends EventEmitter {
                     req.emit('error', err);
                 } else if (assignedSocket) {
                     req.reusedSocket = false;
-                    sockets.push(assignedSocket);
+                    (this.sockets[name] ??= []).push(assignedSocket);
                     this._countSocket(assignedSocket);
                     assignedSocket.once('close', () => this.removeSocket(assignedSocket, options));
                     assignedSocket.once('error', () => this.removeSocket(assignedSocket, options));
@@ -461,12 +461,13 @@ export class Agent extends EventEmitter {
         }
 
         const queued = this.requests[name];
-        // Only take a queued request once the socket is known to be served: a
-        // shift before the reuse check drops the request on the floor forever,
-        // and removeSocket's pump then hides the loss behind another request.
-        const next = isReusableSocket(socket) ? queued?.shift() : undefined;
+        if (!isReusableSocket(socket)) {
+            socket.destroy();
+            return;
+        }
+        const next = queued?.shift();
         deleteEmptyList(this.requests, name);
-        if (next && isReusableSocket(socket)) {
+        if (next) {
             const active = this.sockets[name] ??= [];
             active.push(socket);
             next.reusedSocket = true;
@@ -475,7 +476,7 @@ export class Agent extends EventEmitter {
             return;
         }
 
-        if (!this.options.keepAlive || !isReusableSocket(socket)) {
+        if (!this.options.keepAlive) {
             socket.destroy();
             return;
         }
