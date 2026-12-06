@@ -298,13 +298,21 @@ function invocationParams(args: unknown[]): unknown[] | BindingRecord | undefine
     return args;
 }
 
-function normalizeNamedBindings(
+function normalizeParams(
     sql: string,
-    record: BindingRecord,
+    params: unknown[] | BindingRecord,
     strict: boolean,
     safeIntegers: boolean,
-): BindingRecord {
+): unknown[] | BindingRecord {
+    const named = isBindingRecord(params);
     const info = scanSqlParameters(firstStatement(sql));
+    if (!named) {
+        if (params.length !== 0 && params.length !== info.maxIndex) {
+            throw new TypeError(`SQLite query expected ${info.maxIndex} values, received ${params.length}`);
+        }
+        return params.map(value => normalizeBindingValue(value, safeIntegers));
+    }
+
     const result: BindingRecord = {};
 
     if (strict && info.firstPositional !== undefined) {
@@ -313,8 +321,8 @@ function normalizeNamedBindings(
 
     for (const name of info.named) {
         const bare = name.slice(1);
-        const hasBare = hasOwn(record, bare);
-        const hasPrefixed = hasOwn(record, name);
+        const hasBare = hasOwn(params, bare);
+        const hasPrefixed = hasOwn(params, name);
         // Bun gives the unprefixed spelling precedence in strict mode and the
         // exact prefixed spelling precedence in non-strict mode.
         const selected = strict
@@ -326,29 +334,13 @@ function normalizeNamedBindings(
             continue;
         }
 
-        result[name] = normalizeBindingValue(record[selected], safeIntegers);
+        result[name] = normalizeBindingValue(params[selected], safeIntegers);
         // Both spellings are aliases for the same SQLite parameter.  Unknown
         // object keys are ignored by Bun, including in strict mode; strictness
         // only changes whether each SQL parameter must have a value.
     }
 
     return result;
-}
-
-function normalizeParams(
-    sql: string,
-    params: unknown[] | BindingRecord,
-    strict: boolean,
-    safeIntegers: boolean,
-): unknown[] | BindingRecord {
-    if (isBindingRecord(params)) return normalizeNamedBindings(sql, params, strict, safeIntegers);
-
-    const values = params as unknown[];
-    const info = scanSqlParameters(firstStatement(sql));
-    if (values.length !== 0 && values.length !== info.maxIndex) {
-        throw new TypeError(`SQLite query expected ${info.maxIndex} values, received ${values.length}`);
-    }
-    return values.map(value => normalizeBindingValue(value, safeIntegers));
 }
 
 function convertInteger(value: unknown, safeIntegers: boolean): unknown {
