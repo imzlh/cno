@@ -3,6 +3,7 @@ import { createWriteAfterEndError } from '../stream/_shared';
 import { Socket, Server as NetServer, AddressInfo, type HttpOwnedTransport } from '../net';
 import { normalizeTcpHost } from '../net/_shared';
 import { closeQuietly } from '../_internal/close';
+import { deferTick } from '../_internal/defer-tick';
 import { encoderForEncoding } from '../_internal/server-response-adapter';
 import type { HttpRequest, HttpResponse, Server as HttpServer } from '@cnojs/http/server';
 import {
@@ -942,17 +943,23 @@ export class ServerImpl extends NetServer implements Server {
         this._listening = false;
         this.listening = false;
         this._httpDraining.add(core);
-        const completion = core.closeGracefully();
-        if (!core.hasConnections) {
+        void core.closeGracefully();
+        if (core.connectionCount === 0) {
             this._httpDraining.delete(core);
             this.emitCloseIfDrained();
         } else {
-            void completion.then(() => {
+            void core.whenConnectionsClosed().then(() => {
                 this._httpDraining.delete(core);
                 this.emitCloseIfDrained();
             });
         }
         return this;
+    }
+
+    getConnections(callback: (err: Error | null, count: number) => void): void {
+        let count = this._httpServer?.connectionCount ?? 0;
+        for (const core of this._httpDraining) count += core.connectionCount;
+        deferTick(() => callback(null, count));
     }
 
     ref(): this {
