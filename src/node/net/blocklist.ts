@@ -8,6 +8,7 @@
 import { describeReceived, withCode } from '../_internal/errors';
 import { inspect } from '../util/inspect';
 import { isIPv4, isIPv6, parseIpv6Parts, validatePort } from './_shared';
+import { formatIpv6Words } from '../../utils/ip';
 
 type BlockListFamily = 'ipv4' | 'ipv6';
 type BlockListRule = {
@@ -44,25 +45,7 @@ function formatIpv6(address: string): string {
         return `::${parts[6] >> 8}.${parts[6] & 0xff}.${parts[7] >> 8}.${parts[7] & 0xff}`;
     }
 
-    let bestStart = -1;
-    let bestLength = 1;
-    for (let index = 0; index < parts.length;) {
-        if (parts[index] !== 0) {
-            index++;
-            continue;
-        }
-        let end = index + 1;
-        while (end < parts.length && parts[end] === 0) end++;
-        if (end - index > bestLength) {
-            bestStart = index;
-            bestLength = end - index;
-        }
-        index = end;
-    }
-    if (bestStart === -1) return parts.map((part) => part.toString(16)).join(':');
-    const left = parts.slice(0, bestStart).map((part) => part.toString(16)).join(':');
-    const right = parts.slice(bestStart + bestLength).map((part) => part.toString(16)).join(':');
-    return `${left}::${right}`;
+    return formatIpv6Words(parts);
 }
 
 function parseBlockListAddress(address: string, type?: string): { family: BlockListFamily; value: bigint; normalized: string } {

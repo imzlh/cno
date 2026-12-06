@@ -101,7 +101,10 @@ export function formatIpv6(input: string): string | null {
     if (input.includes('%')) return null;
     const words = parseIpv6Parts(input);
     if (!words) return null;
+    return formatIpv6Words(words);
+}
 
+export function formatIpv6Words(words: readonly number[]): string {
     let bestStart = -1;
     let bestLength = 1;
     for (let index = 0; index < words.length;) {
