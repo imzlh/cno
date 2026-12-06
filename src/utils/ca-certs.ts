@@ -28,7 +28,10 @@ const LINUX_BUNDLES = [
  * these PEMs explicitly as `caCerts`.
  */
 export function systemCaCerts(): string[] {
-    if (cached !== null) return cached;
+    return cached ??= readSystemCaCerts();
+}
+
+export function readSystemCaCerts(readPem = (path: string) => engine.decodeString(new Uint8Array(fs.readFile(path)))): string[] {
     const collected: string[] = [];
 
     let sysname = '';
@@ -51,9 +54,10 @@ export function systemCaCerts(): string[] {
             }
         }
     } else {
-        for (const path of POSIX_BUNDLES[sysname] ?? LINUX_BUNDLES) {
+        const candidates = Object.hasOwn(POSIX_BUNDLES, sysname) ? POSIX_BUNDLES[sysname] : undefined;
+        for (const path of candidates ?? LINUX_BUNDLES) {
             try {
-                const text = engine.decodeString(new Uint8Array(fs.readFile(path)));
+                const text = readPem(path);
                 if (text.includes('BEGIN CERTIFICATE')) {
                     collected.push(text);
                     break;
@@ -64,7 +68,6 @@ export function systemCaCerts(): string[] {
         }
     }
 
-    cached = collected;
     return collected;
 }
 

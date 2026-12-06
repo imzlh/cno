@@ -1,12 +1,12 @@
-/** node:tls shared helpers and the CA trust state (`../net` + `./types` only). */
+/** node:tls shared helpers and the CA trust state. */
 
 import type { Duplex } from '../stream';
 import type { PromiseLikeResult, TlsCertInput, TlsKeyInput, TlsPemValue } from './types';
+import { readSystemCaCerts } from '../../utils/ca-certs';
 export { flattenPrototype } from '../_internal/prototype';
 import { closeQuietly } from '../_internal/close';
 
 const engine = import.meta.use('engine');
-const os = import.meta.use('os');
 const fs = import.meta.use('fs');
 
 // Preserve the exact byte window returned by the native layer.
@@ -106,57 +106,11 @@ let defaultCACertificates: string[] = [];
 let systemCACertificates: string[] | null = null;
 let defaultCAOverridden = false;
 
-// Synchronous (SecureContext ctor is); once. Windows OpenSSL has no usable default paths.
 function loadSystemCACertificates(): string[] {
-    if (systemCACertificates !== null) return systemCACertificates;
-    const collected: string[] = [];
-
-    let sysname = '';
-    try {
-        sysname = os.uname().sysname;
-    } catch {
-        // uname unavailable — fall through to the POSIX bundle probe.
-    }
-
-    if (sysname === 'Windows_NT') {
-        // ROOT = trusted roots, CA = intermediates. Both belong in the store.
-        for (const store of ['ROOT', 'CA']) {
-            try {
-                const win32 = import.meta.use('win32');
-                if (win32 === null) break;	// module absent: no point trying the second store
-                const certs = win32.exportCerts(store);
-                if (certs?.length) collected.push(...certs);
-            } catch {
-                // Store unreadable or win32 module absent.
-            }
-        }
-    } else {
-        const candidates = sysname === 'Darwin'
-            ? ['/etc/ssl/cert.pem', '/opt/homebrew/etc/openssl@3/cert.pem', '/usr/local/etc/openssl@3/cert.pem']
-            : sysname === 'FreeBSD'
-                ? ['/usr/local/share/certs/ca-root-nss.crt', '/etc/ssl/cert.pem']
-                : [
-                    '/etc/ssl/certs/ca-certificates.crt',
-                    '/etc/pki/tls/certs/ca-bundle.crt',
-                    '/etc/pki/tls/cert.pem',
-                    '/etc/ssl/cert.pem',
-                ];
-        for (const path of candidates) {
-            try {
-                const bytes = fs.readFile(path);
-                const text = engine.decodeString(new Uint8Array(bytes));
-                if (text.includes('BEGIN CERTIFICATE')) {
-                    collected.push(text);
-                    break;
-                }
-            } catch {
-                // Missing path — try the next candidate.
-            }
-        }
-    }
-
-    systemCACertificates = collected;
-    return collected;
+    return systemCACertificates ??= readSystemCaCerts(path => {
+        const bytes = fs.readFile(path);
+        return engine.decodeString(new Uint8Array(bytes));
+    });
 }
 
 /** CA PEMs to trust when the caller supplied no explicit `ca`. */
