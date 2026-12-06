@@ -1,5 +1,5 @@
 import type { XML as XMLTypes } from 'bun';
-import { utf8Decode } from '../../utils/bytes';
+import { arrayBufferViewBytes, utf8Decode } from '../../utils/bytes';
 import { blobBytesOf } from '../blob-intrinsics';
 import { isBunFile } from '../file';
 
@@ -10,13 +10,6 @@ const algorithm = import.meta.use('algorithm');
 
 type XMLInput = Parameters<typeof XMLTypes.parse>[0];
 
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
-const typedBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
-const typedOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
-const typedLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
-const dataBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
-const dataOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
-const dataLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
 const sharedLength = typeof SharedArrayBuffer === 'function'
     ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get
     : undefined;
@@ -50,25 +43,7 @@ interface SerializedElement {
 }
 
 function binaryInput(input: unknown): Uint8Array | undefined {
-    if (ArrayBuffer.isView(input)) {
-        try {
-            return new Uint8Array(
-                Reflect.apply(typedBuffer, input, []),
-                Reflect.apply(typedOffset, input, []),
-                Reflect.apply(typedLength, input, []),
-            );
-        } catch {
-            try {
-                return new Uint8Array(
-                    Reflect.apply(dataBuffer, input, []),
-                    Reflect.apply(dataOffset, input, []),
-                    Reflect.apply(dataLength, input, []),
-                );
-            } catch {
-                return new Uint8Array();
-            }
-        }
-    }
+    if (ArrayBuffer.isView(input)) return arrayBufferViewBytes(input);
     if (engine.isArrayBuffer(input)) return new Uint8Array(input as ArrayBuffer);
     if (sharedLength && input !== null && typeof input === 'object') {
         try {

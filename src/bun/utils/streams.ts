@@ -1,4 +1,4 @@
-import { concatChunks, percentDecodeBytes, sanitizeSurrogates, utf8Decode } from '../../utils/bytes';
+import { concatChunks, percentDecodeBytes, rawBufferByteLength, sanitizeSurrogates, utf8Decode } from '../../utils/bytes';
 
 const engine = import.meta.use('engine');
 const text = import.meta.use('text');
@@ -9,9 +9,6 @@ type BrandGetter<T> = (this: unknown) => T;
 
 const arrayIsArray = Array.isArray;
 const arrayBufferIsView = ArrayBuffer.isView;
-const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get! as BrandGetter<number>;
-const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'undefined' ? undefined
-    : Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')!.get! as BrandGetter<number>;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
 const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get! as BrandGetter<ArrayBufferLike>;
 const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get! as BrandGetter<number>;
@@ -24,18 +21,7 @@ const readerRead = ReadableStreamDefaultReader.prototype.read;
 const readerReleaseLock = ReadableStreamDefaultReader.prototype.releaseLock;
 
 function isArrayBufferLike(value: unknown): value is ArrayBufferLike {
-    try {
-        arrayBufferByteLength.call(value);
-        return true;
-    } catch {
-        if (!sharedArrayBufferByteLength) return false;
-        try {
-            sharedArrayBufferByteLength.call(value);
-            return true;
-        } catch {
-            return false;
-        }
-    }
+    return rawBufferByteLength(value) !== undefined;
 }
 
 function bytesOf(value: BinaryChunk): Uint8Array {
