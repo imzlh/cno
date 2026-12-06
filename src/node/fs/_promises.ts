@@ -114,7 +114,7 @@ export async function writeFile(path: PathLike | number, data: string | Uint8Arr
     const flag = typeof options === 'object' && options?.flag !== undefined ? parseFlags(options.flag) : 'w';
     const encoding = typeof options === 'string' ? options : typeof options === 'object' ? options?.encoding : undefined;
     // Node honours `signal` here.
-    const signal = typeof options === 'object' && options !== null ? (options as { signal?: AbortSignal }).signal : undefined;
+    const signal = typeof options === 'object' ? options?.signal : undefined;
     if (signal?.aborted) throw makeAbortError(signal);
     // Node also accepts an Iterable / AsyncIterable / stream and streams its chunks.
     const chunks = await drainIterableData(data, encoding, signal);
@@ -487,7 +487,6 @@ export async function mkdtempDisposable(prefix: string, options?: { encoding?: B
 
 export function watch(path: PathLike, options?: { persistent?: boolean; recursive?: boolean; encoding?: BufferEncoding; signal?: AbortSignal }): AsyncIterableIterator<{ eventType: string; filename: string | null }> {
     const pathStr = pathToString(path);
-    const fswatch = nsfswatch;
     const signal = options?.signal;
 
     let watcher: CModuleFSWatch.FsWatcher | null = null;
@@ -523,7 +522,7 @@ export function watch(path: PathLike, options?: { persistent?: boolean; recursiv
     };
 
     try {
-        watcher = fswatch.watch(pathStr, (filename, event) => {
+        watcher = nsfswatch.watch(pathStr, (filename, event) => {
             pushEvent({ eventType: event, filename });
         }, !!options?.recursive);
     } catch {
