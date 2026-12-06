@@ -638,11 +638,6 @@ class StorageManager {
         const baseDir = join(homeDir, '.storage', hash);
         return join(baseDir, `${name}.db`);
     }
-
-    closeAll(): void {
-        for (const storage of this.storages.values()) storage.close();
-        this.storages.clear();
-    }
 }
 
 // Global Instance and Exports
@@ -673,13 +668,6 @@ export function createStorage(name: string, options?: StorageOptions): Storage {
         path,
         ...options
     }));
-}
-
-/**
- * Close all storages (cleanup)
- */
-export function closeAllStorages(): void {
-    storageManager.closeAll();
 }
 
 function StorageCtor(): never {
