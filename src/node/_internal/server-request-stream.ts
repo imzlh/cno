@@ -3,6 +3,7 @@ type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 interface IncomingRequestStreamTarget {
     complete: boolean;
     aborted: boolean;
+    destroyed: boolean;
     errored?: unknown;
     push(chunk: Uint8Array | null): boolean;
     destroy(error?: Error): unknown;
@@ -11,6 +12,8 @@ interface IncomingRequestStreamTarget {
 }
 
 export interface IncomingMessageTarget extends IncomingRequestStreamTarget {
+    once(event: 'close', listener: () => void): unknown;
+    off(event: 'close', listener: () => void): unknown;
     httpVersion: string;
     httpVersionMajor: number;
     httpVersionMinor: number;
@@ -32,7 +35,6 @@ export interface IncomingRequestTarget extends IncomingMessageTarget {
 type BodyReader = (() => Promise<Uint8Array | null>) | null | undefined;
 
 interface RequestBodyPumpTarget extends IncomingRequestStreamTarget {
-    destroyed: boolean;
     _read(size: number): void;
     once(event: 'close', listener: () => void): unknown;
     off(event: 'close', listener: () => void): unknown;

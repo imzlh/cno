@@ -198,6 +198,16 @@ function emitAbortedQuietly(res: IncomingMessageTarget): void {
     }
 }
 
+function destroyIncompleteResponse(res: IncomingMessageTarget, error: Error): void {
+    if (res.complete || res.destroyed) return;
+    if (res.errored == null) res.errored = error;
+    if (!res.aborted) {
+        res.aborted = true;
+        emitAbortedQuietly(res);
+    }
+    res.destroy(res.listenerCount?.('error') ? error : undefined);
+}
+
 export function initClientRequestState(self: ClientRequestState, cb?: ClientResponseCallback): void {
     self.aborted = false;
     self.destroyed = false;
@@ -258,12 +268,15 @@ export function applyRequestCommonOptions(self: ClientRequestState): void {
 }
 
 function abortRequestWithSignal(request: ClientRequestState): void {
-    if (request._aborted) return;
+    if (request._aborted || request.destroyed) return;
     // Only legacy abort() sets public `aborted`; signals report AbortError.
     request._aborted = true;
-    cleanupRequest(request);
     request.destroyed = true;
+    const transport = request._transport;
+    const response = request.res;
+    cleanupRequest(request, false);
     request.emit('error', createAbortError());
+    if (transport && response) destroyIncompleteResponse(response, socketResetError());
     emitRequestClose(request);
 }
 
@@ -824,15 +837,10 @@ export function readResponse<TRequest extends ClientRequestState>(request: TRequ
         if (failed) return;
         failed = true;
         const normalized = normalizeErrnoError(error ?? Object.assign(new Error(message), { code: 'ECONNRESET' }), 'read');
-        if (!res.complete) {
-            res.aborted = true;
-            emitAbortedQuietly(res);
-            // An undelivered response has no caller error listeners yet.
-            const delivered = !!(request as TRequest & { _response?: IncomingMessageTarget | null })._response;
-            if (delivered) res.destroy(normalized);
-            else res.destroy();
-        }
-        if (!request._aborted) request.emit('error', normalized);
+        const reportError = !request._aborted && !request.destroyed;
+        request.destroyed = true;
+        destroyIncompleteResponse(res, normalized);
+        if (reportError) request.emit('error', normalized);
         finish(false, String(normalized.message ?? normalized));
         request._cleanup();
     };
@@ -925,15 +933,24 @@ export function readResponse<TRequest extends ClientRequestState>(request: TRequ
     const onError = (err: Error) => {
         failResponse(err.message, err);
     };
+    const onResponseClose = () => {
+        if (failed || res.complete || request._transport !== transport) return;
+        failed = true;
+        request.destroyed = true;
+        finish(false, 'response aborted');
+        cleanupRequest(request);
+    };
 
     request._transportCleanup = () => {
         transport.off('data', onData);
         transport.off('end', finishAtEof);
         transport.off('close', finishAtEof);
         transport.off('error', onError);
+        res.off('close', onResponseClose);
         request._transportCleanup = null;
     };
 
+    res.once('close', onResponseClose);
     transport.on('data', onData);
     transport.on('end', finishAtEof);
     transport.on('close', finishAtEof);
@@ -1011,27 +1028,30 @@ export function endRequest<TRequest extends ClientRequestState>(request: TReques
 }
 
 export function abortRequest<TRequest extends ClientRequestState>(request: TRequest): void {
-    if (request._aborted) return;
+    if (request._aborted || request.destroyed) return;
     request._aborted = true;
     request.aborted = true;
-    request.emit('abort');
-    const inFlight = request.headersSent && !isResponseComplete(request);
-    cleanupRequest(request);
     request.destroyed = true;
+    request.emit('abort');
+    const inFlight = request.headersSent && !request.res;
+    const transport = request._transport;
+    const response = request.res;
+    cleanupRequest(request, false);
     if (inFlight) request.emit('error', socketResetError());
+    if (transport && response) destroyIncompleteResponse(response, socketResetError());
     emitRequestClose(request);
 }
 
 export function destroyRequest<TRequest extends ClientRequestState>(request: TRequest, error?: Error): TRequest {
-    if (request.destroyed) {
-        if (error) request.emit('error', normalizeErrnoError(error));
-        return request;
-    }
-    const inFlight = request.headersSent && !isResponseComplete(request);
-    cleanupRequest(request);
+    if (request.destroyed) return request;
+    const inFlight = request.headersSent && !request.res;
     request.destroyed = true;
+    const transport = request._transport;
+    const response = request.res;
+    cleanupRequest(request, false);
     if (error) request.emit('error', normalizeErrnoError(error));
     else if (inFlight && !request._aborted) request.emit('error', socketResetError());
+    if (transport && response) destroyIncompleteResponse(response, socketResetError());
     emitRequestClose(request);
     return request;
 }
@@ -1048,15 +1068,11 @@ function failRequest(request: ClientRequestState, error: unknown): void {
     request.emit('error', normalizeErrnoError(error));
 }
 
-function isResponseComplete(request: ClientRequestState): boolean {
-    const response = (request as ClientRequestState & { _response?: IncomingMessageTarget | null })._response;
-    return !!response?.complete;
-}
-
-export function cleanupRequest<TRequest extends ClientRequestState>(request: TRequest): void {
+export function cleanupRequest<TRequest extends ClientRequestState>(request: TRequest, terminateResponse = true): void {
     const transport = request._transport;
     releaseRequestTransport(request);
     if (transport) destroyTransportQuietly(transport);
+    if (terminateResponse && transport && request.res) destroyIncompleteResponse(request.res, socketResetError());
     // Let the caller's error/end handlers run before the terminal close event.
     queueMicrotask(() => emitRequestClose(request));
 }

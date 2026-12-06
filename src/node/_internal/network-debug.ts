@@ -21,6 +21,7 @@ export interface ResponseParserMessage {
     trailersDistinct: Record<string, string[] | undefined> | HeaderMap;
     rawTrailers: string[];
     complete: boolean;
+    destroyed: boolean;
     push(chunk: unknown, encoding?: BufferEncoding): boolean;
 }
 
@@ -294,6 +295,7 @@ export function setupResponseParser<T extends ResponseParserMessage>(ctx: Respon
             requestHeaders: normalizeHeaderRecord(ctx.getHeaders()),
             resourceType: 'Fetch',
         }); } catch {}
+        if (res.destroyed) return;
         for (const chunk of pendingChunks) res.push(chunk);
         pendingChunks.length = 0;
         if (ctx.skipBody && !res.complete) {
@@ -304,13 +306,14 @@ export function setupResponseParser<T extends ResponseParserMessage>(ctx: Respon
         }
     };
     parser.onBody = (buf, off, len) => {
-        if (ctx.skipBody || currentMessageInformational || currentMessageConnect) return;
+        if (res.destroyed || ctx.skipBody || currentMessageInformational || currentMessageConnect) return;
         const data = viewParserBuffer(buf).slice(off, off + len);
         try { fetchHook?.onData?.({ requestId: ctx.requestId, timestamp: nodeTs(), data }); } catch {}
         if (!responseStarted) pendingChunks.push(data);
         else res.push(data);
     };
     parser.onMessageComplete = () => {
+        if (res.destroyed) return;
         if (currentMessageInformational) {
             currentMessageInformational = false;
             return;
