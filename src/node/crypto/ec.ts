@@ -8,18 +8,21 @@ import { resolveCurve, resolveEcdhCurve, type EcdhCurve } from './curves';
 
 const crypto = import.meta.use('crypto');
 
+const EC_NATIVE_SUFFIX = {
+    p256: 'P256',
+    p384: 'P384',
+    p521: 'P521',
+    secp256k1: 'Secp256k1',
+} as const;
+
 // ECDSA
 
 export function ecdsaSign(curve: string, privateKey: ArrayBuffer | Uint8Array, data: ArrayBuffer | Uint8Array): ArrayBuffer {
     const keyBuf = toBuffer(privateKey);
     const dataBuf = toBuffer(data);
 
-    const c = resolveCurve(curve);
-    switch (c) {
-        case 'p256': return crypto.ecdsaSignP256(keyBuf, dataBuf);
-        case 'p384': return crypto.ecdsaSignP384(keyBuf, dataBuf);
-        case 'p521': return crypto.ecdsaSignP521(keyBuf, dataBuf);
-    }
+    const suffix = EC_NATIVE_SUFFIX[resolveCurve(curve)];
+    return crypto[`ecdsaSign${suffix}`](keyBuf, dataBuf);
 }
 
 export function ecdsaVerify(curve: string, publicKey: ArrayBuffer | Uint8Array, data: ArrayBuffer | Uint8Array, signature: ArrayBuffer | Uint8Array): boolean {
@@ -27,12 +30,8 @@ export function ecdsaVerify(curve: string, publicKey: ArrayBuffer | Uint8Array, 
     const dataBuf = toBuffer(data);
     const sigBuf = toBuffer(signature);
 
-    const c = resolveCurve(curve);
-    switch (c) {
-        case 'p256': return crypto.ecdsaVerifyP256(keyBuf, dataBuf, sigBuf);
-        case 'p384': return crypto.ecdsaVerifyP384(keyBuf, dataBuf, sigBuf);
-        case 'p521': return crypto.ecdsaVerifyP521(keyBuf, dataBuf, sigBuf);
-    }
+    const suffix = EC_NATIVE_SUFFIX[resolveCurve(curve)];
+    return crypto[`ecdsaVerify${suffix}`](keyBuf, dataBuf, sigBuf);
 }
 
 // ECDH
@@ -41,13 +40,8 @@ export function ecdhComputeSecret(curve: string, privateKey: ArrayBuffer | Uint8
     const privBuf = toBuffer(privateKey);
     const pubBuf = toBuffer(publicKey);
 
-    const c = resolveEcdhCurve(curve);
-    switch (c) {
-        case 'p256': return crypto.ecdhDeriveP256(privBuf, pubBuf);
-        case 'p384': return crypto.ecdhDeriveP384(privBuf, pubBuf);
-        case 'p521': return crypto.ecdhDeriveP521(privBuf, pubBuf);
-        case 'secp256k1': return crypto.ecdhDeriveSecp256k1(privBuf, pubBuf);
-    }
+    const suffix = EC_NATIVE_SUFFIX[resolveEcdhCurve(curve)];
+    return crypto[`ecdhDerive${suffix}`](privBuf, pubBuf);
 }
 
 type EcdhPointFormat = 'compressed' | 'uncompressed' | 'hybrid';
@@ -68,32 +62,13 @@ function pointFormatValue(format: EcdhPointFormat = 'uncompressed'): number {
 }
 
 function ecdhNative(curve: EcdhCurve): EcdhNative {
-    switch (curve) {
-        case 'p256': return {
-            generate: crypto.generateEcKeyP256,
-            derive: crypto.ecdhDeriveP256,
-            publicFromPrivate: crypto.ecPublicFromPrivateP256,
-            convertPublic: crypto.ecConvertPublicP256,
-        };
-        case 'p384': return {
-            generate: crypto.generateEcKeyP384,
-            derive: crypto.ecdhDeriveP384,
-            publicFromPrivate: crypto.ecPublicFromPrivateP384,
-            convertPublic: crypto.ecConvertPublicP384,
-        };
-        case 'p521': return {
-            generate: crypto.generateEcKeyP521,
-            derive: crypto.ecdhDeriveP521,
-            publicFromPrivate: crypto.ecPublicFromPrivateP521,
-            convertPublic: crypto.ecConvertPublicP521,
-        };
-        case 'secp256k1': return {
-            generate: crypto.generateEcKeySecp256k1,
-            derive: crypto.ecdhDeriveSecp256k1,
-            publicFromPrivate: crypto.ecPublicFromPrivateSecp256k1,
-            convertPublic: crypto.ecConvertPublicSecp256k1,
-        };
-    }
+    const suffix = EC_NATIVE_SUFFIX[curve];
+    return {
+        generate: crypto[`generateEcKey${suffix}`],
+        derive: crypto[`ecdhDerive${suffix}`],
+        publicFromPrivate: crypto[`ecPublicFromPrivate${suffix}`],
+        convertPublic: crypto[`ecConvertPublic${suffix}`],
+    };
 }
 
 function encodeEcdhOutput(data: ArrayBuffer | Uint8Array, encoding?: string): Buffer | string {
