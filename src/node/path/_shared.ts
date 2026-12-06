@@ -160,10 +160,6 @@ function getCwd(): string {
     }
 }
 
-function isWindowsPathSeparator(ch: string): boolean {
-    return ch === '\\' || ch === '/';
-}
-
 /**
  * Length of the root prefix, treating `/` and `\` as equally valid separators
  * and preserving whichever one the caller passed.
@@ -175,18 +171,18 @@ function win32ParseRootEnd(path: string): number {
     const len = path.length;
     if (len === 0) return 0;
 
-    if (isWindowsPathSeparator(path.charAt(0))) {
-        if (len === 1 || !isWindowsPathSeparator(path.charAt(1))) return 1;
+    if (isWin32SepCode(path.charCodeAt(0))) {
+        if (len === 1 || !isWin32SepCode(path.charCodeAt(1))) return 1;
         // Possible UNC root: \\server\share
         let j = 2;
         let last = j;
-        while (j < len && !isWindowsPathSeparator(path.charAt(j))) j++;
+        while (j < len && !isWin32SepCode(path.charCodeAt(j))) j++;
         if (j >= len || j === last) return 1;
         last = j;
-        while (j < len && isWindowsPathSeparator(path.charAt(j))) j++;
+        while (j < len && isWin32SepCode(path.charCodeAt(j))) j++;
         if (j >= len || j === last) return 1;
         last = j;
-        while (j < len && !isWindowsPathSeparator(path.charAt(j))) j++;
+        while (j < len && !isWin32SepCode(path.charCodeAt(j))) j++;
         if (j === len) return j; // UNC root only, no trailing separator
         if (j !== last) return j + 1; // UNC root plus leftovers
         return 1;
@@ -194,7 +190,7 @@ function win32ParseRootEnd(path: string): number {
 
     if (len > 1 && isWindowsDeviceRootCode(path.charCodeAt(0)) && path.charAt(1) === ':') {
         // `C:` alone is drive-relative, so the root is just the device.
-        if (len === 2 || !isWindowsPathSeparator(path.charAt(2))) return 2;
+        if (len === 2 || !isWin32SepCode(path.charCodeAt(2))) return 2;
         return 3;
     }
 
@@ -416,13 +412,13 @@ function parseImpl(path: string, windows: boolean): ParsedPath {
         ? path.slice(0, win32ParseRootEnd(path))
         : path.startsWith('/') ? '/' : '';
     const rootLength = root.length;
-    const isSeparator = windows ? isWindowsPathSeparator : (ch: string) => ch === '/';
+    const isSeparator = windows ? isWin32SepCode : isPosixSepCode;
 
     let end = path.length;
-    while (end > rootLength && isSeparator(path.charAt(end - 1))) end--;
+    while (end > rootLength && isSeparator(path.charCodeAt(end - 1))) end--;
 
     let start = end;
-    while (start > rootLength && !isSeparator(path.charAt(start - 1))) start--;
+    while (start > rootLength && !isSeparator(path.charCodeAt(start - 1))) start--;
 
     const base = path.slice(start, end);
     const dir = start <= rootLength ? root : path.slice(0, start - 1);
@@ -849,11 +845,11 @@ function createPathApi(windows: boolean): PathApi {
             if (!windows) return input.startsWith('/');
             const len = input.length;
             if (len === 0) return false;
-            if (isWindowsPathSeparator(input.charAt(0))) return true;
+            if (isWin32SepCode(input.charCodeAt(0))) return true;
             return len > 2
                 && isWindowsDeviceRootCode(input.charCodeAt(0))
                 && input.charAt(1) === ':'
-                && isWindowsPathSeparator(input.charAt(2));
+                && isWin32SepCode(input.charCodeAt(2));
         },
         join(...paths) {
             for (let i = 0; i < paths.length; i++) assertString(paths[i], 'path');

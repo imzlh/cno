@@ -24,7 +24,7 @@ import {
     toTransformOptions,
     type TransformCallback,
 } from './streams';
-import { wrapCallback, type SyncFn } from './sync';
+import { wrapCallback } from './sync';
 
 // Optional native lookup may return null or throw.
 let nativeBrotli: Partial<Pick<typeof CModuleBrotli, 'compress' | 'decompress' | 'createCompress' | 'createDecompress'>> = {};
@@ -82,8 +82,8 @@ export function brotliDecompressSync(buffer: ZlibInput, options?: BrotliOptions)
     return checkMaxOutputLength(Buffer.from(decompress(toUint8Array(buffer), brotliDecompressOptions(options))), options);
 }
 
-export const brotliCompress = wrapCallback(brotliCompressSync as SyncFn, options => validateBrotliOptions(options as BrotliOptions));
-export const brotliDecompress = wrapCallback(brotliDecompressSync as SyncFn, options => validateBrotliOptions(options as BrotliOptions));
+export const brotliCompress = wrapCallback(brotliCompressSync, validateBrotliOptions);
+export const brotliDecompress = wrapCallback(brotliDecompressSync, validateBrotliOptions);
 
 type BrotliStreamState = {
     flush: number;
