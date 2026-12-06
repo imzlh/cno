@@ -1,5 +1,6 @@
 import { DOMException } from "./events";
 import { errMsg } from "../utils/error";
+import { derivePbkdf2 } from "../utils/pbkdf2";
 
 const crypto = import.meta.use('crypto');
 const algo = import.meta.use('algorithm');
@@ -421,33 +422,7 @@ function pbkdf2Sha1(password: ArrayBuffer, salt: ArrayBuffer, iterations: number
         throw new DOMException('Invalid PBKDF2 parameters', 'OperationError');
     }
 
-    const hashLen = 20;
-    const blocks = Math.ceil(keylen / hashLen);
-    const out = new Uint8Array(blocks * hashLen);
-    const saltBytes = new Uint8Array(salt);
-
-    for (let block = 1; block <= blocks; block++) {
-        const input = new Uint8Array(saltBytes.length + 4);
-        input.set(saltBytes);
-        input[input.length - 4] = (block >>> 24) & 0xff;
-        input[input.length - 3] = (block >>> 16) & 0xff;
-        input[input.length - 2] = (block >>> 8) & 0xff;
-        input[input.length - 1] = block & 0xff;
-
-        let u = new Uint8Array(crypto.hmacSha1(password, input));
-        const t = new Uint8Array(u);
-
-        for (let i = 1; i < iterations; i++) {
-            u = new Uint8Array(crypto.hmacSha1(password, u));
-            for (let j = 0; j < hashLen; j++) {
-                t[j] ^= u[j];
-            }
-        }
-
-        out.set(t, (block - 1) * hashLen);
-    }
-
-    return out.slice(0, keylen).buffer;
+    return derivePbkdf2(new Uint8Array(salt), iterations, keylen, 20, input => crypto.hmacSha1(password, input));
 }
 
 // Key bytes live outside the object graph so they are not an own property and

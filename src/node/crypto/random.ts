@@ -2,6 +2,7 @@ import { normalizeHashAlgorithm, resolveHmacAlgorithm, toBuffer } from './helper
 import { Buffer } from '../buffer';
 import type { BinaryInput } from './types';
 import { asError, assertCallback, withCode } from './errors';
+import { derivePbkdf2 } from '../../utils/pbkdf2';
 
 /**
  * Node.js crypto module - random, pbkdf2, hkdf functions
@@ -316,28 +317,8 @@ function pbkdf2Digest(
         throw outOfRange(`The value of "iterations" is out of range. It must be >= 1 && <= 2147483647. Received ${iterations}`);
     }
 
-    const blocks = Math.ceil(keylen / hashLen);
-    const out = new Uint8Array(blocks * hashLen);
     const hmac = resolveHmacAlgorithm(digest, digest);
-
-    for (let block = 1; block <= blocks; block++) {
-        const input = new Uint8Array(saltBytes.length + 4);
-        input.set(saltBytes);
-        input[input.length - 4] = (block >>> 24) & 0xff;
-        input[input.length - 3] = (block >>> 16) & 0xff;
-        input[input.length - 2] = (block >>> 8) & 0xff;
-        input[input.length - 1] = block & 0xff;
-
-        let u = new Uint8Array(hmac(passwordBuf, input));
-        const t = new Uint8Array(u);
-        for (let i = 1; i < iterations; i++) {
-            u = new Uint8Array(hmac(passwordBuf, u));
-            for (let j = 0; j < hashLen; j++) t[j] ^= u[j];
-        }
-        out.set(t, (block - 1) * hashLen);
-    }
-
-    return out.slice(0, keylen).buffer;
+    return derivePbkdf2(saltBytes, iterations, keylen, hashLen, input => hmac(passwordBuf, input));
 }
 
 export function pbkdf2Sha1(
