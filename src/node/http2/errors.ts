@@ -1,9 +1,4 @@
-/**
- * node:http2 error factories, the h2-availability gate, and the warn-once flags.
- *
- * The two `{fired: boolean}` flags live here and nowhere else: they are mutable
- * module state, and a duplicate copy would make the same warning fire twice.
- */
+/** node:http2 error factories and the h2-availability gate. */
 
 import { h2Available } from '@cnojs/http/h2-native';
 import { describeReceivedCompat as describeReceived, withCode } from '../_internal/errors';
@@ -59,57 +54,6 @@ export function invalidArgValue(name: string, value: unknown, reason?: string): 
         new TypeError(`The argument '${name}' ${reason ?? 'is invalid'}. Received ${shown}`),
         { code: 'ERR_INVALID_ARG_VALUE' },
     );
-}
-
-export function headersSentError(): Error & { code: string } {
-    return Object.assign(
-        new Error('Response has already been initiated.'),
-        { code: 'ERR_HTTP2_HEADERS_SENT' },
-    );
-}
-
-export function warnOnce(flag: { fired: boolean }, message: string): void {
-    if (flag.fired) return;
-    flag.fired = true;
-    try {
-        const emitWarning = Reflect.get(process, 'emitWarning');
-        if (typeof emitWarning === 'function') {
-            emitWarning.call(process, message, { type: 'UnsupportedWarning' });
-        }
-    } catch {
-        /* emitWarning unavailable */
-    }
-}
-
-export const connectionHeaderWarned = { fired: false };
-export const statusMessageWarned = { fired: false };
-
-export function statusMessageWarn(): void {
-    warnOnce(statusMessageWarned, 'Status message is not supported by HTTP/2 (RFC7540 8.1.2.4)');
-}
-
-export function invalidStatus(code: number): RangeError & { code: string } {
-    return Object.assign(
-        new RangeError(`Invalid status code: ${code}`),
-        { code: 'ERR_HTTP2_STATUS_INVALID' },
-    );
-}
-
-/**
- * Node's `set statusCode`: coerce with `|0`, reject 1xx and anything outside
- * 100..599. `|0` is what makes '200' → 200 and 200.9 → 200, and what turns
- * NaN/null/undefined/true into 0 → ERR_HTTP2_STATUS_INVALID.
- */
-export function validateStatusCode(code: unknown): number {
-    const n = (code as number) | 0;
-    if (n >= 100 && n < 200) {
-        throw Object.assign(
-            new RangeError('Responding with 1xx status codes is not supported'),
-            { code: 'ERR_HTTP2_INFO_STATUS_NOT_ALLOWED' },
-        );
-    }
-    if (n < 100 || n > 599) throw invalidStatus(n);
-    return n;
 }
 
 export function invalidSettingValue(name: string, value: unknown): RangeError & { code: string } {
