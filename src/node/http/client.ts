@@ -41,10 +41,7 @@ export interface ClientRequestArgs extends ClientRequestOptions {
     agent?: Agent | boolean;
     createConnection?: (options: ClientRequestArgs, oncreate: (err: Error | null, socket: Socket) => void) => Socket | null;
     defaultPort?: number | string;
-    family?: number;
     insecureHTTPParser?: boolean;
-    localAddress?: string;
-    localPort?: number;
     maxHeaderSize?: number;
     uniqueHeaders?: Array<string | string[]>;
     joinDuplicateHeaders?: boolean;
@@ -292,7 +289,18 @@ export class Agent extends EventEmitter {
         const port = typeof options.port === 'string' ? parseInt(options.port) : options.port || this.defaultPort;
         const host = options.hostname || options.host || 'localhost';
 
-        socket.connect(port, host, () => callback(null, socket)).on('error', (err) => callback(err instanceof Error ? err : new Error(String(err)), socket));
+        socket.connect({
+            port,
+            host,
+            path: options.socketPath,
+            lookup: options.lookup,
+            family: options.family,
+            hints: options.hints,
+            localAddress: options.localAddress,
+            localPort: options.localPort,
+            autoSelectFamily: options.autoSelectFamily,
+            autoSelectFamilyAttemptTimeout: options.autoSelectFamilyAttemptTimeout,
+        }, () => callback(null, socket)).on('error', (err) => callback(err instanceof Error ? err : new Error(String(err)), socket));
         return socket;
     }
 
@@ -317,6 +325,7 @@ export class Agent extends EventEmitter {
         name += ':';
         if (options.localAddress) name += options.localAddress;
         if (options.family === 4 || options.family === 6) name += `:${options.family}`;
+        if (options.socketPath) name += `:${options.socketPath}`;
         return name;
     }
 

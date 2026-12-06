@@ -136,6 +136,10 @@ export function connect(
                             reject(err);
                             return;
                         }
+                        if (typeof address !== 'string') {
+                            reject(Object.assign(new Error('Invalid address returned by lookup'), { code: 'EAI_FAIL' }));
+                            return;
+                        }
                         resolve(address);
                     });
                 });

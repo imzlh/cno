@@ -1,7 +1,7 @@
 import { encodeChunkedFrame, formatRequestHead } from '@cnojs/http/h1-frame';
 import type { IncomingMessageTarget } from './server-request-stream';
 import type { OutgoingHttpHeader, OutgoingHttpHeaders } from '../http/types';
-import { Socket } from '../net';
+import { Socket, type TcpNetConnectOpts } from '../net';
 import { type TLSSocket, type TlsOptions, connect as tlsConnect } from '../tls';
 import { arrayBufferBackedBytes, viewToUint8Array } from './buffer';
 import { normalizeErrnoError } from './errno';
@@ -28,12 +28,13 @@ const timers = import.meta.use('timers');
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 
-export interface ClientRequestOptions {
+export interface ClientRequestOptions extends Pick<TcpNetConnectOpts,
+    'lookup' | 'family' | 'hints' | 'localAddress' | 'localPort'
+    | 'autoSelectFamily' | 'autoSelectFamilyAttemptTimeout'> {
     auth?: string | null;
     headers?: OutgoingHttpHeaders | readonly string[];
     host?: string | null;
     hostname?: string | null;
-    lookup?: (hostname: string, options: { family: 4 | 6 }, callback: (err: Error | null, address: string, family: number) => void) => void;
     method?: string;
     path?: string | null;
     port?: number | string | null;
@@ -41,6 +42,7 @@ export interface ClientRequestOptions {
     setDefaultHeaders?: boolean;
     setHost?: boolean;
     signal?: AbortSignal;
+    socketPath?: string;
     timeout?: number;
     ca?: TlsOptions['ca'];
     cert?: TlsOptions['cert'];
@@ -346,13 +348,17 @@ function hostForLookup(host: string): string {
     return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
 }
 
-export async function lookupRequestHost(options: ClientRequestOptions, hostname: string, isIPv6: boolean): Promise<{ ip: string; family: number }> {
+export async function lookupRequestHost(options: ClientRequestOptions, hostname: string, isIPv6: boolean): Promise<{ ip: string; family?: number }> {
     const lookup = options.lookup;
     if (lookup) {
         return await new Promise((resolve, reject) => {
             lookup(hostname, { family: isIPv6 ? 6 : 4 }, (err, address, family) => {
                 if (err) {
                     reject(err);
+                    return;
+                }
+                if (typeof address !== 'string') {
+                    reject(Object.assign(new Error('Invalid address returned by lookup'), { code: 'EAI_FAIL' }));
                     return;
                 }
                 resolve({ ip: address, family });

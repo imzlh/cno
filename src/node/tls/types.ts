@@ -5,7 +5,7 @@
 import type { EventEmitter } from '../events';
 import type { Duplex } from '../stream';
 import type { setTimeout as nodeSetTimeout } from '../timers';
-import type { Server as NetServer, ListenOptions as NetListenOptions } from '../net';
+import type { Server as NetServer, ListenOptions as NetListenOptions, TcpNetConnectOpts } from '../net';
 import type { SecureContext } from './context';
 
 // Types
@@ -13,8 +13,6 @@ import type { SecureContext } from './context';
 export type TlsPemValue = string | Buffer;
 export type TlsKeyObject = { pem?: TlsPemValue; key?: TlsPemValue; passphrase?: string };
 export type TlsCertObject = { pem?: TlsPemValue; cert?: TlsPemValue };
-export type LookupOptions = { family: 4 | 6 };
-export type LookupCallback = (err: Error | null, address: string, family: number) => void;
 export type PromiseLikeResult = { then?: unknown; catch?: (onRejected: (err: unknown) => void) => unknown };
 export type SslPipeSessionAccess = CModuleSSL.Pipe & {
     sessionTicket?: ArrayBuffer | ArrayBufferView;
@@ -95,7 +93,7 @@ export interface TlsConnectOptions extends TlsOptions {
      * over the sibling top-level options, matching Node.
      */
     secureContext?: SecureContext;
-    lookup?: (hostname: string, options: LookupOptions, callback: LookupCallback) => void;
+    lookup?: TcpNetConnectOpts['lookup'];
     noDelay?: boolean;
     keepAlive?: boolean;
     keepAliveInitialDelay?: number;
