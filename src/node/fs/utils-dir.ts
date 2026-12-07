@@ -38,6 +38,7 @@ import { Buffer } from '../buffer';
 import path from '../path';
 import { arrayBufferBackedBytes, concatChunks } from '../_internal/buffer';
 import { normalizeErrnoError } from '../_internal/errno';
+import { validateAbortSignal } from '../util/dgram-validate';
 import { errorCode, matchesErrnoCode } from '../../utils/errno';
 import { wrapSync } from './errno-fix';
 import { sysPath } from './syspath';
@@ -599,10 +600,11 @@ export function createFileHandle(fd: number, handle: CModuleAsyncFS.FileHandle) 
         }
     }
 
-    async function writeAll(data: Uint8Array<ArrayBuffer>, position?: number | null): Promise<number> {
+    async function writeAll(data: Uint8Array<ArrayBuffer>, position?: number | null, signal?: AbortSignal): Promise<number> {
         let total = 0;
         let currentPosition = position;
         while (total < data.length) {
+            if (signal?.aborted) throw makeAbortError(signal);
             const chunk = data.subarray(total);
             const written = await native('write', () => handle.write(chunk, currentPosition ?? undefined));
             if (written <= 0) break;
@@ -610,6 +612,19 @@ export function createFileHandle(fd: number, handle: CModuleAsyncFS.FileHandle) 
             if (currentPosition != null) currentPosition += written;
         }
         return total;
+    }
+
+    function writeFile(
+        data: string | Uint8Array | ArrayBuffer,
+        options?: { encoding?: BufferEncoding | null; signal?: AbortSignal } | BufferEncoding,
+    ): Promise<void> {
+        return runOperation('writeFile', async () => {
+            const encoding = typeof options === 'string' ? options : options?.encoding;
+            const signal = typeof options === 'object' && options !== null ? options.signal : undefined;
+            validateAbortSignal(signal, 'options.signal');
+            if (signal?.aborted) throw makeAbortError(signal);
+            await writeAll(toUint8Array(data, encoding), undefined, signal);
+        });
     }
 
     const fileHandle = {
@@ -681,10 +696,7 @@ export function createFileHandle(fd: number, handle: CModuleAsyncFS.FileHandle) 
         utimes(atime: TimeLike, mtime: TimeLike) {
             return runOperation('futimes', async () => { await native('futimes', () => handle.utime(...timePairToUnixMs(atime, mtime))); });
         },
-        appendFile(data: string | Uint8Array | ArrayBuffer) {
-            // 'writeFile', not 'appendFile' or 'write'.
-            return runOperation('writeFile', async () => { await writeAll(toUint8Array(data)); });
-        },
+        appendFile: writeFile,
         readFile(options?: { encoding?: BufferEncoding | null; signal?: AbortSignal } | BufferEncoding) {
             return runOperation('readFile', async () => {
                 const signal = typeof options === 'object' && options !== null ? options.signal : undefined;
@@ -704,10 +716,7 @@ export function createFileHandle(fd: number, handle: CModuleAsyncFS.FileHandle) 
                 return decodeBuffer(concatChunks(chunks), typeof options === 'string' ? options : options?.encoding);
             });
         },
-        writeFile(data: string | Uint8Array | ArrayBuffer) {
-            // 'writeFile' for both writeFile() and appendFile().
-            return runOperation('writeFile', async () => { await writeAll(toUint8Array(data)); });
-        },
+        writeFile,
         readv(buffers: readonly ArrayBufferView[], position?: number | null) {
             return runOperation('readv', async () => {
                 if (!Array.isArray(buffers)) throw new TypeError('The "buffers" argument must be an Array');
