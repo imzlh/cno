@@ -45,7 +45,7 @@ const DAY_NAMES: Record<string, number> = {
 const MAX_RETRIES = 5;
 const MAX_BACKOFF_MS = 60 * 60 * 1000;
 const MAX_CRON_JOBS = 100;
-const activeCronJobs = new Map<string, () => void>();
+const activeCronJobs = new Set<string>();
 
 function fail(message: string): never {
     throw new TypeError(`Deno.cron: ${message}`);
@@ -359,7 +359,7 @@ function createCronJob(name: string, schedule: string | Deno.CronSchedule, optio
         }, delay);
     };
 
-    activeCronJobs.set(name, stop);
+    activeCronJobs.add(name);
     try {
         scheduleNext();
     } catch (error) {
