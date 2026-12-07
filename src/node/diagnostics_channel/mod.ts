@@ -144,27 +144,22 @@ type TracingChannel = {
     traceCallback<T>(fn: (...args: unknown[]) => T, position?: number, context?: Record<string, unknown>, thisArg?: unknown, ...args: unknown[]): T;
 };
 
-type TracingChannelSubscribers = Partial<Record<typeof traceEvents[number], Channel>>;
-
 const traceEvents = ['start', 'end', 'asyncStart', 'asyncEnd', 'error'] as const;
+type TraceEvent = typeof traceEvents[number];
+type TracingChannelSubscribers = Partial<Record<TraceEvent, Channel>>;
+
+function resolveTraceChannel(nameOrChannels: string | TracingChannelSubscribers, event: TraceEvent): Channel {
+    if (typeof nameOrChannels === 'string') return channel(`tracing:${nameOrChannels}:${event}`);
+    const provided = nameOrChannels[event];
+    if (provided instanceof Channel) return provided;
+    if (provided === undefined) return channel(Symbol(`tracing:${event}`));
+    throw invalidArgType(`The "nameOrChannels.${event}" property must be an instance of Channel`);
+}
 
 /** Node accepts either a name prefix or an object of ready-made channels. */
 export function tracingChannel(nameOrChannels: string | TracingChannelSubscribers): TracingChannel {
-    let resolved: Record<string, Channel>;
-    if (typeof nameOrChannels === 'string') {
-        resolved = {};
-        for (const event of traceEvents) resolved[event] = channel(`tracing:${nameOrChannels}:${event}`);
-    } else {
-        if (!nameOrChannels || typeof nameOrChannels !== 'object') {
-            throw invalidArgType('The "nameOrChannels" argument must be of type string or object');
-        }
-        resolved = {};
-        for (const event of traceEvents) {
-            const provided = nameOrChannels[event];
-            if (provided instanceof Channel) resolved[event] = provided;
-            else if (provided === undefined) resolved[event] = channel(Symbol(`tracing:${event}`));
-            else throw invalidArgType(`The "nameOrChannels.${event}" property must be an instance of Channel`);
-        }
+    if (typeof nameOrChannels !== 'string' && (!nameOrChannels || typeof nameOrChannels !== 'object')) {
+        throw invalidArgType('The "nameOrChannels" argument must be of type string or object');
     }
     const traceHasSubscribers = (): boolean =>
         trace.start.hasSubscribers
@@ -173,12 +168,27 @@ export function tracingChannel(nameOrChannels: string | TracingChannelSubscriber
         || trace.asyncEnd.hasSubscribers
         || trace.error.hasSubscribers;
 
+    function traceCall<T>(context: Record<string, unknown>, fn: () => T, setResult = true): T {
+        trace.start.publish(context);
+        try {
+            const result = fn();
+            if (setResult) context.result = result;
+            return result;
+        } catch (error) {
+            context.error = error;
+            trace.error.publish(context);
+            throw error;
+        } finally {
+            trace.end.publish(context);
+        }
+    }
+
     const trace = {
-        start: resolved.start as Channel,
-        end: resolved.end as Channel,
-        asyncStart: resolved.asyncStart as Channel,
-        asyncEnd: resolved.asyncEnd as Channel,
-        error: resolved.error as Channel,
+        start: resolveTraceChannel(nameOrChannels, 'start'),
+        end: resolveTraceChannel(nameOrChannels, 'end'),
+        asyncStart: resolveTraceChannel(nameOrChannels, 'asyncStart'),
+        asyncEnd: resolveTraceChannel(nameOrChannels, 'asyncEnd'),
+        error: resolveTraceChannel(nameOrChannels, 'error'),
         subscribe(handlers: TraceHandlers): void {
             for (const event of traceEvents) {
                 const handler = handlers[event];
@@ -195,33 +205,12 @@ export function tracingChannel(nameOrChannels: string | TracingChannelSubscriber
         },
         traceSync<T>(fn: (...args: unknown[]) => T, context: Record<string, unknown> = {}, thisArg?: unknown, ...args: unknown[]): T {
             if (!traceHasSubscribers()) return fn.apply(thisArg, args);
-            trace.start.publish(context);
-            try {
-                const result = fn.apply(thisArg, args);
-                context.result = result;
-                return result;
-            } catch (error) {
-                context.error = error;
-                trace.error.publish(context);
-                throw error;
-            } finally {
-                trace.end.publish(context);
-            }
+            return traceCall(context, () => fn.apply(thisArg, args));
         },
         tracePromise<T>(fn: (...args: unknown[]) => T | PromiseLike<T>, context: Record<string, unknown> = {}, thisArg?: unknown, ...args: unknown[]): Promise<T> {
             // Node returns fn()'s own value untouched when nothing is subscribed.
             if (!traceHasSubscribers()) return fn.apply(thisArg, args) as Promise<T>;
-            trace.start.publish(context);
-            let promise: Promise<T>;
-            try {
-                promise = Promise.resolve(fn.apply(thisArg, args));
-            } catch (error) {
-                context.error = error;
-                trace.error.publish(context);
-                throw error;
-            } finally {
-                trace.end.publish(context);
-            }
+            const promise = traceCall(context, () => Promise.resolve(fn.apply(thisArg, args)), false);
             return promise.then(
                 (result) => {
                     context.result = result;
@@ -259,16 +248,7 @@ export function tracingChannel(nameOrChannels: string | TracingChannelSubscriber
                     trace.asyncEnd.publish(context);
                 }
             });
-            trace.start.publish(context);
-            try {
-                return fn.apply(thisArg, args);
-            } catch (error) {
-                context.error = error;
-                trace.error.publish(context);
-                throw error;
-            } finally {
-                trace.end.publish(context);
-            }
+            return traceCall(context, () => fn.apply(thisArg, args), false);
         },
     };
     return Object.defineProperty(trace, 'hasSubscribers', {
