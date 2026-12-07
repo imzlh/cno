@@ -413,8 +413,8 @@ async function someOperator(this: StreamLike, fn: AnyFn, options?: OperatorOptio
 async function everyOperator(this: StreamLike, fn: AnyFn, options?: OperatorOptions): Promise<boolean> {
     validateFunction(fn, 'fn');
     // De Morgan, exactly as node does it.
-    return !(await someOperator.call(this, (async (...args: unknown[]) => {
-        return !(await fn(...args));
+    return !(await someOperator.call(this, (async (value: unknown, opts: unknown) => {
+        return !(await fn(value, opts));
     }) as AnyFn, options));
 }
 

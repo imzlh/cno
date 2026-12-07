@@ -72,10 +72,8 @@ export function cpuUsage(previousValue?: NodeJS.CpuUsage): NodeJS.CpuUsage {
 
     if (previousValue) {
         validateCpuUsage(previousValue);
-        return {
-            user: Math.max(0, current.user - previousValue.user),
-            system: Math.max(0, current.system - previousValue.system),
-        };
+        current.user = Math.max(0, current.user - previousValue.user);
+        current.system = Math.max(0, current.system - previousValue.system);
     }
 
     return current;

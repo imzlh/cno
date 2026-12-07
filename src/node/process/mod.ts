@@ -471,10 +471,10 @@ function hasUserUncaughtExceptionListener(): boolean {
 
 installUncaughtCaptureDispatch();
 
-function emitUserProcessEvent(event: string | symbol, ...args: unknown[]): boolean {
+export const emit = (event: string | symbol, ...args: unknown[]): boolean => {
     const emit = uncaughtCaptureState.rawEmit ?? processEE.emit;
     return Reflect.apply(emit, processEE, [event, ...args]);
-}
+};
 const tickState = _getNativeNextTickState();
 
 const nextTickQueue: NativeNextTickEntry[] = tickState.queue;
@@ -510,7 +510,7 @@ function handleUncaughtException(error: unknown): void {
         throw captureError;
     }
     if (hasUserUncaughtExceptionListener()) {
-        emitUserProcessEvent('uncaughtException', error, 'uncaughtException');
+        emit('uncaughtException', error, 'uncaughtException');
         return;
     }
     throw error;
@@ -566,7 +566,7 @@ function ensureEventBridge(): void {
                 if (ctx.rejectionEmitted || processEE.listenerCount('unhandledRejection') === 0) return undefined;
                 const [promise, reason] = Array.isArray(data) ? data : [undefined, data];
                 ctx.rejectionEmitted = true;
-                try { emitUserProcessEvent('unhandledRejection', reason, promise); } catch { /* listener errors do not abort this dispatch */ }
+                try { emit('unhandledRejection', reason, promise); } catch { /* listener errors do not abort this dispatch */ }
                 ctx.handled = true;
                 return false;
             }
@@ -589,7 +589,7 @@ function ensureEventBridge(): void {
                     return undefined;
                 }
                 try {
-                    emitUserProcessEvent('uncaughtException', data, 'uncaughtException');
+                    emit('uncaughtException', data, 'uncaughtException');
                 } catch {
                 }
                 ctx.handled = true;
@@ -805,8 +805,6 @@ export function uptime(): number {
 export const on = processEE.on.bind(processEE);
 export const off = processEE.off.bind(processEE);
 export const once = processEE.once.bind(processEE);
-export const emit = (event: string | symbol, ...args: unknown[]): boolean =>
-    emitUserProcessEvent(event, ...args);
 export const addListener = on;
 export const removeListener = off;
 export const removeAllListeners = processEE.removeAllListeners.bind(processEE);
