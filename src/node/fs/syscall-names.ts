@@ -5,7 +5,7 @@
 
 /**
  * JS API name (minus any `Sync`) -> libuv name for the step that usually fails.
- * Identity entries are kept explicit so an omission never reads as "unverified".
+ * Names without an override pass through unchanged.
  */
 const UV_NAME: Record<string, string> = {
     // --- content ops. The reported step depends on the errno; see STEP_BY_CODE.
@@ -13,75 +13,38 @@ const UV_NAME: Record<string, string> = {
     writeFile: 'open',
     appendFile: 'open',
 
-    // --- open/close and fd data transfer
-    open: 'open',
-    close: 'close',
-    read: 'read',
-    write: 'write',
     // Module-level readv/writev collapse onto read/write; FileHandle.readv does
     // NOT (it reports 'readv') and bypasses this table.
     readv: 'read',
     writev: 'write',
 
-    // --- metadata
-    stat: 'stat',
-    lstat: 'lstat',
-    fstat: 'fstat',
-    statfs: 'statfs',
-    access: 'access',
-
-    // --- directories
     readdir: 'scandir',
-    opendir: 'opendir',
-    mkdir: 'mkdir',
-    rmdir: 'rmdir',
-    mkdtemp: 'mkdtemp',
 
     // --- removal / copy. Both lstat the target first, and that probe is what
     // fails for a missing path — the overwhelmingly common case.
-    unlink: 'unlink',
     rm: 'lstat',
     cp: 'lstat',
 
-    // --- size
     // `truncate(path)` has no libuv equivalent: node opens the path and then
     // ftruncates the fd, so a missing path is reported against 'open' and a
     // directory (which opens fine) against 'ftruncate'.
     truncate: 'open',
-    ftruncate: 'ftruncate',
 
     // --- links. `realpath` walks with lstat in the sync/callback forms;
     // `fs.promises.realpath` and `realpathSync.native` report 'realpath'.
     realpath: 'lstat',
     // `.native` and `fs.promises.realpath` report 'realpath', unlike the other forms.
     realpathNative: 'realpath',
-    readlink: 'readlink',
-    link: 'link',
-    symlink: 'symlink',
-
-    // --- permissions and ownership
-    chmod: 'chmod',
-    fchmod: 'fchmod',
-    lchmod: 'lchmod',
-    chown: 'chown',
-    fchown: 'fchown',
-    lchown: 'lchown',
 
     // --- timestamps. Singular, and it is not a typo: libuv is uv_fs_utime.
     utimes: 'utime',
     lutimes: 'lutime',
     futimes: 'futime',
 
-    // --- flush
-    fsync: 'fsync',
-    fdatasync: 'fdatasync',
-
     // --- two-path
-    rename: 'rename',
     copyFile: 'copyfile',
 
     // --- watching
-    watch: 'watch',
     watchFile: 'stat',
 };
 
