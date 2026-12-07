@@ -850,7 +850,7 @@ class Performance extends EventTarget implements globalThis.Performance {
             }
         }
 
-        queueMicrotask(() => this.#flushObserverNotifications());
+        queueMicrotask(this.#flushObserverNotifications);
     }
 
     /** Remove the oldest `count` entries of `type` from the front of #entries. */
@@ -865,14 +865,14 @@ class Performance extends EventTarget implements globalThis.Performance {
         }
     }
 
-    #flushObserverNotifications(): void {
+    #flushObserverNotifications = (): void => {
         for (const [observer, entries] of this.#pendingEntries.entries()) {
             if (entries.length > 0) {
                 observer._notify(entries);
             }
         }
         this.#pendingEntries.clear();
-    }
+    };
 
     _registerObserver(observer: PerformanceObserver): void {
         this.#observers.add(observer);

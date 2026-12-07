@@ -485,18 +485,6 @@ function clampFraction(d: Decimal, minFrac: number, maxFrac: number): Decimal {
     return { neg: r.neg, int: r.int, frac };
 }
 
-/** Split integer digits into 3-digit groups (en and zh both group by 3). */
-function groupInteger(int: string): string[] {
-    const groups: string[] = [];
-    let end = int.length;
-    while (end > 3) {
-        groups.unshift(int.slice(end - 3, end));
-        end -= 3;
-    }
-    groups.unshift(int.slice(0, end));
-    return groups;
-}
-
 // ============ NumberFormat ============
 class NumberFormat implements Intl.NumberFormat {
     private locale: string;
@@ -629,10 +617,11 @@ class NumberFormat implements Intl.NumberFormat {
         if (grouping === false || grouping === 'false') {
             parts.push({ type: 'integer', value: int });
         } else {
-            const groups = groupInteger(int);
-            for (let i = 0; i < groups.length; i++) {
-                if (i > 0) parts.push({ type: 'group', value: ',' });
-                parts.push({ type: 'integer', value: groups[i] });
+            const firstGroupLength = int.length % 3 || 3;
+            parts.push({ type: 'integer', value: int.slice(0, firstGroupLength) });
+            for (let offset = firstGroupLength; offset < int.length; offset += 3) {
+                parts.push({ type: 'group', value: ',' });
+                parts.push({ type: 'integer', value: int.slice(offset, offset + 3) });
             }
         }
         if (d.frac.length > 0) {
@@ -1002,7 +991,7 @@ class DateTimeFormat implements Intl.DateTimeFormat {
         const c = this.comp;
         const dateSide = this.dateParts(f);
         const timeSide = this.timeParts(f);
-        const out = [...dateSide];
+        const out = dateSide;
 
         const tzSide: Intl.DateTimeFormatPart[] = c.timeZoneName ? [{
             type: 'timeZoneName',
