@@ -789,16 +789,6 @@ export class Worker extends EventEmitter {
 const rawWorkerData: unknown = wk.workerData;
 const rawWorkerRecord: RawWorkerData = isRecord(rawWorkerData) ? rawWorkerData : {};
 
-type ProcessExitHost = { on(event: string, listener: (code?: unknown) => void): unknown };
-
-function processExitHost(): ProcessExitHost | null {
-    const candidate: unknown = Reflect.get(globalThis, 'process');
-    if (!candidate || typeof candidate !== 'object') return null;
-    const on: unknown = Reflect.get(candidate, 'on');
-    if (typeof on !== 'function') return null;
-    return candidate as ProcessExitHost;
-}
-
 function createParentPort(): MessagePort | null {
     if (!wk.isWorker || !wk.pipe) return null;
     const pipe = wk.pipe;
@@ -807,18 +797,6 @@ function createParentPort(): MessagePort | null {
     const readyToken = rawWorkerRecord.__node_readyToken;
     if (typeof readyToken === 'string') {
         pipe.postMessage({ [NODE_WORKER_READY]: readyToken });
-    }
-    // Native pipe EOF carries no exit status. process/mod.ts installs the same
-    // reporter for workers that do not import this module.
-    const host = processExitHost();
-    if (host) {
-        host.on('exit', (code?: unknown) => {
-            try {
-                pipe.postMessage({ [NODE_WORKER_EXIT]: { code: typeof code === 'number' ? code : 0 } });
-            } catch {
-                // EOF is the fallback when the pipe is already closed.
-            }
-        });
     }
     return port;
 }
