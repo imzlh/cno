@@ -22,7 +22,6 @@ export function unescapeBuffer(str: string, decodeSpaces = false): Buffer {
     let index = 0;
     let outIndex = 0;
     const maxLength = input.length - 2;
-    let hasHex = false;
 
     while (index < input.length) {
         let currentChar = input.charCodeAt(index);
@@ -43,7 +42,6 @@ export function unescapeBuffer(str: string, decodeSpaces = false): Buffer {
                 out[outIndex++] = 37; // '%'
                 index--;
             } else {
-                hasHex = true;
                 currentChar = hexHigh * 16 + hexLow;
             }
         }
@@ -51,7 +49,7 @@ export function unescapeBuffer(str: string, decodeSpaces = false): Buffer {
         index++;
     }
 
-    return hasHex ? out.subarray(0, outIndex) : out;
+    return outIndex < input.length ? out.subarray(0, outIndex) : out;
 }
 
 // Node's qsUnescape. It does NOT map `+` to a space unless decodeSpaces is set
