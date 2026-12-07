@@ -1,18 +1,11 @@
 import { utf8Decode } from '../utils/bytes';
 import { isBunFile, readBunFileBytes } from './file';
+import { viewSlots } from './crypto/input-utils';
 
 const engine = import.meta.use('engine');
 const ssl = import.meta.use('ssl');
 const os = import.meta.use('os');
 
-const arrayBufferIsView = ArrayBuffer.isView;
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')!.get!;
-const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset')!.get!;
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')!.get!;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset')!.get!;
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')!.get!;
 const supportedOptions = new Set([
     'ca', 'cert', 'key', 'ALPNProtocols', 'serverName', 'servername', 'rejectUnauthorized', 'requestCert',
 ]);
@@ -27,20 +20,9 @@ export interface BunTlsConfig {
 
 function tlsBytes(value: unknown, label: string): Uint8Array {
     if (engine.isArrayBuffer(value)) return new Uint8Array(value as ArrayBuffer);
-    if (!arrayBufferIsView(value)) throw new TypeError(`${label} must be a string, BufferSource, or BunFile`);
-    let buffer: ArrayBufferLike;
-    let offset: number;
-    let length: number;
-    try {
-        buffer = Reflect.apply(typedArrayBuffer, value, []);
-        offset = Reflect.apply(typedArrayByteOffset, value, []);
-        length = Reflect.apply(typedArrayByteLength, value, []);
-    } catch {
-        buffer = Reflect.apply(dataViewBuffer, value, []);
-        offset = Reflect.apply(dataViewByteOffset, value, []);
-        length = Reflect.apply(dataViewByteLength, value, []);
-    }
-    return new Uint8Array(buffer, offset, length);
+    const slots = viewSlots(value);
+    if (!slots) throw new TypeError(`${label} must be a string, BufferSource, or BunFile`);
+    return new Uint8Array(slots.buffer, slots.byteOffset, slots.byteLength);
 }
 
 function pemMaterial(value: unknown, label: string): string {
