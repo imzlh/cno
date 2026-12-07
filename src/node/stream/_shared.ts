@@ -440,6 +440,62 @@ function emitDataAfterRead(stream: Readable | Duplex, chunk: unknown): void {
     if (stream.listenerCount('data') > 0) stream.emit('data', chunk);
 }
 
+export function pushReadableChunk<K extends '_readAndResolve' | '_duplexReadAndResolve'>(
+    stream: (Readable | Duplex) & Record<K, () => void>,
+    chunk: unknown,
+    encoding: BufferEncoding | undefined,
+    readMethod: K,
+): boolean {
+    const state = stream._readableState;
+    if (state.destroyed) return false;
+    state.reading = false;
+
+    let decodedTrailing = false;
+    const ending = chunk === null;
+    if (ending) {
+        state.ended = true;
+        const trailing = state.decoder?.end();
+        if (!trailing) {
+            if (!state.flowing && state.readableListening) stream.emit('readable');
+            if (state.flowing) stream._emitReadableEndIfNeeded();
+            return false;
+        }
+        chunk = trailing;
+        decodedTrailing = true;
+    }
+
+    if (!state.objectMode && chunk === undefined) return true;
+    if (!state.objectMode && typeof chunk !== 'string' && !ArrayBuffer.isView(chunk)) {
+        stream.destroy(createInvalidChunkError(chunk));
+        return false;
+    }
+    // Empty chunks are not EOF and must not surface as empty 'data' events.
+    if (!state.objectMode && !ending && readableChunkLength(state, chunk) === 0) {
+        return stream.readableLength < state.highWaterMark;
+    }
+
+    if (!decodedTrailing) chunk = normalizeChunk(chunk, state.objectMode, encoding, state.defaultEncoding);
+    const bytes = decoderBytes(chunk);
+    if (!decodedTrailing && state.decoder && bytes) {
+        const decoded = state.decoder.write(bytes);
+        if (decoded.length === 0) return updateReadableLength(stream) < state.highWaterMark;
+        chunk = decoded;
+    }
+
+    if (state.flowing && !state.readableListening) {
+        state.disturbed = true;
+        stream.readableDidRead = true;
+        stream.emit('data', chunk);
+        if (!state.destroyed) scheduleReadableFlow(stream, () => stream[readMethod]());
+        if (readMethod === '_readAndResolve') return ending ? false : stream.readableLength < state.highWaterMark;
+    } else {
+        state.buffer.push(chunk);
+        addReadableLength(stream, chunk);
+    }
+    if (readMethod === '_readAndResolve' || !state.flowing) scheduleReadableEmit(stream);
+    return ending ? false : stream.readableLength < state.highWaterMark;
+}
+
 export function unshiftReadableChunk(stream: Readable | Duplex, chunk: unknown, encoding?: BufferEncoding): boolean {
     const state = stream._readableState;
     if (typeof chunk === 'string') {

@@ -9,10 +9,7 @@ import {
     onReadableListenerAdded,
     resumeReadable,
     setReadableEncoding,
-    addReadableLength,
     asError,
-    createInvalidChunkError,
-    decoderBytes,
     defaultHighWaterMark,
     deferTick,
     flattenPrototype,
@@ -20,15 +17,11 @@ import {
     isConstructCallTarget,
     isIterable,
     maybeAutoDestroy,
-    normalizeChunk,
+    pushReadableChunk,
     readReadableData,
-    readableChunkLength,
     runStreamDestroy,
-    scheduleReadableEmit,
-    scheduleReadableFlow,
     unpipeDestinations,
     unshiftReadableChunk,
-    updateReadableLength,
 } from './_shared';
 import type {
     Duplex as DuplexShape,
@@ -182,52 +175,7 @@ Duplex.prototype.unshift = function unshift(this: Duplex, chunk: unknown, encodi
 
 Duplex.prototype.push = function push(this: Duplex, chunk: unknown, encoding?: BufferEncoding): boolean {
     if (!this.readable) return false;
-    const state = this._readableState;
-    if (state.destroyed) return false;
-    state.reading = false;
-
-    let decodedTrailing = false;
-    const ending = chunk === null;
-    if (ending) {
-        state.ended = true;
-        const trailing = state.decoder?.end();
-        if (!trailing) {
-            if (!state.flowing && state.readableListening) this.emit('readable');
-            if (state.flowing) this._emitReadableEndIfNeeded();
-            return false;
-        }
-        chunk = trailing;
-        decodedTrailing = true;
-    }
-
-    if (!state.objectMode && chunk === undefined) return true;
-    if (!state.objectMode && typeof chunk !== 'string' && !ArrayBuffer.isView(chunk)) {
-        this.destroy(createInvalidChunkError(chunk));
-        return false;
-    }
-    if (!state.objectMode && !ending && readableChunkLength(state, chunk) === 0) {
-        return this.readableLength < state.highWaterMark;
-    }
-
-    if (!decodedTrailing) chunk = normalizeChunk(chunk, state.objectMode, encoding, state.defaultEncoding);
-    const bytes = decoderBytes(chunk);
-    if (!decodedTrailing && state.decoder && bytes) {
-        const decoded = state.decoder.write(bytes);
-        if (decoded.length === 0) return updateReadableLength(this) < state.highWaterMark;
-        chunk = decoded;
-    }
-
-    if (state.flowing && !state.readableListening) {
-        state.disturbed = true;
-        this.readableDidRead = true;
-        this.emit('data', chunk);
-        if (!state.destroyed) scheduleReadableFlow(this, () => this._duplexReadAndResolve());
-    } else {
-        state.buffer.push(chunk);
-        addReadableLength(this, chunk);
-    }
-    if (!state.flowing) scheduleReadableEmit(this);
-    return ending ? false : this.readableLength < state.highWaterMark;
+    return pushReadableChunk(this, chunk, encoding, '_duplexReadAndResolve');
 };
 
 Duplex.prototype._read = function _read(this: Duplex, size: number): void {

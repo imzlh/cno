@@ -13,11 +13,8 @@ import {
     onReadableListenerAdded,
     resumeReadable,
     setReadableEncoding,
-    addReadableLength,
     asError,
-    createInvalidChunkError,
     createNullWriteError,
-    decoderBytes,
     defaultHighWaterMark,
     deferTick,
     flattenPrototype,
@@ -25,15 +22,11 @@ import {
     isConstructCallTarget,
     isIterable,
     maybeAutoDestroy,
-    normalizeChunk,
+    pushReadableChunk,
     readReadableData,
-    readableChunkLength,
     runStreamDestroy,
-    scheduleReadableEmit,
-    scheduleReadableFlow,
     unpipeDestinations,
     unshiftReadableChunk,
-    updateReadableLength,
 } from './_shared';
 import type {
     Readable as ReadableShape,
@@ -290,56 +283,7 @@ Readable.prototype.wrap = function wrap(this: Readable, stream: ReadableWrappedS
 };
 
 Readable.prototype.push = function push(this: Readable, chunk: unknown, encoding?: BufferEncoding): boolean {
-    const state = this._readableState;
-    if (state.destroyed) return false;
-    state.reading = false;
-
-    let decodedTrailing = false;
-    const ending = chunk === null;
-    if (ending) {
-        state.ended = true;
-        const trailing = state.decoder?.end();
-        if (!trailing) {
-            if (!state.flowing && state.readableListening) this.emit('readable');
-            if (state.flowing) this._emitReadableEndIfNeeded();
-            return false;
-        }
-        chunk = trailing;
-        decodedTrailing = true;
-    }
-
-    if (!state.objectMode && chunk === undefined) return true;
-    if (!state.objectMode && typeof chunk !== 'string' && !ArrayBuffer.isView(chunk)) {
-        this.destroy(createInvalidChunkError(chunk));
-        return false;
-    }
-    // Node drops zero-length pushes entirely: they are not EOF (unlike
-    // push(null)) and must not surface as an empty 'data' event.
-    if (!state.objectMode && !ending && readableChunkLength(state, chunk) === 0) {
-        return this.readableLength < state.highWaterMark;
-    }
-
-    if (!decodedTrailing) chunk = normalizeChunk(chunk, state.objectMode, encoding, state.defaultEncoding);
-    const bytes = decoderBytes(chunk);
-    if (!decodedTrailing && state.decoder && bytes) {
-        const decoded = state.decoder.write(bytes);
-        if (decoded.length === 0) return updateReadableLength(this) < state.highWaterMark;
-        chunk = decoded;
-    }
-
-    if (state.flowing && !state.readableListening) {
-        state.disturbed = true;
-        this.readableDidRead = true;
-        this.emit('data', chunk);
-        if (!state.destroyed) scheduleReadableFlow(this, () => this._readAndResolve());
-        return ending ? false : this.readableLength < state.highWaterMark;
-    }
-
-    state.buffer.push(chunk);
-    addReadableLength(this, chunk);
-    scheduleReadableEmit(this);
-
-    return ending ? false : this.readableLength < state.highWaterMark;
+    return pushReadableChunk(this, chunk, encoding, '_readAndResolve');
 };
 
 Readable.prototype._read = function _read(this: Readable, size: number): void {
