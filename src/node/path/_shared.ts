@@ -230,24 +230,19 @@ function win32NeedsDotGuard(input: string): boolean {
     return false;
 }
 
-function normalizeWin32(path: string): string {
-    if (path.length === 0) return '.';
-
+function parseWin32Root(path: string): { device: string; rootEnd: number; isAbsolute: boolean } {
     const len = path.length;
     let rootEnd = 0;
-    let device: string | undefined;
+    let device = '';
     let isAbsolute = false;
     const code = path.charCodeAt(0);
-
-    if (len === 1) {
-        // `\` and `/` normalize to `\`; everything else is a one-char name.
-        return isWin32SepCode(code) ? '\\' : path;
-    }
 
     if (isWin32SepCode(code)) {
         isAbsolute = true;
 
-        if (isWin32SepCode(path.charCodeAt(1))) {
+        if (len === 1 || !isWin32SepCode(path.charCodeAt(1))) {
+            rootEnd = 1;
+        } else {
             // Possible UNC root
             let j = 2;
             let last = j;
@@ -265,17 +260,12 @@ function normalizeWin32(path: string): string {
                     if (firstPart === '?' || firstPart === '.') {
                         device = `\\\\${firstPart}`;
                         rootEnd = 4;
-                    } else if (j === len) {
-                        // `\\server\share` — return the root as-is.
-                        return `\\\\${firstPart}\\${path.slice(last)}\\`;
-                    } else if (j !== last) {
+                    } else {
                         device = `\\\\${firstPart}\\${path.slice(last, j)}`;
                         rootEnd = j;
                     }
                 }
             }
-        } else {
-            rootEnd = 1;
         }
     } else if (isWindowsDeviceRootCode(code) && path.charCodeAt(1) === CHAR_COLON) {
         device = path.slice(0, 2);
@@ -286,13 +276,26 @@ function normalizeWin32(path: string): string {
         }
     }
 
+    return { device, rootEnd, isAbsolute };
+}
+
+function normalizeWin32(path: string): string {
+    if (path.length === 0) return '.';
+
+    const len = path.length;
+    if (len === 1) {
+        // `\` and `/` normalize to `\`; everything else is a one-char name.
+        return isWin32SepCode(path.charCodeAt(0)) ? '\\' : path;
+    }
+
+    const { device, rootEnd, isAbsolute } = parseWin32Root(path);
     let tail = rootEnd < len
         ? normalizeString(path.slice(rootEnd), !isAbsolute, '\\', isWin32SepCode)
         : '';
     if (tail.length === 0 && !isAbsolute) tail = '.';
     if (tail.length > 0 && isWin32SepCode(path.charCodeAt(len - 1))) tail += '\\';
 
-    if (device === undefined) {
+    if (!device) {
         if (isAbsolute) return `\\${tail}`;
         // Rootless: guard so the result cannot be re-read as drive-relative.
         // Two triggers: an INPUT segment ends in `:`, or the normalized TAIL
@@ -549,54 +552,7 @@ function win32DriveCwd(device: string): string {
 /** Parse one win32 path segment the way Node's path.win32.resolve does. */
 function parseWin32ResolvePart(path: string): { device: string; isAbsolute: boolean; tail: string } {
     const normalized = path.replace(/\//g, '\\');
-    const len = normalized.length;
-    let rootEnd = 0;
-    let device = '';
-    let isAbsolute = false;
-    if (len === 0) return { device, isAbsolute, tail: '' };
-
-    const code0 = normalized.charCodeAt(0);
-    if (len === 1) {
-        if (normalized.charAt(0) === '\\') {
-            rootEnd = 1;
-            isAbsolute = true;
-        }
-    } else if (normalized.charAt(0) === '\\') {
-        isAbsolute = true;
-        if (normalized.charAt(1) === '\\') {
-            // UNC or device namespace
-            let j = 2;
-            while (j < len && normalized.charAt(j) !== '\\') j++;
-            if (j < len && j !== 2) {
-                const firstPart = normalized.slice(2, j);
-                let last = j;
-                while (j < len && normalized.charAt(j) === '\\') j++;
-                if (j < len && j !== last) {
-                    last = j;
-                    while (j < len && normalized.charAt(j) !== '\\') j++;
-                    if (j === len || j !== last) {
-                        if (firstPart !== '.' && firstPart !== '?') {
-                            device = `\\\\${firstPart}\\${normalized.slice(last, j)}`;
-                            rootEnd = j;
-                        } else {
-                            device = `\\\\${firstPart}`;
-                            rootEnd = 4;
-                        }
-                    }
-                }
-            }
-        } else {
-            rootEnd = 1;
-        }
-    } else if (isWindowsDeviceRootCode(code0) && normalized.charAt(1) === ':') {
-        device = normalized.slice(0, 2);
-        rootEnd = 2;
-        if (len > 2 && normalized.charAt(2) === '\\') {
-            isAbsolute = true;
-            rootEnd = 3;
-        }
-    }
-
+    const { device, rootEnd, isAbsolute } = parseWin32Root(normalized);
     return { device, isAbsolute, tail: normalized.slice(rootEnd) };
 }
 
