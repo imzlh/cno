@@ -1,6 +1,8 @@
 // Written on plain reflection so the output matches Node's byte-for-byte; the
 // native `console.inspect` binding is only consulted for promise state.
 
+import { addNumericSeparator } from '../_internal/errors';
+
 const engine = import.meta.use('engine');
 
 export interface InspectOptions {
@@ -222,16 +224,6 @@ function addQuotes(str: string, quotes: number | false): string {
     if (quotes === -1) return `"${str}"`;
     if (quotes === -2) return `\`${str}\``;
     return `'${str}'`;
-}
-
-function addNumericSeparator(integerString: string): string {
-    let result = '';
-    let i = integerString.length;
-    const start = integerString.startsWith('-') ? 1 : 0;
-    for (; i >= start + 4; i -= 3) {
-        result = `_${integerString.slice(i - 3, i)}${result}`;
-    }
-    return i === integerString.length ? integerString : `${integerString.slice(0, i)}${result}`;
 }
 
 function addNumericSeparatorEnd(fractionString: string): string {

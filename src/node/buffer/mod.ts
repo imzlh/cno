@@ -1,5 +1,5 @@
 import { base64ToBytes, decodeUtf16le, describeEncoding, hexToBytes, utf8DecodeReplace } from '../_internal/buffer';
-import { withCode } from '../_internal/errors';
+import { addNumericSeparator, withCode } from '../_internal/errors';
 import { sanitizeSurrogates } from '../../utils/bytes';
 
 const nativeCrypto = import.meta.use('crypto');
@@ -161,15 +161,6 @@ const kInspect = Symbol.for('nodejs.util.inspect.custom');
 const HEX = '0123456789abcdef';
 
 // ── Bounds checking ─────────────────────────────────────────────────────────
-
-/** Node's `addNumericSeparator`: 1234567 -> 1_234_567. */
-function addNumericSeparator(val: string): string {
-    let res = '';
-    let i = val.length;
-    const start = val.charCodeAt(0) === 0x2d /* - */ ? 1 : 0;
-    for (; i >= start + 4; i -= 3) res = `_${val.slice(i - 3, i)}${res}`;
-    return i === val.length ? val : `${val.slice(0, i)}${res}`;
-}
 
 function formatReceived(received: unknown): string {
     if (typeof received === 'bigint') {

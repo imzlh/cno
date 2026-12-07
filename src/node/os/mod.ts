@@ -5,7 +5,7 @@
  */
 
 import { Buffer } from '../buffer';
-import { describeReceived } from '../_internal/errors';
+import { addNumericSeparator, describeReceived } from '../_internal/errors';
 
 const os = import.meta.use('os');
 const sig = import.meta.use('signals');
@@ -435,11 +435,7 @@ function outOfRange(name: string, reason: string, actual: number): RangeError {
     if (Object.is(actual, -0)) {
         received = '-0';
     } else if (Number.isInteger(actual) && Math.abs(actual) > 2 ** 32) {
-        received = '';
-        let i = text.length;
-        const start = text[0] === '-' ? 1 : 0;
-        for (; i >= start + 4; i -= 3) received = `_${text.slice(i - 3, i)}${received}`;
-        received = `${text.slice(0, i)}${received}`;
+        received = addNumericSeparator(text);
     }
     const e = new RangeError(
         `The value of "${name}" is out of range. It must be ${reason}. `

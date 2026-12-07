@@ -26,6 +26,14 @@ export function withCode<E extends Error>(error: E, code: string): E & { code: s
     return err;
 }
 
+export function addNumericSeparator(value: string): string {
+    let result = '';
+    let index = value.length;
+    const start = value.charCodeAt(0) === 0x2d ? 1 : 0;
+    for (; index >= start + 4; index -= 3) result = `_${value.slice(index - 3, index)}${result}`;
+    return index === value.length ? value : `${value.slice(0, index)}${result}`;
+}
+
 export function describeReceived(actual: unknown): string {
     if (actual === null) return 'null';
     if (actual === undefined) return 'undefined';
