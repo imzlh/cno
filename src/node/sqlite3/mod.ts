@@ -72,6 +72,16 @@ function emitOrThrow(target: EventEmitter, callback: Callback | undefined, self:
     target.emit('error', err instanceof Error ? err : new Error(String(err)));
 }
 
+function callbackOperation<T extends EventEmitter>(target: T, callback: Callback | undefined, operation: () => void): T {
+    try {
+        operation();
+        call(callback, target, [null]);
+    } catch (err) {
+        emitOrThrow(target, callback, target, err);
+    }
+    return target;
+}
+
 function isBindObject(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Uint8Array);
 }
@@ -208,37 +218,20 @@ export class Statement extends EventEmitter {
 
     bind(...args: unknown[]): this {
         const { params, callback } = splitArgs(args);
-        try {
-            bindStmt(this.getStmt(), params, this.sql);
-            call(callback, this, [null]);
-        } catch (err) {
-            emitOrThrow(this, callback, this, err);
-        }
-        return this;
+        return callbackOperation(this, callback, () => bindStmt(this.getStmt(), params, this.sql));
     }
 
     reset(callback?: Callback): this {
-        try {
-            const stmt = this.getStmt();
-            stmt.reset();
-            call(callback, this, [null]);
-        } catch (err) {
-            emitOrThrow(this, callback, this, err);
-        }
-        return this;
+        return callbackOperation(this, callback, () => this.getStmt().reset());
     }
 
     finalize(callback?: Callback): this {
-        try {
+        return callbackOperation(this, callback, () => {
             if (this.stmt) {
                 this.stmt.finalize();
                 this.stmt = null;
             }
-            call(callback, this, [null]);
-        } catch (err) {
-            emitOrThrow(this, callback, this, err);
-        }
-        return this;
+        });
     }
 
     run(...args: unknown[]): this {
@@ -416,13 +409,7 @@ export class Database extends EventEmitter {
     }
 
     loadExtension(file: string, callback?: Callback): this {
-        try {
-            this.getHandle().loadExtension(file);
-            call(callback, this, [null]);
-        } catch (err) {
-            emitOrThrow(this, callback, this, err);
-        }
-        return this;
+        return callbackOperation(this, callback, () => this.getHandle().loadExtension(file));
     }
 
     interrupt(): void {
