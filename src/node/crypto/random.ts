@@ -463,16 +463,10 @@ export function hkdfSha512(
 
 function parseRandomBytesSize(size: number): number {
     if (typeof size !== 'number') {
-        throw withCode(
-            new TypeError(`The "size" argument must be of type number. Received type ${typeof size}`),
-            'ERR_INVALID_ARG_TYPE',
-        );
+        throw invalidArgType(`The "size" argument must be of type number. Received type ${typeof size}`);
     }
     if (!Number.isFinite(size) || size < 0 || size > 0x7fffffff) {
-        throw withCode(
-            new RangeError(`The value of "size" is out of range. It must be >= 0 && <= 2147483647. Received ${size}`),
-            'ERR_OUT_OF_RANGE',
-        );
+        throw outOfRange(`The value of "size" is out of range. It must be >= 0 && <= 2147483647. Received ${size}`);
     }
     return Math.trunc(size);
 }
@@ -482,10 +476,7 @@ export function randomBytes(size: number, callback: (err: Error | null, buf: Buf
 export function randomBytes(size: number, callback?: (err: Error | null, buf: Buffer) => void): Buffer | void {
     const length = parseRandomBytesSize(size);
     if (callback !== undefined && typeof callback !== 'function') {
-        throw withCode(
-            new TypeError(`The "callback" argument must be of type function. Received type ${typeof callback}`),
-            'ERR_INVALID_ARG_TYPE',
-        );
+        throw invalidArgType(`The "callback" argument must be of type function. Received type ${typeof callback}`);
     }
 
     if (callback !== undefined) {
@@ -511,10 +502,7 @@ function toTimingSafeEqualBytes(value: ArrayBufferView | ArrayBuffer, name: stri
     if (ArrayBuffer.isView(value)) {
         return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     }
-    throw withCode(
-        new TypeError(`The "${name}" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received ${typeof value}`),
-        'ERR_INVALID_ARG_TYPE',
-    );
+    throw invalidArgType(`The "${name}" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received ${typeof value}`);
 }
 
 export function timingSafeEqual(a: ArrayBufferView | ArrayBuffer, b: ArrayBufferView | ArrayBuffer): boolean {
