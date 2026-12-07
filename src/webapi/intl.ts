@@ -1542,20 +1542,6 @@ function toDateTimeOptions(
     return out as Intl.DateTimeFormatOptions;
 }
 
-function dateToLocaleParts(
-    self: Date,
-    locales: Intl.LocalesArgument | undefined,
-    options: Intl.DateTimeFormatOptions | undefined,
-    mode: 'all' | 'date' | 'time',
-): string {
-    const time = self.getTime();
-    // Unlike Intl.DateTimeFormat#format, which throws, toLocale*String reports the
-    // string 'Invalid Date' for a NaN time value (OBSERVED node).
-    if (!Number.isFinite(time)) return 'Invalid Date';
-    const locale = (Array.isArray(locales) ? locales[0] : locales) as string | undefined;
-    return new DateTimeFormat(locale, toDateTimeOptions(options, mode)).format(time);
-}
-
 function definePrototypeMethod(target: object, name: string, value: (...args: never[]) => unknown) {
     Object.defineProperty(target, name, {
         value,
@@ -1575,7 +1561,12 @@ for (const [name, mode] of [
         locales?: Intl.LocalesArgument,
         options?: Intl.DateTimeFormatOptions,
     ): string {
-        return dateToLocaleParts(this, locales, options, mode);
+        const time = this.getTime();
+        // Unlike Intl.DateTimeFormat#format, which throws, toLocale*String reports the
+        // string 'Invalid Date' for a NaN time value (OBSERVED node).
+        if (!Number.isFinite(time)) return 'Invalid Date';
+        const locale = (Array.isArray(locales) ? locales[0] : locales) as string | undefined;
+        return new DateTimeFormat(locale, toDateTimeOptions(options, mode)).format(time);
     } as (...args: never[]) => unknown);
 }
 

@@ -575,7 +575,7 @@ function normalizeBracketedIpv6(input: string): string | null {
     return normalized === null ? '' : `[${normalized}]`;
 }
 
-export function domainToASCII(domain: string): string {
+function convertDomain(domain: string, converter: typeof convertToASCII): string {
     let input = String(domain);
     if (input === '') return '';
 
@@ -593,32 +593,18 @@ export function domainToASCII(domain: string): string {
     }
     if (DISALLOWED_DOMAIN_ASCII.test(input)) return '';
 
-    const result = convertToASCII(input);
+    const result = converter(input);
     if (!result.error && !DISALLOWED_DOMAIN_ASCII.test(result.domain)) return parseIpv4Host(result.domain) ?? '';
     if (/^[\x00-\x7F]*$/.test(input) && !DISALLOWED_DOMAIN_ASCII.test(input)) return parseIpv4Host(result.domain) ?? '';
     return '';
 }
 
+export function domainToASCII(domain: string): string {
+    return convertDomain(domain, convertToASCII);
+}
+
 export function domainToUnicode(domain: string): string {
-    let input = String(domain);
-    if (input === '') return '';
-
-    input = stripDomainSuffix(input);
-    if (input === '') return '';
-    const ipv6 = normalizeBracketedIpv6(input);
-    if (ipv6 !== null) return ipv6;
-
-    try {
-        input = decodeURIComponent(input);
-    } catch {
-        return '';
-    }
-    if (DISALLOWED_DOMAIN_ASCII.test(input)) return '';
-
-    const result = convertToUnicode(input);
-    if (!result.error && !DISALLOWED_DOMAIN_ASCII.test(result.domain)) return parseIpv4Host(result.domain) ?? '';
-    if (/^[\x00-\x7F]*$/.test(input) && !DISALLOWED_DOMAIN_ASCII.test(input)) return parseIpv4Host(result.domain) ?? '';
-    return '';
+    return convertDomain(domain, convertToUnicode);
 }
 
 function isUrl(value: unknown): value is URL {
