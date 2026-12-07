@@ -88,77 +88,6 @@ function endTlsSocket(socket: TLSSocket): Promise<void> {
     });
 }
 
-class TlsResponseAdapter extends ServerResponseAdapter<ServerResponseImpl> {
-    constructor(
-        response: ServerResponseImpl,
-        socket: TLSSocket,
-        serveHook: ReturnType<typeof getNodeServeHook>,
-        requestId: string,
-        requestUrl: string,
-        suppressBody: boolean,
-        closeAfterResponse: boolean,
-        responseTurn: Promise<void>,
-        releaseResponseTurn: () => void,
-    ) {
-        super(response, {
-            closeSource: socket,
-            writeHead: async (res, headers) => {
-                await responseTurn;
-                const ver = `${res.req?.httpVersionMajor ?? 1}.${res.req?.httpVersionMinor ?? 1}`;
-                await writeTlsChunk(socket, encodeResponseHead(
-                    ver,
-                    res.statusCode,
-                    res.statusMessage || 'OK',
-                    headers,
-                ));
-            },
-            writeInformational: async (res, status, statusText, headers) => {
-                await responseTurn;
-                const ver = `${res.req?.httpVersionMajor ?? 1}.${res.req?.httpVersionMinor ?? 1}`;
-                await writeTlsChunk(socket, encodeResponseHead(ver, status, statusText, headers));
-            },
-            writeBody: async (res, data) => {
-                await responseTurn;
-                const bytes = arrayBufferBackedBytes(data);
-                await writeTlsChunk(socket, res.chunkedEncoding ? encodeChunkedFrame(bytes) : bytes);
-            },
-            finish: async (res) => {
-                await responseTurn;
-                try {
-                    if (res.chunkedEncoding) {
-                        await writeTlsChunk(socket, encodeChunkedTrailer());
-                    }
-                    if (closeAfterResponse) {
-                        await endTlsSocket(socket);
-                    }
-                } finally {
-                    if (res.socket) {
-                        res.detachSocket(res.socket);
-                    }
-                    releaseResponseTurn();
-                }
-            },
-            abort: () => {
-                releaseResponseTurn();
-                try { socket.destroy(); } catch { /* already closed */ }
-            },
-            normalizeError: normalizeErrnoError,
-        }, serveHook, requestId, requestUrl, suppressBody);
-
-        if (closeAfterResponse && !response.hasHeader('connection')) {
-            response.setHeader('Connection', 'close');
-        } else if (!closeAfterResponse) {
-            if (!response.hasHeader('connection')) {
-                response.setHeader('Connection', 'keep-alive');
-            }
-            // Match node:http Keep-Alive: timeout=<sec> (default 5s).
-            if (!response.hasHeader('keep-alive')) {
-                response.setHeader('Keep-Alive', 'timeout=5');
-            }
-        }
-    }
-}
-
 // HTTPS Server
 
 export interface HttpsServerOptions extends TlsServerOptions {
@@ -227,20 +156,75 @@ function dispatchHttpsServerRequest(
     const listener = self._requestListener;
     if (!listener) return Promise.resolve();
 
-    const adapter = new TlsResponseAdapter(
-        response,
-        tlsSocket,
-        serveHook,
-        meta.requestId,
-        meta.requestUrl,
-        incoming.method === 'HEAD',
-        shouldCloseAfterResponse(
-            `${incoming.httpVersionMajor}.${incoming.httpVersionMinor}`,
-            String(incoming.headers.connection ?? ''),
-        ),
-        responseTurn,
-        releaseResponseTurn,
+    const requestId = meta.requestId;
+    const requestUrl = meta.requestUrl;
+    const suppressBody = incoming.method === 'HEAD';
+    const closeAfterResponse = shouldCloseAfterResponse(
+        `${incoming.httpVersionMajor}.${incoming.httpVersionMinor}`,
+        String(incoming.headers.connection ?? ''),
     );
+    const adapter = new ServerResponseAdapter(
+        response,
+        {
+            closeSource: tlsSocket,
+            writeHead: async (res, headers) => {
+                await responseTurn;
+                const ver = `${res.req?.httpVersionMajor ?? 1}.${res.req?.httpVersionMinor ?? 1}`;
+                await writeTlsChunk(tlsSocket, encodeResponseHead(
+                    ver,
+                    res.statusCode,
+                    res.statusMessage || 'OK',
+                    headers,
+                ));
+            },
+            writeInformational: async (res, status, statusText, headers) => {
+                await responseTurn;
+                const ver = `${res.req?.httpVersionMajor ?? 1}.${res.req?.httpVersionMinor ?? 1}`;
+                await writeTlsChunk(tlsSocket, encodeResponseHead(ver, status, statusText, headers));
+            },
+            writeBody: async (res, data) => {
+                await responseTurn;
+                const bytes = arrayBufferBackedBytes(data);
+                await writeTlsChunk(tlsSocket, res.chunkedEncoding ? encodeChunkedFrame(bytes) : bytes);
+            },
+            finish: async (res) => {
+                await responseTurn;
+                try {
+                    if (res.chunkedEncoding) {
+                        await writeTlsChunk(tlsSocket, encodeChunkedTrailer());
+                    }
+                    if (closeAfterResponse) {
+                        await endTlsSocket(tlsSocket);
+                    }
+                } finally {
+                    if (res.socket) {
+                        res.detachSocket(res.socket);
+                    }
+                    releaseResponseTurn();
+                }
+            },
+            abort: () => {
+                releaseResponseTurn();
+                try { tlsSocket.destroy(); } catch { /* already closed */ }
+            },
+            normalizeError: normalizeErrnoError,
+        },
+        serveHook,
+        requestId,
+        requestUrl,
+        suppressBody,
+    );
+    if (closeAfterResponse && !response.hasHeader('connection')) {
+        response.setHeader('Connection', 'close');
+    } else if (!closeAfterResponse) {
+        if (!response.hasHeader('connection')) {
+            response.setHeader('Connection', 'keep-alive');
+        }
+        // Match node:http Keep-Alive: timeout=<sec> (default 5s).
+        if (!response.hasHeader('keep-alive')) {
+            response.setHeader('Keep-Alive', 'timeout=5');
+        }
+    }
     // dispatchServerRequest never rejects disconnects; only surface real faults.
     if (onServerRequestStart.hasSubscribers) {
         onServerRequestStart.publish({ request: incoming, response, socket: tlsSocket, server: self });

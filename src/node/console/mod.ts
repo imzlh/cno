@@ -6,6 +6,7 @@
 import process from '../process';
 import type { InspectOptions } from '../util/mod';
 import { format as utilFormat, formatWithOptions as utilFormatWithOptions, inspect as utilInspect } from '../util/mod';
+import { withCode } from '../_internal/errors';
 
 const nativeConsole = import.meta.use('console');
 
@@ -30,19 +31,15 @@ function invalidArgType(name: string, expected: string, value: unknown): never {
         : typeof value === 'function'
         ? `function ${(value as { name?: string }).name ?? ''}`
         : `type ${typeof value} (${utilInspect(value)})`;
-    const err = new TypeError(
+    throw withCode(new TypeError(
         `The "${name}" ${kind} must be of type ${expected}. Received ${received}`,
-    ) as TypeError & { code?: string };
-    err.code = 'ERR_INVALID_ARG_TYPE';
-    throw err;
+    ), 'ERR_INVALID_ARG_TYPE');
 }
 
 function outOfRange(name: string, expected: string, value: unknown): never {
-    const err = new RangeError(
+    throw withCode(new RangeError(
         `The value of "${name}" is out of range. It must be ${expected}. Received ${String(value)}`,
-    ) as RangeError & { code?: string };
-    err.code = 'ERR_OUT_OF_RANGE';
-    throw err;
+    ), 'ERR_OUT_OF_RANGE');
 }
 
 /** Node's validateObject: null, an array and a function are all rejected. */
@@ -54,11 +51,9 @@ function validateInspectOptions(value: unknown): void {
 
 function validateColorMode(value: unknown): void {
     if (typeof value === 'boolean' || value === 'auto') return;
-    const err = new TypeError(
+    throw withCode(new TypeError(
         `The argument 'colorMode' must be one of: 'auto', true, false. Received ${utilInspect(value)}`,
-    ) as TypeError & { code?: string };
-    err.code = 'ERR_INVALID_ARG_VALUE';
-    throw err;
+    ), 'ERR_INVALID_ARG_VALUE');
 }
 
 function validateGroupIndentation(value: unknown): void {
@@ -68,11 +63,9 @@ function validateGroupIndentation(value: unknown): void {
 }
 
 function incompatibleOptionPair(): never {
-    const err = new TypeError(
+    throw withCode(new TypeError(
         'Option "options.inspectOptions.color" cannot be used in combination with option "colorMode"',
-    ) as TypeError & { code?: string };
-    err.code = 'ERR_INCOMPATIBLE_OPTION_PAIR';
-    throw err;
+    ), 'ERR_INCOMPATIBLE_OPTION_PAIR');
 }
 
 function buildOutput(args: unknown[], inspectOptions?: InspectOptions): string {
@@ -126,11 +119,9 @@ function validateConsoleStream(stream: unknown, name: string): void {
     if (stream === null || stream === undefined ||
         (typeof stream !== 'object' && typeof stream !== 'function') ||
         typeof (stream as { write?: unknown }).write !== 'function') {
-        const err = new TypeError(
+        throw withCode(new TypeError(
             `Console expects a writable stream instance for ${name}`,
-        ) as TypeError & { code?: string };
-        err.code = 'ERR_CONSOLE_WRITABLE_STREAM';
-        throw err;
+        ), 'ERR_CONSOLE_WRITABLE_STREAM');
     }
 }
 
@@ -337,11 +328,9 @@ class ConsoleImpl {
             const received = columns === null
                 ? 'null'
                 : `type ${typeof columns} (${utilInspect(columns)})`;
-            const err = new TypeError(
+            throw withCode(new TypeError(
                 `The "properties" argument must be an instance of Array. Received ${received}`,
-            ) as TypeError & { code?: string };
-            err.code = 'ERR_INVALID_ARG_TYPE';
-            throw err;
+            ), 'ERR_INVALID_ARG_TYPE');
         }
         for (const line of buildTable(data, columns, this._cellInspect())) {
             this._write(this._stdout, this._groupIndent + line);
