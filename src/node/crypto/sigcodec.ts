@@ -20,7 +20,7 @@ export function signatureToP1363(signature: ArrayBuffer, keyBytes: Uint8Array): 
 export function maybeEncodeSignatureForSign(signature: ArrayBuffer, keyInput: KeyInput | KeyWithOptions, outputEncoding?: string): Uint8Array | string {
     const { key, dsaEncoding } = readKeyOptions(keyInput);
     const out = dsaEncoding === 'ieee-p1363' ? signatureToP1363(signature, key) : signature;
-    return outputEncoding ? encodeOutput(out, outputEncoding) : Buffer.from(new Uint8Array(out));
+    return encodeOutput(out, outputEncoding);
 }
 
 /**
