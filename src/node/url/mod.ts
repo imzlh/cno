@@ -11,7 +11,7 @@ import path from '../path';
 import { decode as punyDecode, encode as punyEncode } from '../punycode/mod';
 import { getCtsBridge } from '../_internal/cts-bridge';
 import { describeReceivedCompat } from '../_internal/errors';
-import { formatIpv6, parseIpv4Host, parseIpv6Parts } from '../../utils/ip';
+import { formatIpv6, parseIpv4Host } from '../../utils/ip';
 import { convertToASCII, convertToUnicode } from '../../utils/idna';
 
 export const URLSearchParams = globalThis.URLSearchParams;

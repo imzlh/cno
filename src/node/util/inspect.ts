@@ -1078,7 +1078,7 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
         protoProps = [];
         // showHidden walks the prototype chain with reflection that a Proxy can trap.
         try {
-            addPrototypeProperties(ctx, value, value, recurseTimes, protoProps);
+            addPrototypeProperties(ctx, value, recurseTimes, protoProps);
         } catch { /* a throwing trap must not break inspect */ }
         if (protoProps.length === 0) protoProps = undefined;
     }
@@ -1320,31 +1320,26 @@ function formatRaw(ctx: Ctx, value: object, recurseTimes: number, typedArray?: b
 function addPrototypeProperties(
     ctx: Ctx,
     main: object,
-    objIn: object,
     recurseTimes: number,
     output: string[],
 ): void {
     let depth = 0;
     let keys: (string | symbol)[] = [];
-    let keySet: Set<string | symbol> = new Set();
-    let obj: object | null = objIn;
+    const keySet = new Set<string | symbol>();
+    let obj: object | null = main;
     do {
-        if (depth !== 0 || main === obj) {
-            obj = Object.getPrototypeOf(obj as object) as object | null;
-            if (obj === null) return;
-            const descriptor = Object.getOwnPropertyDescriptor(obj, 'constructor');
-            if (
-                descriptor !== undefined &&
-                typeof descriptor.value === 'function' &&
-                builtInObjects.has((descriptor.value as { name: string }).name)
-            ) {
-                return;
-            }
+        obj = Object.getPrototypeOf(obj as object) as object | null;
+        if (obj === null) return;
+        const descriptor = Object.getOwnPropertyDescriptor(obj, 'constructor');
+        if (
+            descriptor !== undefined &&
+            typeof descriptor.value === 'function' &&
+            builtInObjects.has((descriptor.value as { name: string }).name)
+        ) {
+            return;
         }
 
-        if (depth === 0) {
-            keySet = new Set();
-        } else {
+        if (depth !== 0) {
             for (const key of keys) keySet.add(key);
         }
         keys = Reflect.ownKeys(obj as object);
