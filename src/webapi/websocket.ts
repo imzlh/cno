@@ -9,7 +9,7 @@ import { type ISocket } from "@cnojs/http/socket";
 import { Headers } from "./headers";
 import { assert } from "../utils/assert";
 import { buildRequest, connectHttp, readHeaders } from "../utils/http";
-import { bytesToArrayBuffer, concatChunks, toOwnedBytes, sanitizeSurrogates } from "../utils/bytes";
+import { arrayBufferBackedBytes, bytesToArrayBuffer, concatChunks, toOwnedBytes, sanitizeSurrogates } from "../utils/bytes";
 import { getTierLimits } from '../utils/memory-tier';
 import { captureUserNetworkCallFrames, getWebSocketHook, invokeNetworkHookQuietly, type NetworkCallFrame, type NetworkSource, type WSFrameInfo } from '../utils/network-hooks';
 import { CloseEvent, DOMException, ErrorEvent, Event, EventTarget, MessageEvent } from "./events";
@@ -60,9 +60,7 @@ function errorReadableControllerQuietly(controller: { error(error?: unknown): vo
  */
 function hookBase64(payload: Uint8Array): string {
     const src = payload.byteLength <= hookPayloadCap ? payload : payload.subarray(0, hookPayloadCap);
-    // Use a dedicated ArrayBuffer copy so byteOffset is always 0.
-    const buf = toOwnedBytes(src).buffer;
-    return crypto.base64Encode(buf);
+    return crypto.base64Encode(src);
 }
 
 function toWebSocketUrl(url: string): string {
@@ -661,7 +659,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         // payload: subarray (zero-copy) before masking; wsMask (C) produces the
         // unmasked result as a new Uint8Array — unavoidable for correctness.
         let payload = buffer.subarray(offset, offset + payloadLength);
-        if (masked && maskKey && payload.length > 0) payload = toOwnedBytes(algo.wsMask(payload, maskKey));
+        if (masked && maskKey && payload.length > 0) payload = arrayBufferBackedBytes(algo.wsMask(payload, maskKey));
 
         // Advance cursor: keep the remainder as a subarray — no copy.
         if (frameLength === this._rxTotal) {

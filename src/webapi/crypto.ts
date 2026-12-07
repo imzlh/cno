@@ -287,16 +287,14 @@ function ecdsaDerToRaw(der: ArrayBuffer, coordLen: number): ArrayBuffer {
         while (z < v.length - 1 && v[z] === 0) z++;   // drop DER sign padding
         v = v.subarray(z);
         if (v.length > coordLen) throw bad();
-        const out = new Uint8Array(coordLen);
-        out.set(v, coordLen - v.length);              // left-pad
-        return out;
+        return v;
     };
     const r = readInt();
     const s = readInt();
     if (i !== d.length) throw bad();
     const out = new Uint8Array(coordLen * 2);
-    out.set(r, 0);
-    out.set(s, coordLen);
+    out.set(r, coordLen - r.length);
+    out.set(s, coordLen * 2 - s.length);
     return out.buffer;
 }
 
@@ -690,13 +688,8 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             // previously escaped as InternalError 'Failed to parse signature'.
             // An all-zero 64-byte input is a structurally valid raw width, so it
             // converts successfully and the C verifier rejects it on the merits.
-            let der: ArrayBuffer;
             try {
-                der = ecdsaRawToDer(signatureBuffer, curve.bytes);
-            } catch {
-                return false;
-            }
-            try {
+                const der = ecdsaRawToDer(signatureBuffer, curve.bytes);
                 return curve.verify(keyHandle, dataBuffer, der);
             } catch {
                 // A public key the C layer cannot parse also yields false rather
