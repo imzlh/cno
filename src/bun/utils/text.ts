@@ -12,56 +12,12 @@ export const stripANSI = (text: string): string => {
     text = toText(text);
     let result = '';
     let start = 0;
-    for (let i = 0; i < text.length; i++) {
-        const code = text.charCodeAt(i);
-        if (code !== 0x1b && code !== 0x9b && code !== 0x9d && code !== 0x90 &&
-            code !== 0x98 && code !== 0x9e && code !== 0x9f) continue;
-        const escapeStart = i;
-        let command = code;
-        if (code === 0x1b) {
-            if (i + 1 === text.length) {
-                result += text.slice(start, escapeStart);
-                return result;
-            }
-            command = text.charCodeAt(++i);
-        }
-        if (command === 0x5b || command === 0x9b) {
-            // A CSI consists of parameters/intermediates followed by a final byte.
-            let j = i + 1;
-            while (j < text.length && text.charCodeAt(j) >= 0x20 && text.charCodeAt(j) <= 0x3f) j++;
-            if (j === text.length || text.charCodeAt(j) < 0x40 || text.charCodeAt(j) > 0x7e) {
-                if (j === text.length) {
-                    result += text.slice(start, escapeStart);
-                    return result;
-                }
-                i = j - 1;
-                continue;
-            }
-            i = j;
-        } else if ([0x5d, 0x50, 0x58, 0x5e, 0x5f, 0x9d, 0x90, 0x98, 0x9e, 0x9f].includes(command)) {
-            const osc = command === 0x5d || command === 0x9d;
-            let j = i + 1;
-            for (; j < text.length; j++) {
-                if (text.charCodeAt(j) === 0x9c || (osc && text.charCodeAt(j) === 7)) break;
-                if (text.charCodeAt(j) === 0x1b && text[j + 1] === '\\') { j++; break; }
-            }
-            if (j === text.length) {
-                result += text.slice(start, escapeStart);
-                return result;
-            }
-            i = j;
-        } else if (code === 0x1b) {
-            let j = i;
-            while (j < text.length && text.charCodeAt(j) >= 0x20 && text.charCodeAt(j) <= 0x2f) j++;
-            if (j === text.length) {
-                result += text.slice(start, escapeStart);
-                return result;
-            }
-            if (text.charCodeAt(j) < 0x30 || text.charCodeAt(j) > 0x7e) continue;
-            i = j;
-        }
-        result += text.slice(start, escapeStart);
-        start = i + 1;
+    for (let i = 0; i < text.length;) {
+        if (!isEscapeStart(text.charCodeAt(i))) { i++; continue; }
+        const end = escapeEnd(text, i, true);
+        if (end < 0) { i = -end; continue; }
+        result += text.slice(start, i);
+        start = i = end;
     }
     return result + text.slice(start);
 };
@@ -233,20 +189,21 @@ function isEscapeStart(code: number): boolean {
         code === 0x98 || code === 0x9e || code === 0x9f;
 }
 
-/** Exclusive end of the escape sequence starting at `i`, or -1 if it is not a complete one. */
-function escapeEnd(text: string, i: number): number {
+/** Exclusive end, or a negated resume index for malformed input. Only stripping drops incomplete tails. */
+function escapeEnd(text: string, i: number, dropIncomplete = false): number {
     const len = text.length;
     let command = text.charCodeAt(i);
     let body = i + 1;
     if (command === 0x1b) {
-        if (i + 1 >= len) return -1;
+        if (i + 1 >= len) return dropIncomplete ? len : -1;
         command = text.charCodeAt(i + 1);
         body = i + 2;
     }
     if (command === 0x5b || command === 0x9b) {
         let j = body;
         while (j < len && text.charCodeAt(j) >= 0x20 && text.charCodeAt(j) <= 0x3f) j++;
-        if (j >= len || text.charCodeAt(j) < 0x40 || text.charCodeAt(j) > 0x7e) return -1;
+        if (j >= len) return dropIncomplete ? len : -1;
+        if (text.charCodeAt(j) < 0x40 || text.charCodeAt(j) > 0x7e) return -j;
         return j + 1;
     }
     if ([0x5d, 0x50, 0x58, 0x5e, 0x5f, 0x9d, 0x90, 0x98, 0x9e, 0x9f].includes(command)) {
@@ -256,12 +213,13 @@ function escapeEnd(text: string, i: number): number {
             if (c === 0x9c || (osc && c === 7)) return j + 1;
             if (c === 0x1b && text[j + 1] === '\\') return j + 2;
         }
-        return -1;
+        return dropIncomplete ? len : -1;
     }
     if (text.charCodeAt(i) === 0x1b) {
         let j = i + 1;
         while (j < len && text.charCodeAt(j) >= 0x20 && text.charCodeAt(j) <= 0x2f) j++;
-        if (j >= len || text.charCodeAt(j) < 0x30 || text.charCodeAt(j) > 0x7e) return -1;
+        if (j >= len) return dropIncomplete ? len : -1;
+        if (text.charCodeAt(j) < 0x30 || text.charCodeAt(j) > 0x7e) return -body;
         return j + 1;
     }
     return -1;
