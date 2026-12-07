@@ -35,19 +35,8 @@ export type StaticInput =
     | Response
     | ReadableStream<Uint8Array>;
 
-export interface ParsedSpawnOptions {
-    command: string[];
-    cwd?: string;
-    env?: Record<string, string>;
-    stdin: WritableMode;
-    stdout: ReadableMode;
-    stderr: ReadableMode;
-    detached?: boolean;
-    uid?: number;
-    gid?: number;
+export interface ParsedSpawnOptions extends ParsedSpawnSyncOptions {
     argv0?: string;
-    windowsHide?: boolean;
-    windowsVerbatimArguments?: boolean;
     onExit?: BunSpawnOptions['onExit'];
     signal?: AbortSignal;
     lazy: boolean;

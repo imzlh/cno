@@ -588,26 +588,16 @@ class URL implements globalThis.URL {
             authority = authority.slice(endBracket + 1);
         } else {
             const colonIndex = authority.lastIndexOf(':');
-            if (colonIndex === -1) {
-                if (isSpecial && authority !== '') {
-                    const host = parseSpecialDomain(authority);
-                    if (host === null) throw invalidUrl('Invalid URL: invalid host');
-                    this.#host = host;
-                } else {
-                    this.#host = authority.toLowerCase();
-                }
+            const domain = colonIndex === -1 ? authority : authority.slice(0, colonIndex);
+            if (colonIndex !== -1 && isSpecial && domain === '') throw invalidUrl('Invalid URL: empty host');
+            if (isSpecial && domain !== '') {
+                const host = parseSpecialDomain(domain);
+                if (host === null) throw invalidUrl('Invalid URL: invalid host');
+                this.#host = host;
             } else {
-                const domain = authority.slice(0, colonIndex);
-                if (isSpecial && domain === '') throw invalidUrl('Invalid URL: empty host');
-                if (isSpecial && domain !== '') {
-                    const host = parseSpecialDomain(domain);
-                    if (host === null) throw invalidUrl('Invalid URL: invalid host');
-                    this.#host = host;
-                } else {
-                    this.#host = domain.toLowerCase();
-                }
-                authority = authority.slice(colonIndex);
+                this.#host = domain.toLowerCase();
             }
+            if (colonIndex !== -1) authority = authority.slice(colonIndex);
         }
 
         // Extract port
@@ -767,24 +757,16 @@ class URL implements globalThis.URL {
             if (hasPortDelimiter) portStr = str.slice(endBracket + 2);
         } else {
             const colonIndex = str.indexOf(':');
-            if (colonIndex === -1) {
-                if (this.#scheme in SPECIAL_SCHEMES) {
-                    const host = parseSpecialDomain(str);
-                    if (host === null) return;
-                    hostPart = host;
-                } else {
-                    hostPart = str.toLowerCase();
-                }
+            const domain = colonIndex === -1 ? str : str.slice(0, colonIndex);
+            if (this.#scheme in SPECIAL_SCHEMES) {
+                if (domain === '') return;
+                const host = parseSpecialDomain(domain);
+                if (host === null) return;
+                hostPart = host;
             } else {
-                const domain = str.slice(0, colonIndex);
-                if (this.#scheme in SPECIAL_SCHEMES) {
-                    if (domain === '') return;
-                    const host = parseSpecialDomain(domain);
-                    if (host === null) return;
-                    hostPart = host;
-                } else {
-                    hostPart = domain.toLowerCase();
-                }
+                hostPart = domain.toLowerCase();
+            }
+            if (colonIndex !== -1) {
                 hasPortDelimiter = true;
                 portStr = str.slice(colonIndex + 1);
             }

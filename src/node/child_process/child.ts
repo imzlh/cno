@@ -226,6 +226,13 @@ ChildProcessImpl.prototype._createWritable = function _createWritable(this: Chil
 };
 
 function attachPipeReader(readable: Readable | Duplex, pipe: CModuleStreams.Pipe): void {
+    readable._read = () => startPipeReadQuietly(pipe);
+    readable._destroy = (error, callback) => {
+        clearHeldPipeBytes(readable);
+        closeQuietly(pipe);
+        callback(error);
+    };
+
     // Use callback-based read: pipe.onread pushes data into the Readable buffer.
     // The chunk is delivered without re-entering _read() — see deliverPipeChunk.
     pipe.onread = (data: Uint8Array | null | undefined, err?: unknown) => {
@@ -247,35 +254,18 @@ function attachPipeReader(readable: Readable | Duplex, pipe: CModuleStreams.Pipe
 }
 
 ChildProcessImpl.prototype._createReadable = function _createReadable(this: ChildProcessImpl, pipe: CModuleStreams.Pipe): Readable {
-    const readable = new Readable({
-        read() {
-            startPipeReadQuietly(pipe);
-        },
-        destroy(error: Error | null, callback: (error?: Error | null) => void) {
-            clearHeldPipeBytes(readable);
-            try { pipe.close(); } catch { /* already closed by the exiting child */ }
-            callback(error);
-        },
-    });
+    const readable = new Readable();
     attachPipeReader(readable, pipe);
     return readable;
 };
 
 ChildProcessImpl.prototype._createDuplex = function _createDuplex(this: ChildProcessImpl, pipe: CModuleStreams.Pipe): Duplex {
     const duplex = new Duplex({
-        read() {
-            startPipeReadQuietly(pipe);
-        },
         write(chunk: unknown, _encoding: BufferEncoding, callback: (error?: Error | null) => void) {
             pipe.write(stdioChunkBytes(chunk)).then(() => callback()).catch(callback);
         },
         async final(callback: (error?: Error | null) => void) {
-            try { await pipe.shutdown(); } catch { try { pipe.close(); } catch {} } finally { callback(); }
-        },
-        destroy(error: Error | null, callback: (error?: Error | null) => void) {
-            clearHeldPipeBytes(duplex);
-            closeQuietly(pipe);
-            callback(error);
+            try { await pipe.shutdown(); } catch { closeQuietly(pipe); } finally { callback(); }
         },
     });
 

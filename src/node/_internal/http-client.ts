@@ -885,10 +885,7 @@ export function readResponse<TRequest extends ClientRequestState>(request: TRequ
             }
             const head = new Uint8Array(toParse.subarray(headerEnd));
             const headerBytes = toParse.subarray(0, headerEnd);
-            const headerBuffer = headerBytes.buffer instanceof SharedArrayBuffer
-                ? new Uint8Array(headerBytes).buffer
-                : headerBytes.buffer;
-            const result = parser.execute(headerBuffer.slice(headerBytes.byteOffset, headerBytes.byteOffset + headerBytes.byteLength));
+            const result = parser.execute(new Uint8Array(headerBytes).buffer);
             if (result.errno !== 0) {
                 failResponse(formatParseError(result, 'HTTP parse error'));
                 return;
@@ -896,10 +893,7 @@ export function readResponse<TRequest extends ClientRequestState>(request: TRequ
             emitConnect(head);
             return;
         }
-        const buffer = toParse.buffer instanceof SharedArrayBuffer
-            ? new Uint8Array(toParse).buffer
-            : toParse.buffer;
-        const result = parser.execute(buffer.slice(toParse.byteOffset, toParse.byteOffset + toParse.byteLength));
+        const result = parser.execute(new Uint8Array(toParse).buffer);
         const consumed = result.bytesConsumed;
         if (result.name === 'HPE_PAUSED_UPGRADE') {
             const head = consumed !== undefined && consumed < toParse.byteLength
