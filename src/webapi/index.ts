@@ -114,12 +114,6 @@ defineGlobalHandler('onbeforeunload', 'beforeunload');
 // Web lifecycle events subscribe directly to the runtime event bus.
 type BridgeCtx = { handled: boolean; dispatched: boolean };
 
-/** EV_BEFORE_UNLOAD, with a fallback for older type/runtime bundles. */
-const EV_BEFORE_UNLOAD: number = (() => {
-    const v = (EventType as unknown as Record<string, unknown>)?.BEFORE_UNLOAD;
-    return typeof v === 'number' ? v : 4;
-})();
-
 /**
  * `isWorker` is defined by the runtime (vm.c:407). `tjs__lifecycle_drain` already
  * skips workers, but worker teardown reaches EV_EXIT through uv__stop instead, so
@@ -137,7 +131,7 @@ function bridgeEvent(
     if (ctx.dispatched) return undefined;
 
     // beforeunload returns its cancellation decision directly to the native loop.
-    if (eventName === EV_BEFORE_UNLOAD) {
+    if (eventName === EventType.BEFORE_UNLOAD) {
         if (inWorker()) return undefined;
         const event = new Event('beforeunload', { cancelable: true });
         // Listener throws propagate so native teardown fails consistently.

@@ -83,20 +83,15 @@ class FormData implements globalThis.FormData {
             newValue = String(value);
         }
 
-        let found = false;
-        this.#entries = this.#entries.filter(([k]) => {
-            if (k === key) {
-                if (!found) {
-                    found = true;
-                    return true;
-                }
-                return false;
-            }
+        let index = -1;
+        this.#entries = this.#entries.filter(([entryKey], position) => {
+            if (entryKey !== key) return true;
+            if (index !== -1) return false;
+            index = position;
             return true;
         });
 
-        if (found) {
-            const index = this.#entries.findIndex(([k]) => k === key);
+        if (index !== -1) {
             this.#entries[index] = [key, newValue];
         } else {
             this.#entries.push([key, newValue]);
