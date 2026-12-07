@@ -136,10 +136,8 @@ interface HttpsConnectionState {
 }
 
 export interface ServerConstructor {
-    new (options?: HttpsServerOptions, requestListener?: HttpsRequestListener): Server;
-    new (requestListener?: HttpsRequestListener): Server;
-    (options?: HttpsServerOptions, requestListener?: HttpsRequestListener): Server;
-    (requestListener?: HttpsRequestListener): Server;
+    new (optionsOrListener?: HttpsServerOptions | HttpsRequestListener, requestListener?: HttpsRequestListener): Server;
+    (optionsOrListener?: HttpsServerOptions | HttpsRequestListener, requestListener?: HttpsRequestListener): Server;
     prototype: Server;
 }
 
@@ -434,11 +432,7 @@ flattenPrototype(Server.prototype);
 export function createServer(options?: HttpsServerOptions, requestListener?: HttpsRequestListener): Server;
 export function createServer(requestListener?: HttpsRequestListener): Server;
 export function createServer(optionsOrListener?: HttpsServerOptions | HttpsRequestListener, requestListener?: HttpsRequestListener): Server {
-    // Narrow to one ServerConstructor overload — TS cannot pick one for a union
-    // argument, though the constructor accepts both shapes at runtime.
-    return typeof optionsOrListener === 'function'
-        ? new Server(optionsOrListener)
-        : new Server(optionsOrListener, requestListener);
+    return new Server(optionsOrListener, requestListener);
 }
 
 // HTTPS Agent
