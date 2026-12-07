@@ -7,6 +7,8 @@ import { withCode } from '../_internal/errors';
 const { dirname, isAbsolute, join, parse, relative, resolve } = path;
 import { nsfs as fs, nsasfs as asfs } from './syspath';
 
+type CopyStats = CModuleFS.Stats | CModuleAsyncFS.StatResult;
+
 interface CopyOptionsBase {
     dereference?: boolean;
     errorOnExist?: boolean;
@@ -106,8 +108,8 @@ function cpError(code: string, errno: number, message: string, errorPath: string
 }
 
 function identical(
-    source: Pick<CModuleFS.Stats, 'dev' | 'ino'> | Pick<CModuleAsyncFS.StatResult, 'dev' | 'ino'>,
-    destination: Pick<CModuleFS.Stats, 'dev' | 'ino'> | Pick<CModuleAsyncFS.StatResult, 'dev' | 'ino'>,
+    source: Pick<CopyStats, 'dev' | 'ino'>,
+    destination: Pick<CopyStats, 'dev' | 'ino'>,
 ): boolean {
     return source.dev !== 0 && source.ino !== 0 &&
         source.dev === destination.dev && source.ino === destination.ino;
@@ -146,11 +148,14 @@ function syncStatIfExists(target: string, dereference: boolean): CModuleFS.Stats
 }
 
 function checkPathTypes(
-    sourceStat: Pick<CModuleFS.Stats, 'isDirectory'> | Pick<CModuleAsyncFS.StatResult, 'isDirectory'>,
-    destinationStat: Pick<CModuleFS.Stats, 'isDirectory'> | Pick<CModuleAsyncFS.StatResult, 'isDirectory'> | null,
+    sourceStat: CopyStats,
+    destinationStat: CopyStats | null,
     source: string,
     destination: string,
 ): void {
+    if (destinationStat && identical(sourceStat, destinationStat)) {
+        throw cpError('ERR_FS_CP_EINVAL', 22, `src and dest cannot be the same: ${destination}`, destination);
+    }
     if (destinationStat) {
         if (sourceStat.isDirectory && !destinationStat.isDirectory) {
             throw cpError(
@@ -279,6 +284,20 @@ function copySyncFile(
     wrapSync(() => fs.chmod(destination, sourceStat.mode), 'chmod', destination);
 }
 
+function checkLinkTargets(sourceStat: CopyStats, sourceTarget: string, destinationTarget: string, destination: string): void {
+    if (sourceStat.isDirectory && isSubdirectory(sourceTarget, destinationTarget)) {
+        throw cpError('ERR_FS_CP_EINVAL', 22, `Cannot copy ${sourceTarget} to ${destinationTarget}`, destination);
+    }
+    if (sourceStat.isDirectory && isSubdirectory(destinationTarget, sourceTarget)) {
+        throw cpError(
+            'ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY',
+            22,
+            `Cannot overwrite ${destinationTarget} with ${sourceTarget}`,
+            destination,
+        );
+    }
+}
+
 async function copyAsyncLink(
     destinationStat: CModuleAsyncFS.StatResult | null,
     source: string,
@@ -307,17 +326,7 @@ async function copyAsyncLink(
     if (!isAbsolute(destinationTarget)) destinationTarget = resolve(dirname(destination), destinationTarget);
 
     const followedSource = await asyncStat(source, true);
-    if (followedSource.isDirectory && isSubdirectory(sourceTarget, destinationTarget)) {
-        throw cpError('ERR_FS_CP_EINVAL', 22, `Cannot copy ${sourceTarget} to ${destinationTarget}`, destination);
-    }
-    if (followedSource.isDirectory && isSubdirectory(destinationTarget, sourceTarget)) {
-        throw cpError(
-            'ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY',
-            22,
-            `Cannot overwrite ${destinationTarget} with ${sourceTarget}`,
-            destination,
-        );
-    }
+    checkLinkTargets(followedSource, sourceTarget, destinationTarget, destination);
     await wrapPromise(asfs.unlink(destination), 'unlink', destination);
     await wrapPromise(asfs.symlink(sourceTarget, destination, 0), 'symlink', sourceTarget, destination);
 }
@@ -350,19 +359,19 @@ function copySyncLink(
     if (!isAbsolute(destinationTarget)) destinationTarget = resolve(dirname(destination), destinationTarget);
 
     const followedSource = syncStat(source, true);
-    if (followedSource.isDirectory && isSubdirectory(sourceTarget, destinationTarget)) {
-        throw cpError('ERR_FS_CP_EINVAL', 22, `Cannot copy ${sourceTarget} to ${destinationTarget}`, destination);
-    }
-    if (followedSource.isDirectory && isSubdirectory(destinationTarget, sourceTarget)) {
-        throw cpError(
-            'ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY',
-            22,
-            `Cannot overwrite ${destinationTarget} with ${sourceTarget}`,
-            destination,
-        );
-    }
+    checkLinkTargets(followedSource, sourceTarget, destinationTarget, destination);
     wrapSync(() => fs.unlink(destination), 'unlink', destination);
     wrapSync(() => fs.symlink(sourceTarget, destination), 'symlink', sourceTarget, destination);
+}
+
+function rejectUnsupportedFile(sourceStat: CopyStats, destination: string): never {
+    if (sourceStat.isSocket) {
+        throw cpError('ERR_FS_CP_SOCKET', 22, `Cannot copy a socket file: ${destination}`, destination);
+    }
+    if (sourceStat.isFIFO) {
+        throw cpError('ERR_FS_CP_FIFO_PIPE', 22, `Cannot copy a FIFO pipe: ${destination}`, destination);
+    }
+    throw cpError('ERR_FS_CP_UNKNOWN', 22, `Cannot copy an unknown file type: ${destination}`, destination);
 }
 
 async function copyAsyncEntry(
@@ -375,9 +384,6 @@ async function copyAsyncEntry(
 
     const sourceStat = await asyncStat(source, options.dereference);
     const destinationStat = await asyncStatIfExists(destination, options.dereference);
-    if (destinationStat && identical(sourceStat, destinationStat)) {
-        throw cpError('ERR_FS_CP_EINVAL', 22, `src and dest cannot be the same: ${destination}`, destination);
-    }
     checkPathTypes(sourceStat, destinationStat, source, destination);
     if (root) await checkAsyncParentPaths(source, sourceStat, destination);
 
@@ -414,13 +420,7 @@ async function copyAsyncEntry(
         await copyAsyncLink(destinationStat, source, destination, options);
         return;
     }
-    if (sourceStat.isSocket) {
-        throw cpError('ERR_FS_CP_SOCKET', 22, `Cannot copy a socket file: ${destination}`, destination);
-    }
-    if (sourceStat.isFIFO) {
-        throw cpError('ERR_FS_CP_FIFO_PIPE', 22, `Cannot copy a FIFO pipe: ${destination}`, destination);
-    }
-    throw cpError('ERR_FS_CP_UNKNOWN', 22, `Cannot copy an unknown file type: ${destination}`, destination);
+    rejectUnsupportedFile(sourceStat, destination);
 }
 
 function copySyncEntry(
@@ -442,9 +442,6 @@ function copySyncEntry(
 
     const sourceStat = syncStat(source, options.dereference);
     const destinationStat = syncStatIfExists(destination, options.dereference);
-    if (destinationStat && identical(sourceStat, destinationStat)) {
-        throw cpError('ERR_FS_CP_EINVAL', 22, `src and dest cannot be the same: ${destination}`, destination);
-    }
     checkPathTypes(sourceStat, destinationStat, source, destination);
     if (root) checkSyncParentPaths(source, sourceStat, destination);
 
@@ -473,13 +470,7 @@ function copySyncEntry(
         copySyncLink(destinationStat, source, destination, options);
         return;
     }
-    if (sourceStat.isSocket) {
-        throw cpError('ERR_FS_CP_SOCKET', 22, `Cannot copy a socket file: ${destination}`, destination);
-    }
-    if (sourceStat.isFIFO) {
-        throw cpError('ERR_FS_CP_FIFO_PIPE', 22, `Cannot copy a FIFO pipe: ${destination}`, destination);
-    }
-    throw cpError('ERR_FS_CP_UNKNOWN', 22, `Cannot copy an unknown file type: ${destination}`, destination);
+    rejectUnsupportedFile(sourceStat, destination);
 }
 
 export async function copyPath(source: string, destination: string, options: ResolvedCopyOptions): Promise<void> {
