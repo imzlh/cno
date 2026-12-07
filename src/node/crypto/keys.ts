@@ -12,14 +12,6 @@ const crypto = import.meta.use('crypto');
 const algorithm = import.meta.use('algorithm');
 const engine = import.meta.use('engine');
 
-export function keyTypeFromPrivate(bytes: Uint8Array): AsymmetricKeyType {
-    return crypto.getPrivateKeyType(bytes) as AsymmetricKeyType;
-}
-
-export function keyTypeFromPublic(bytes: Uint8Array): AsymmetricKeyType {
-    return crypto.getPublicKeyType(bytes) as AsymmetricKeyType;
-}
-
 type KeyInputWithFormat = { key: KeyInput; format?: 'pem' | 'der' };
 
 function isKeyInputWithFormat(input: KeyInput | KeyInputWithFormat): input is KeyInputWithFormat {
@@ -118,7 +110,7 @@ export class KeyObject implements KeyObjectShape {
 // RSA
 
 function importAsymmetricKey(type: 'private' | 'public', source: { bytes: Uint8Array; format: KeyFormat }): KeyObject {
-    const asymmetricKeyType = type === 'private' ? keyTypeFromPrivate(source.bytes) : keyTypeFromPublic(source.bytes);
+    const asymmetricKeyType = type === 'private' ? crypto.getPrivateKeyType(source.bytes) : crypto.getPublicKeyType(source.bytes);
     const format = source.format === 'pem' ? 'pem' : 'der';
     // Re-encode through the parser so the stored bytes always match the format.
     const encoded = type === 'private'
@@ -180,7 +172,7 @@ export function createPublicKey(input: KeyInput | { key: KeyInput; type?: string
     // whose structure actually parsed -- and that is the accurate diagnosis, so
     // prefer it in whichever direction it appears.
     try {
-        const asym = keyTypeFromPrivate(source.bytes);
+        const asym = crypto.getPrivateKeyType(source.bytes);
         const derived = new Uint8Array(crypto.derivePublicKeyDer(source.bytes));
         // Details come from the ORIGINAL private bytes: the derived SPKI is
         // equivalent, but reading what we were handed avoids depending on the

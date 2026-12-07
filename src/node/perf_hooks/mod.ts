@@ -38,12 +38,6 @@ function outOfRange(name: string, range: string, actual: unknown): RangeError & 
     );
 }
 
-function assertPercentile(value: number): void {
-    if (typeof value !== 'number' || Number.isNaN(value) || value <= 0 || value > 100) {
-        throw outOfRange('percentile', '> 0 && <= 100', value);
-    }
-}
-
 /** Shared sample store behind createHistogram() and monitorEventLoopDelay(). */
 class HistogramBase {
     protected _samples: number[] = [];
@@ -74,7 +68,9 @@ class HistogramBase {
     }
 
     percentile(p: number): number {
-        assertPercentile(p);
+        if (typeof p !== 'number' || Number.isNaN(p) || p <= 0 || p > 100) {
+            throw outOfRange('percentile', '> 0 && <= 100', p);
+        }
         if (!this._samples.length) return 0;
         const sorted = [...this._samples].sort((a, b) => a - b);
         const idx = Math.ceil((p / 100) * sorted.length) - 1;

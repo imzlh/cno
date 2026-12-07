@@ -126,10 +126,6 @@ function createState(
     return state;
 }
 
-function isCallable(value: unknown): value is AnyCallable {
-    return typeof value === 'function';
-}
-
 function runInState<T>(
     state: AsyncState,
     callback: AnyCallable,
@@ -245,13 +241,6 @@ function installPromiseHook(): void {
     });
 }
 
-function uninstallPromiseHook(): void {
-    if (!_promiseHookStop) return;
-    if (_hooks.size > 0) return;
-    _promiseHookStop();
-    _promiseHookStop = null;
-}
-
 export function createHook(callbacks: HookCallbacks): AsyncHook {
     const { init, before, after, destroy, promiseResolve } = callbacks;
     const registration: HookCallbacks = { init, before, after, destroy, promiseResolve };
@@ -268,7 +257,10 @@ export function createHook(callbacks: HookCallbacks): AsyncHook {
         },
         disable() {
             _hooks.delete(registration);
-            uninstallPromiseHook();
+            if (_promiseHookStop && !(_hooks.size > 0)) {
+                _promiseHookStop();
+                _promiseHookStop = null;
+            }
             return hook;
         },
     };
@@ -307,7 +299,7 @@ export class AsyncResource {
     }
 
     static bind<T extends AnyCallable>(fn: T, type?: string, thisArg?: unknown): T {
-        if (!isCallable(fn)) {
+        if (typeof fn !== 'function') {
             throw new TypeError(`The "fn" argument must be of type function. Received type ${typeof fn}`);
         }
         return new AsyncResource(type ?? fn.name).bind(fn, thisArg);
@@ -318,7 +310,7 @@ export class AsyncResource {
     }
 
     bind<T extends AnyCallable>(fn: T, thisArg?: unknown): T {
-        if (!isCallable(fn)) {
+        if (typeof fn !== 'function') {
             throw new TypeError(`The "fn" argument must be of type function. Received type ${typeof fn}`);
         }
         const resource = this;
@@ -404,7 +396,7 @@ export class AsyncLocalStorage<T = unknown> {
             try {
                 if (fn) return fn(...args);
                 const callback = args[0];
-                return isCallable(callback) ? callback(...args.slice(1)) : undefined;
+                return typeof callback === 'function' ? callback(...args.slice(1)) : undefined;
             } finally {
                 _currentStores = prevStores;
             }
