@@ -211,22 +211,6 @@ export class WASI {
         return engine.decodeString(this._bytes(ptr, len));
     }
 
-    private _startFallback(instance: WebAssembly.Instance): number {
-        const startFn = instance.exports._start;
-        if (typeof startFn === 'function') {
-            try {
-                startFn();
-            } catch (e: unknown) {
-                if (this._returnOnExit && isReturnOnExit(e)) {
-                    const code = errorInfo(e).code;
-                    return typeof code === 'number' ? code : 0;
-                }
-                throw e;
-            }
-        }
-        return 0;
-    }
-
     private _allocateGuestFd(hostFd: number): number {
         let guestFd = this._nextGuestFd;
         while (this._preopenFds.has(guestFd) || this._openFds.has(guestFd)) guestFd++;
@@ -320,11 +304,10 @@ export class WASI {
         /* Validation failures do not consume a WASI object. Mark it started only
          * after the complete command-module contract and memory binding succeed. */
         this._started = true;
-        if (!nativeInstance) {
-            return this._startFallback(instance);
-        }
+        const startFn = nativeInstance ? null : instance.exports._start;
         try {
-            nativeInstance.call('_start');
+            if (nativeInstance) nativeInstance.call('_start');
+            else if (typeof startFn === 'function') startFn();
             return 0;
         } catch (e: unknown) {
             if (this._returnOnExit && isReturnOnExit(e)) {

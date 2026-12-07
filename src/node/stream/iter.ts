@@ -188,33 +188,29 @@ function isTransform(value: unknown): value is Transform | SyncTransform {
     return typeof value === 'function' || stateful(value as Transform);
 }
 
-function applyTransform(source: ByteReadableStream, transform: Transform, signal: AbortSignal): ByteReadableStream {
-    return (async function* () {
-        if (stateful(transform)) {
-            const output = (transform as StatefulTransform).transform(ending(source), { signal });
-            for await (const result of output) yield* from(result);
-            return;
-        }
-        for await (const batch of ending(source)) {
-            throwIfAborted(signal);
-            const result = await (transform as StatelessTransformFn)(batch, { signal });
-            if (result !== null) yield* from(result);
-        }
-    })();
+async function* applyTransform(source: ByteReadableStream, transform: Transform, signal: AbortSignal): ByteReadableStream {
+    if (stateful(transform)) {
+        const output = (transform as StatefulTransform).transform(ending(source), { signal });
+        for await (const result of output) yield* from(result);
+        return;
+    }
+    for await (const batch of ending(source)) {
+        throwIfAborted(signal);
+        const result = await (transform as StatelessTransformFn)(batch, { signal });
+        if (result !== null) yield* from(result);
+    }
 }
 
-function applyTransformSync(source: SyncByteReadableStream, transform: SyncTransform): SyncByteReadableStream {
-    return (function* () {
-        if (stateful(transform)) {
-            const output = (transform as SyncStatefulTransform).transform(endingSync(source));
-            for (const result of output) yield* fromSync(result);
-            return;
-        }
-        for (const batch of endingSync(source)) {
-            const result = (transform as SyncStatelessTransformFn)(batch);
-            if (result !== null) yield* fromSync(result);
-        }
-    })();
+function* applyTransformSync(source: SyncByteReadableStream, transform: SyncTransform): SyncByteReadableStream {
+    if (stateful(transform)) {
+        const output = (transform as SyncStatefulTransform).transform(endingSync(source));
+        for (const result of output) yield* fromSync(result);
+        return;
+    }
+    for (const batch of endingSync(source)) {
+        const result = (transform as SyncStatelessTransformFn)(batch);
+        if (result !== null) yield* fromSync(result);
+    }
 }
 
 export function pull(source: Source, ...args: Array<Transform | PullOptions>): ByteReadableStream {
