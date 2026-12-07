@@ -89,6 +89,16 @@ const abandonedWorkers = new Set<Worker>();
 let exitHookInstalled = false;
 let forcingExit = false;
 
+type ProcessExitHost = { on(event: string, listener: (code?: unknown) => void): unknown };
+
+function processExitHost(): ProcessExitHost | null {
+    const candidate: unknown = Reflect.get(globalThis, 'process');
+    if (!candidate || typeof candidate !== 'object') return null;
+    const on: unknown = Reflect.get(candidate, 'on');
+    if (typeof on !== 'function') return null;
+    return candidate as ProcessExitHost;
+}
+
 // Bypass native teardown when it would block on an abandoned worker.
 function installExitHook(): void {
     if (exitHookInstalled) return;
