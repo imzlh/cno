@@ -324,8 +324,7 @@ function destroyFileStream(stream: FileStream, error: Error | null, callback: (e
     };
     const finish = (pendingError?: Error) => {
         const finalError = error ?? pendingError ?? null;
-        const handle = state.handle;
-        const ownedHandle = state.ownedHandle;
+        const handle = state.handle ?? state.ownedHandle;
         const fd = stream.fd;
         state.handle = null;
         state.ownedHandle = null;
@@ -334,12 +333,6 @@ function destroyFileStream(stream: FileStream, error: Error | null, callback: (e
         try {
             if (handle) {
                 void handle.close().then(
-                    () => complete(finalError),
-                    closeError => complete(finalError ?? toErrnoException(closeError, 'close', pathForError(stream.path))),
-                );
-            } else if (ownedHandle) {
-                // Close the FileHandle, not the bare fd, so the handle knows.
-                void ownedHandle.close().then(
                     () => complete(finalError),
                     closeError => complete(finalError ?? toErrnoException(closeError, 'close', pathForError(stream.path))),
                 );

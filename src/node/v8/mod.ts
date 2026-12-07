@@ -48,26 +48,6 @@ function toBuffer(value: Uint8Array): Buffer {
     return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
 }
 
-function writeUint32LE(value: number): Uint8Array {
-    const out = new Uint8Array(4);
-    new DataView(out.buffer).setUint32(0, value >>> 0, true);
-    return out;
-}
-
-function writeUint64LE(hi: number, lo: number): Uint8Array {
-    const out = new Uint8Array(8);
-    const view = new DataView(out.buffer);
-    view.setUint32(0, lo >>> 0, true);
-    view.setUint32(4, hi >>> 0, true);
-    return out;
-}
-
-function writeDoubleLE(value: number): Uint8Array {
-    const out = new Uint8Array(8);
-    new DataView(out.buffer).setFloat64(0, value, true);
-    return out;
-}
-
 function unsupported(name: string): never {
     throw Object.assign(new Error(`${name} is not supported by this runtime`), {
         code: 'ERR_METHOD_NOT_IMPLEMENTED',
@@ -249,15 +229,23 @@ export class Serializer {
     }
 
     writeUint32(value: number): void {
-        this._push(writeUint32LE(value));
+        const out = new Uint8Array(4);
+        new DataView(out.buffer).setUint32(0, value >>> 0, true);
+        this._push(out);
     }
 
     writeUint64(hi: number, lo: number): void {
-        this._push(writeUint64LE(hi, lo));
+        const out = new Uint8Array(8);
+        const view = new DataView(out.buffer);
+        view.setUint32(0, lo >>> 0, true);
+        view.setUint32(4, hi >>> 0, true);
+        this._push(out);
     }
 
     writeDouble(value: number): void {
-        this._push(writeDoubleLE(value));
+        const out = new Uint8Array(8);
+        new DataView(out.buffer).setFloat64(0, value, true);
+        this._push(out);
     }
 
     writeRawBytes(buffer: ArrayBufferView): void {
