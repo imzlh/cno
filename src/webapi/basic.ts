@@ -19,6 +19,7 @@ const os = import.meta.use('os');
 const timer = import.meta.use('timers');
 const streams = import.meta.use('streams');
 const console = import.meta.use('console');
+const utf8Encoder = new text.Encoder('utf-8');
 
 // Preserve the engine's job boundary before installing the Web API wrapper.
 // Promise reactions use the unhandled-rejection path for thrown callbacks;
@@ -417,47 +418,6 @@ globalThis.confirm = function(msg) {
     return s === 'y' || s === 'Y';
 }
 
-function writeUtf8CodePoint(output: Uint8Array, offset: number, codePoint: number): number {
-    if (codePoint < 0x80) {
-        output[offset] = codePoint;
-        return 1;
-    }
-    if (codePoint < 0x800) {
-        output[offset] = 0xc0 | (codePoint >> 6);
-        output[offset + 1] = 0x80 | (codePoint & 0x3f);
-        return 2;
-    }
-    if (codePoint < 0x10000) {
-        output[offset] = 0xe0 | (codePoint >> 12);
-        output[offset + 1] = 0x80 | ((codePoint >> 6) & 0x3f);
-        output[offset + 2] = 0x80 | (codePoint & 0x3f);
-        return 3;
-    }
-    output[offset] = 0xf0 | (codePoint >> 18);
-    output[offset + 1] = 0x80 | ((codePoint >> 12) & 0x3f);
-    output[offset + 2] = 0x80 | ((codePoint >> 6) & 0x3f);
-    output[offset + 3] = 0x80 | (codePoint & 0x3f);
-    return 4;
-}
-
-function nextCodePoint(input: string, index: number): { codePoint: number; read: number; size: number } {
-    const code = input.charCodeAt(index);
-    if (code < 0x80) return { codePoint: code, read: 1, size: 1 };
-    if (code < 0x800) return { codePoint: code, read: 1, size: 2 };
-    if (code >= 0xd800 && code <= 0xdbff && index + 1 < input.length) {
-        const next = input.charCodeAt(index + 1);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-            return {
-                codePoint: 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00),
-                read: 2,
-                size: 4,
-            };
-        }
-    }
-    if (code < 0xd800 || code > 0xdfff) return { codePoint: code, read: 1, size: 3 };
-    return { codePoint: 0xfffd, read: 1, size: 3 };
-}
-
 /** WTF-8 surrogates would leak; sanitize first. Docs/webapi-notes.md#streams-basicts */
 class TextEncoder {
     get encoding() {
@@ -473,17 +433,10 @@ class TextEncoder {
         if (arguments.length < 2) throw new TypeError('encodeInto requires source and destination');
         if (!(destination instanceof Uint8Array)) throw new TypeError('destination must be a Uint8Array');
         const source = String(input);
-        let read = 0;
-        let written = 0;
-        for (let i = 0; i < source.length;) {
-            const next = nextCodePoint(source, i);
-            if (destination.length - written < next.size) break;
-            writeUtf8CodePoint(destination, written, next.codePoint);
-            i += next.read;
-            read += next.read;
-            written += next.size;
-        }
-        return { read, written };
+        const capacity = destination.length;
+        if (capacity === 0) return { read: 0, written: 0 };
+        // Each UTF-16 unit needs at least one byte; the extra unit preserves a boundary surrogate pair.
+        return utf8Encoder.encodeInto(sanitizeSurrogates(source.slice(0, capacity + 1)), destination);
     }
 
 }
