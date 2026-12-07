@@ -497,7 +497,7 @@ function drainNextTickQueue(): void {
     }
 }
 
-const nativeTickDrain = installNativeTickDrain();
+installNativeTickDrain();
 
 function handleUncaughtException(error: unknown): void {
     processEE.emit('uncaughtExceptionMonitor', error, 'uncaughtException');
@@ -531,27 +531,11 @@ function emitProcessExit(code: number): void {
     }
 }
 
-// Older cores lack this enum member; -1 leaves the branch inactive.
-function beforeExitEventId(): number {
-    const v = (engine.EventType as unknown as Record<string, unknown>)?.BEFORE_EXIT;
-    return typeof v === 'number' ? v : -1;
-}
-
 // beforeExit may repeat while listeners keep scheduling work; listener errors propagate.
 function emitBeforeExit(code: number): void {
     if (exitEmitted) return;
     if (processEE.listenerCount('beforeExit') === 0) return;
     processEE.emit('beforeExit', code);
-}
-
-// Keep natural-drain exit status synchronized when the native binding supports it.
-function pushExitCodeToRuntime(value: number | undefined): void {
-    const setExitCode = (os as unknown as Record<string, unknown>).setExitCode;
-    if (typeof setExitCode !== 'function') return;
-    try {
-        (setExitCode as (v?: number) => void)(value);
-    } catch {
-    }
 }
 
 const PROCESS_EVENT_BRIDGE_SLOT = Symbol.for('cno.node.process.eventBridge.v2');
@@ -572,7 +556,7 @@ function ensureEventBridge(): void {
                 return undefined;
             }
 
-            if (name === beforeExitEventId()) {
+            if (name === ET.BEFORE_EXIT) {
                 emitBeforeExit(typeof data === 'number' ? data : (exitCode ?? 0));
                 return undefined;
             }
@@ -618,35 +602,16 @@ function ensureEventBridge(): void {
     emitter[PROCESS_EVENT_BRIDGE_SLOT] = unsubscribe;
 }
 
-type NextTickEngineHook = {
-    setNextTickDrain?: (fn: () => void) => void;
-    notifyNextTick?: () => void;
-};
-
-function installNativeTickDrain(): boolean {
-    if (tickState.nativeInstalled) return true;
-    try {
-        const hook = engine as unknown as NextTickEngineHook;
-        if (typeof hook.setNextTickDrain !== 'function') return false;
-        if (typeof hook.notifyNextTick !== 'function') return false;
-        hook.setNextTickDrain(drainNextTickQueue);
-        tickState.nativeInstalled = true;
-        return true;
-    } catch {
-        return false;
-    }
+function installNativeTickDrain(): void {
+    if (tickState.nativeInstalled) return;
+    engine.setNextTickDrain(drainNextTickQueue);
+    tickState.nativeInstalled = true;
 }
 
 function scheduleNextTickDrain(): void {
     if (tickState.scheduled) return;
     tickState.scheduled = true;
-    if (nativeTickDrain) {
-        if (!tickState.draining) {
-            (engine as unknown as NextTickEngineHook).notifyNextTick!();
-        }
-    } else if (!tickState.draining) {
-        queueMicrotask(drainNextTickQueue);
-    }
+    if (!tickState.draining) engine.notifyNextTick();
 }
 
 type ProcessWarningOptions = string | { type?: string; code?: string; detail?: string };
@@ -1650,7 +1615,10 @@ if (!existingProcessDefault) Object.defineProperties(processDefault, {
         get: () => exitCode,
         set: (value: unknown) => {
             exitCode = normalizeExitCodeValue(value);
-            pushExitCodeToRuntime(exitCode);
+            try {
+                os.setExitCode(exitCode);
+            } catch {
+            }
         },
     },
     _exiting: {

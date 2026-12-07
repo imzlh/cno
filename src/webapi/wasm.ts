@@ -527,9 +527,8 @@ function toTableIndex(value: unknown): number {
 }
 
 class Global {
-    _instance: CModuleWASM.Instance | null;
+    _instance: CModuleWASM.Instance;
     _index: number;
-    _value: CModuleWASM.WasmGlobalValue;
     _mutable: boolean;
     _type: string;
 
@@ -546,24 +545,18 @@ class Global {
         this._index = 0;
         this._type = descriptor.value;
         this._mutable = descriptor.mutable;
-        this._value = value;
     }
 
     get value(): CModuleWASM.WasmGlobalValue {
         const instance = this._instance;
-        if (instance) return wrapWasmError(() => instance.getGlobalAt(this._index));
-        return this._value;
+        return wrapWasmError(() => instance.getGlobalAt(this._index));
     }
 
     set value(newValue: CModuleWASM.WasmGlobalValue) {
         if (!this._mutable) throw new TypeError('Global is immutable');
         const coerced = coerceGlobalValue(this._type, newValue);
         const instance = this._instance;
-        if (instance) {
-            wrapWasmError(() => instance.setGlobalAt(this._index, coerced));
-            return;
-        }
-        this._value = coerced;
+        wrapWasmError(() => instance.setGlobalAt(this._index, coerced));
     }
 
     valueOf(): CModuleWASM.WasmGlobalValue {
@@ -883,7 +876,6 @@ function createExports(
                 global._index = exp.externIndex;
                 global._type = info.type;
                 global._mutable = info.mutable;
-                global._value = instance.getGlobalAt(exp.externIndex);
                 exported = global;
                 break;
             }
