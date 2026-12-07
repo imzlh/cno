@@ -454,6 +454,9 @@ function copySyncEntry(
         if (!options.recursive) {
             throw cpError('ERR_FS_EISDIR', 21, `${source} is a directory (not copied)`, source);
         }
+        if (destinationStat && options.errorOnExist && !options.force) {
+            throw cpError('ERR_FS_CP_EEXIST', 17, `Target already exists: ${destination}`, destination);
+        }
         const created = destinationStat === null;
         if (created) wrapSync(() => fs.mkdir(destination), 'mkdir', destination);
         for (const entry of wrapSync(() => fs.readdir(source), 'readdir', source)) {
