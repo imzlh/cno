@@ -19,10 +19,6 @@ interface SegmentMatcher {
     readonly explicitDot: boolean;
 }
 
-interface MatchOptions {
-    dot: boolean;
-}
-
 function invalidPattern(value: unknown): TypeError & { code: string } {
     return Object.assign(new TypeError('pattern must be a string'), { code: 'ERR_INVALID_ARG_TYPE' });
 }
@@ -343,7 +339,7 @@ function matchSegments(
     patterns: readonly string[],
     valueIndex: number,
     patternIndex: number,
-    options: MatchOptions,
+    dot: boolean,
     memo: Map<string, boolean>,
 ): boolean {
     const key = `${valueIndex}:${patternIndex}`;
@@ -356,20 +352,20 @@ function matchSegments(
     } else {
         const pattern = patterns[patternIndex];
         if (pattern === '**') {
-            result = matchSegments(values, patterns, valueIndex, patternIndex + 1, options, memo);
+            result = matchSegments(values, patterns, valueIndex, patternIndex + 1, dot, memo);
             if (!result && valueIndex < values.length) {
                 const value = values[valueIndex];
-                result = (options.dot || !value.startsWith('.'))
-                    && matchSegments(values, patterns, valueIndex + 1, patternIndex, options, memo);
+                result = (dot || !value.startsWith('.'))
+                    && matchSegments(values, patterns, valueIndex + 1, patternIndex, dot, memo);
             }
         } else if (valueIndex >= values.length) {
             result = false;
         } else {
             const value = values[valueIndex];
             const compiled = compileSegment(pattern);
-            result = (options.dot || !value.startsWith('.') || compiled.explicitDot)
+            result = (dot || !value.startsWith('.') || compiled.explicitDot)
                 && compiled.regex.test(value)
-                && matchSegments(values, patterns, valueIndex + 1, patternIndex + 1, options, memo);
+                && matchSegments(values, patterns, valueIndex + 1, patternIndex + 1, dot, memo);
         }
     }
     memo.set(key, result);
@@ -392,7 +388,7 @@ function matchExpanded(value: string, pattern: string, dot: boolean): boolean {
         && patternSegments.at(-1) === '*') {
         return false;
     }
-    return matchSegments(splitPath(value), patternSegments, 0, 0, { dot }, new Map());
+    return matchSegments(splitPath(value), patternSegments, 0, 0, dot, new Map());
 }
 
 function patternHasExplicitDot(pattern: string): boolean {
