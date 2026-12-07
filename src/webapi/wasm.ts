@@ -1,5 +1,6 @@
 
 const wasmModule = import.meta.use('wasm');
+const evbus = import.meta.use('evbus');
 if (!wasmModule) throw new Error('WASM support is not available in this build');
 const wasm = wasmModule;
 
@@ -78,24 +79,48 @@ function customSectionsByName(module: CModuleWASM.Module, sectionName: string): 
     return Array.isArray(section) ? section : section ? [section] : [];
 }
 
-// Table.get returns a callable wrapper carrying its native index under this symbol.
-const FUNCREF_INDEX = Symbol('wasmFuncrefIndex');
-const FUNCREF_INSTANCE = Symbol('wasmFuncrefInstance');
-const funcrefCache = new WeakMap<CModuleWASM.Instance, Map<number, FuncrefWrapper>>();
-type FuncrefWrapper = WasmFunctionExport & {
-    [FUNCREF_INDEX]: number;
-    [FUNCREF_INSTANCE]: CModuleWASM.Instance;
-};
 type ExternKind = CModuleWASM.ModuleExportDescriptor['kind'];
-type PendingExternBinding = {
-    kind: 'memory' | 'table' | 'global';
+type NativeExternBinding = {
+    kind: ExternKind;
+    instance: CModuleWASM.Instance;
     index: number;
-    owner: Memory | Table | Global;
+};
+type StandaloneTableBinding = {
+    kind: 'table';
+    read(): Pick<CModuleWASM.TableImportDescriptor, 'element' | 'initial' | 'maximum' | 'values'>;
+    bind(instance: CModuleWASM.Instance, index: number): void;
+};
+type NativeBindings = {
+    externs: WeakMap<object, NativeExternBinding | StandaloneTableBinding>;
+    functions: WeakMap<CModuleWASM.Instance, Map<number, WasmFunctionExport>>;
+};
+type PendingExternBinding = {
+    index: number;
+    bind(instance: CModuleWASM.Instance, index: number): void;
 };
 type ResolvedImports = {
     pendingBindings: PendingExternBinding[];
     functionDescs: CModuleWASM.ImportFunctionDescriptor[];
 };
+
+function getNativeBindings(): NativeBindings {
+    let bindings = evbus.get<NativeBindings>('cno.wasm', 'nativeBindings');
+    if (!bindings) {
+        bindings = { externs: new WeakMap(), functions: new WeakMap() };
+        evbus.set('cno.wasm', 'nativeBindings', bindings);
+    }
+    return bindings;
+}
+
+function nativeExternBinding(value: unknown): NativeExternBinding | StandaloneTableBinding | undefined {
+    return value !== null && (typeof value === 'object' || typeof value === 'function')
+        ? getNativeBindings().externs.get(value)
+        : undefined;
+}
+
+function registerNativeExport(target: object, kind: ExternKind, instance: CModuleWASM.Instance, index: number): void {
+    getNativeBindings().externs.set(target, { kind, instance, index });
+}
 
 function externKey(kind: ExternKind, index: number): string {
     return `${kind}:${index}`;
@@ -218,24 +243,25 @@ function isFuncrefElement(element: string): boolean {
     return element === 'anyfunc' || element === 'funcref';
 }
 
-function wrapFuncref(instance: CModuleWASM.Instance, funcIndex: number): FuncrefWrapper {
-    let cache = funcrefCache.get(instance);
+function wrapFuncref(instance: CModuleWASM.Instance, funcIndex: number): WasmFunctionExport {
+    const bindings = getNativeBindings();
+    let cache = bindings.functions.get(instance);
     if (!cache) {
         cache = new Map();
-        funcrefCache.set(instance, cache);
+        bindings.functions.set(instance, cache);
     }
     const cached = cache.get(funcIndex);
     if (cached) return cached;
-    const fn = ((...args: CModuleWASM.WasmFunctionArgument[]) =>
-        wrapWasmError(() => instance.callByIndex(funcIndex, ...args))) as FuncrefWrapper;
-    Object.defineProperty(fn, FUNCREF_INDEX, { value: funcIndex, enumerable: false });
-    Object.defineProperty(fn, FUNCREF_INSTANCE, { value: instance, enumerable: false });
+    const fn = (...args: CModuleWASM.WasmFunctionArgument[]) =>
+        wrapWasmError(() => instance.callByIndex(funcIndex, ...args));
+    registerNativeExport(fn, 'function', instance, funcIndex);
     cache.set(funcIndex, fn);
     return fn;
 }
 
-function isFuncrefWrapper(v: unknown): v is FuncrefWrapper {
-    return typeof v === 'function' && typeof (v as FuncrefWrapper)[FUNCREF_INDEX] === 'number';
+function funcrefBacking(value: unknown): NativeExternBinding | undefined {
+    const binding = nativeExternBinding(value);
+    return binding?.kind === 'function' && 'instance' in binding ? binding : undefined;
 }
 
 class CompileError extends Error {
@@ -345,6 +371,7 @@ class Memory {
         this._instance = createMemoryOwner(initial, maximum);
         this._index = 0;
         this._maxPages = maximum;
+        registerNativeExport(this, 'memory', this._instance, 0);
     }
 
     get buffer(): ArrayBuffer {
@@ -406,6 +433,25 @@ class Table {
         this._element = element;
         this._maxSize = maximum;
         this._array = this._instance ? [] : new Array(initial).fill(null);
+        if (this._instance) {
+            registerNativeExport(this, 'table', this._instance, 0);
+        } else {
+            getNativeBindings().externs.set(this, {
+                kind: 'table',
+                read: () => ({
+                    element: 'funcref',
+                    initial: this._array.length,
+                    maximum: this._maxSize,
+                    values: this._array,
+                }),
+                bind: (instance, index) => {
+                    this._instance = instance;
+                    this._index = index;
+                    this._array = [];
+                    registerNativeExport(this, 'table', instance, index);
+                },
+            });
+        }
     }
 
     get length(): number {
@@ -448,11 +494,11 @@ class Table {
                 /* Only a wasm funcref may be stored. Without this check the C
                  * layer's JS_ToUint32 turns any other value into 0 and silently
                  * aliases the slot to function index 0. */
-                if (!isFuncrefWrapper(value)
-                    || value[FUNCREF_INSTANCE] !== instance) {
+                const backing = funcrefBacking(value);
+                if (!backing || backing.instance !== instance) {
                     throw new TypeError('Argument 1 must be null or a WebAssembly function');
                 }
-                toStore = value[FUNCREF_INDEX] as unknown as CModuleWASM.WasmTableValue;
+                toStore = backing.index;
             }
             wrapWasmError(() => instance.tableSetAt(this._index, tableIndex, toStore));
             return;
@@ -460,7 +506,7 @@ class Table {
         if (tableIndex >= this._array.length) {
             throw new RangeError('index out of bounds');
         }
-        if (isFuncrefElement(this._element) && value !== null && !isFuncrefWrapper(value)) {
+        if (isFuncrefElement(this._element) && value !== null && !funcrefBacking(value)) {
             throw new TypeError('Argument 1 must be null or a WebAssembly function');
         }
         this._array[tableIndex] = value;
@@ -471,15 +517,13 @@ class Table {
         const initialValue = arguments.length < 2 ? null : init;
         const instance = this._instance;
         if (instance) {
-            if (isFuncrefElement(this._element) && initialValue !== null
-                && (!isFuncrefWrapper(initialValue)
-                    || initialValue[FUNCREF_INSTANCE] !== instance)) {
-                throw new TypeError('Argument 1 must be null or a WebAssembly function');
-            }
             let toStore = initialValue;
             if (isFuncrefElement(this._element) && initialValue !== null) {
-                const refIndex = (initialValue as FuncrefWrapper)[FUNCREF_INDEX];
-                toStore = refIndex;
+                const backing = funcrefBacking(initialValue);
+                if (!backing || backing.instance !== instance) {
+                    throw new TypeError('Argument 1 must be null or a WebAssembly function');
+                }
+                toStore = backing.index;
             }
             const grown = wrapWasmError(() => instance.tableGrowAt(this._index, count, toStore));
             /* WAMR reports refusal as -1; the JS API specifies a RangeError. */
@@ -492,7 +536,7 @@ class Table {
             throw new RangeError('failed to grow table');
         }
         if (newLength > MAX_TABLE_ELEMENTS) throw new RangeError('failed to grow table');
-        if (isFuncrefElement(this._element) && initialValue !== null && !isFuncrefWrapper(initialValue)) {
+        if (isFuncrefElement(this._element) && initialValue !== null && !funcrefBacking(initialValue)) {
             throw new TypeError('Argument 1 must be null or a WebAssembly function');
         }
         for (let i = 0; i < count; i++) {
@@ -545,6 +589,7 @@ class Global {
         this._index = 0;
         this._type = descriptor.value;
         this._mutable = descriptor.mutable;
+        registerNativeExport(this, 'global', this._instance, 0);
     }
 
     get value(): CModuleWASM.WasmGlobalValue {
@@ -616,11 +661,7 @@ class Instance {
             functionDescs.length > 0 ? { functions: functionDescs } : undefined,
         ));
         for (const binding of pendingBindings) {
-            binding.owner._instance = this._instance;
-            binding.owner._index = binding.index;
-            if (binding.kind === 'table') {
-                (binding.owner as Table)._array = [];
-            }
+            binding.bind(this._instance, binding.index);
         }
         this._exports = createExports(this._instance, nativeModule);
         Object.freeze(this._exports);
@@ -642,12 +683,10 @@ function resolveImportObject(
     const imports = nativeModule.imports();
     const functionDescs: CModuleWASM.ImportFunctionDescriptor[] = [];
     const globalDescs: CModuleWASM.GlobalImportDescriptor[] = [];
-    const memoryDescs: ({ module: string; name: string; memory: Memory; owner: Memory }
-        & Partial<CModuleWASM.MemoryImportDescriptor>)[] = [];
-    const tableDescs: ({ module: string; name: string; table: Table; owner: Table }
-        & Partial<CModuleWASM.TableImportDescriptor>)[] = [];
+    const memoryDescs: CModuleWASM.MemoryImportDescriptor[] = [];
+    const tableDescs: CModuleWASM.TableImportDescriptor[] = [];
     const pendingBindings: PendingExternBinding[] = [];
-    const standaloneImports = new WeakMap<object, { kind: ExternKind; index: number }>();
+    const standaloneImports = new WeakMap<object, number>();
     let wasiSet = false;
 
     for (const imp of imports) {
@@ -668,6 +707,10 @@ function resolveImportObject(
             );
         }
 
+        const backing = nativeExternBinding(value);
+        if (backing && backing.kind !== imp.kind) {
+            throw new LinkError('WebAssembly extern kind mismatch');
+        }
         switch (imp.kind) {
             case 'function':
                 if (typeof value !== 'function') {
@@ -679,28 +722,30 @@ function resolveImportObject(
                     module: imp.module,
                     name: imp.name,
                     func: value as CModuleWASM.ImportFunctionDescriptor['func'],
-                    ...(isFuncrefWrapper(value) ? {
-                        provider: value[FUNCREF_INSTANCE],
-                        sourceIndex: value[FUNCREF_INDEX],
+                    ...(backing && 'instance' in backing ? {
+                        provider: backing.instance,
+                        sourceIndex: backing.index,
                         owner: value,
                     } : {}),
                 });
                 break;
             case 'global':
-                if (value instanceof Global) {
-                    const binding = externImportBinding(
-                        value, 'global', imp.externIndex, standaloneImports,
-                    );
+                if (backing && 'instance' in backing) {
+                    const info = backing.instance.globalInfoAt(backing.index);
+                    const type = info.type;
+                    if (type !== 'i32' && type !== 'i64' && type !== 'f32' && type !== 'f64') {
+                        throw new LinkError(`Unsupported WebAssembly.Global import type '${type}'`);
+                    }
                     globalDescs.push({
                         module: imp.module,
                         name: imp.name,
-                        value: toGlobalImportValue(value.value),
-                        type: value._type as CModuleWASM.GlobalImportDescriptor['type'],
-                        mutable: value._mutable,
+                        value: toGlobalImportValue(backing.instance.getGlobalAt(backing.index)),
+                        type,
+                        mutable: info.mutable,
                         owner: value,
-                        ...binding.descriptor,
+                        provider: backing.instance,
+                        sourceIndex: backing.index,
                     });
-                    if (binding.pending) pendingBindings.push(binding.pending);
                 } else {
                     globalDescs.push({
                         module: imp.module,
@@ -712,43 +757,58 @@ function resolveImportObject(
                 }
                 break;
             case 'memory':
-                if (!(value instanceof Memory)) {
+                if (!backing || !('instance' in backing)) {
                     throw new LinkError(
                         `import object field '${imp.module}.${imp.name}' is not a WebAssembly.Memory`
                     );
                 }
                 {
-                    const { descriptor, pending } = externImportBinding(
-                        value, 'memory', imp.externIndex, standaloneImports,
-                    );
+                    const info = backing.instance.memoryInfoAt(backing.index);
                     memoryDescs.push({
                         module: imp.module,
                         name: imp.name,
-                        memory: value,
+                        initial: info.currentPages,
+                        maximum: info.maximumPages,
                         owner: value,
-                        ...descriptor,
+                        provider: backing.instance,
+                        sourceIndex: backing.index,
                     });
-                    if (pending) pendingBindings.push(pending);
                 }
                 break;
             case 'table':
-                if (!(value instanceof Table)) {
+                if (!backing || backing.kind !== 'table') {
                     throw new LinkError(
                         `import object field '${imp.module}.${imp.name}' is not a WebAssembly.Table`
                     );
                 }
                 {
-                    const { descriptor, pending } = externImportBinding(
-                        value, 'table', imp.externIndex, standaloneImports,
-                    );
-                    tableDescs.push({
-                        module: imp.module,
-                        name: imp.name,
-                        table: value,
-                        owner: value,
-                        ...descriptor,
-                    });
-                    if (pending) pendingBindings.push(pending);
+                    if ('instance' in backing) {
+                        const info = backing.instance.tableInfoAt(backing.index);
+                        tableDescs.push({
+                            module: imp.module,
+                            name: imp.name,
+                            element: info.element === 'unknown' ? 'funcref' : info.element,
+                            initial: info.cur_size,
+                            maximum: info.max_size,
+                            owner: value,
+                            provider: backing.instance,
+                            sourceIndex: backing.index,
+                        });
+                    } else {
+                        const owner = value as object;
+                        const firstIndex = standaloneImports.get(owner);
+                        tableDescs.push({
+                            module: imp.module,
+                            name: imp.name,
+                            ...backing.read(),
+                            owner,
+                            ...(firstIndex === undefined ? {} : { sourceImportIndex: firstIndex }),
+                        });
+                        if (firstIndex === undefined) {
+                            standaloneImports.set(owner, imp.externIndex);
+                            pendingBindings.push({ index: imp.externIndex, bind: backing.bind });
+                        }
+                    }
                 }
                 break;
         }
@@ -758,55 +818,12 @@ function resolveImportObject(
         wrapWasmError(() => nativeModule.resolveGlobals(globalDescs));
     }
     if (memoryDescs.length > 0) {
-        wrapWasmError(() => nativeModule.resolveMemories(memoryDescs.map(e => ({
-            ...e,
-            initial: e.memory.buffer.byteLength / 65536,
-            maximum: e.memory._maxPages,
-        }))));
+        wrapWasmError(() => nativeModule.resolveMemories(memoryDescs));
     }
     if (tableDescs.length > 0) {
-        wrapWasmError(() => nativeModule.resolveTables(tableDescs.map(e => ({
-            ...e,
-            element: isFuncrefElement(e.table._element) ? 'funcref' : 'externref',
-            initial: e.table.length,
-            maximum: e.table._maxSize,
-            values: e.table._instance ? undefined : e.table._array,
-        }))));
+        wrapWasmError(() => nativeModule.resolveTables(tableDescs));
     }
     return { pendingBindings, functionDescs };
-}
-
-function externImportBinding(
-    owner: Memory | Table | Global,
-    kind: 'memory' | 'table' | 'global',
-    importIndex: number,
-    standaloneImports: WeakMap<object, { kind: ExternKind; index: number }>,
-): {
-    descriptor: {
-        provider?: CModuleWASM.Instance;
-        sourceIndex?: number;
-        sourceImportIndex?: number;
-    };
-    pending?: PendingExternBinding;
-} {
-    if (owner._instance) {
-        return {
-            descriptor: {
-                provider: owner._instance,
-                sourceIndex: owner._index,
-            },
-        };
-    }
-    const first = standaloneImports.get(owner);
-    if (first) {
-        if (first.kind !== kind) throw new LinkError('WebAssembly extern kind mismatch');
-        return { descriptor: { sourceImportIndex: first.index } };
-    }
-    standaloneImports.set(owner, { kind, index: importIndex });
-    return {
-        descriptor: {},
-        pending: { kind, index: importIndex, owner },
-    };
 }
 
 function inferGlobalType(value: unknown): 'i32' | 'i64' | 'f32' | 'f64' {
@@ -865,7 +882,7 @@ function createExports(
                  * tables; treat it as funcref like the cts compiler does. */
                 table._element = info.element === 'unknown' ? 'funcref' : info.element;
                 table._array = [];
-                table._maxSize = info.max_size || undefined;
+                table._maxSize = info.max_size;
                 exported = table;
                 break;
             }
@@ -880,6 +897,7 @@ function createExports(
                 break;
             }
         }
+        registerNativeExport(exported!, exp.kind, instance, exp.externIndex);
         cache.set(key, exported!);
         result[exp.name] = exported!;
     }
