@@ -4,6 +4,7 @@ import type { OutgoingHttpHeader, OutgoingHttpHeaders } from '../http/types';
 import { Socket, type TcpNetConnectOpts } from '../net';
 import { type TLSSocket, type TlsOptions, connect as tlsConnect } from '../tls';
 import { arrayBufferBackedBytes, viewToUint8Array } from './buffer';
+import { createAbortError } from './errors';
 import { normalizeErrnoError } from './errno';
 import {
     buildNodeUrl,
@@ -238,14 +239,6 @@ export function initClientRequestState(self: ClientRequestState, cb?: ClientResp
     self._streamErrored = false;
     self._transport = null;
     self._transportCleanup = null;
-}
-
-/** Node's AbortError for a signal-cancelled request. */
-function createAbortError(): Error {
-    return Object.assign(new Error('The operation was aborted'), {
-        name: 'AbortError',
-        code: 'ABORT_ERR',
-    });
 }
 
 export function emitRequestClose<TRequest extends ClientRequestState>(request: TRequest): void {
