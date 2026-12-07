@@ -793,7 +793,7 @@ function resolveImportObject(
                             name: imp.name,
                             element: info.element === 'unknown' ? 'funcref' : info.element,
                             initial: info.cur_size,
-                            maximum: info.max_size,
+                            maximum: info.maximum,
                             owner: value,
                             provider: backing.instance,
                             sourceIndex: backing.index,
@@ -886,7 +886,7 @@ function createExports(
                  * tables; treat it as funcref like the cts compiler does. */
                 table._element = info.element === 'unknown' ? 'funcref' : info.element;
                 table._array = [];
-                table._maxSize = info.max_size;
+                table._maxSize = info.maximum;
                 exported = table;
                 break;
             }
