@@ -10,6 +10,7 @@ import { Stream } from './base';
 import { Readable } from './readable';
 import { Duplex } from './duplex';
 import { createDestroyedError, isReadableLike, isWritableLike } from './_shared';
+import { createAbortError } from '../_internal/errors';
 import type { Writable } from './writable';
 import type { DuplexOptions, ReadableOptions } from './types';
 
@@ -66,15 +67,6 @@ export function isWritable(stream: unknown): boolean | null {
         return Reflect.get(controller, '_state') === 'writable';
     }
     return null;
-}
-
-function createAbortError(reason?: unknown): Error & { code: string; cause?: unknown } {
-    const error: Error & { code: string; cause?: unknown } = Object.assign(new Error('The operation was aborted'), {
-        name: 'AbortError',
-        code: 'ABORT_ERR',
-    });
-    if (reason !== undefined) error.cause = reason;
-    return error;
 }
 
 export function destroy(stream: unknown, error?: Error | null): void {

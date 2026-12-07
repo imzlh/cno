@@ -26,6 +26,15 @@ export function withCode<E extends Error>(error: E, code: string): E & { code: s
     return err;
 }
 
+export function createAbortError(reason?: unknown): Error & { code: string; cause?: unknown } {
+    const err: Error & { code: string; cause?: unknown } = Object.assign(new Error('The operation was aborted'), {
+        name: 'AbortError',
+        code: 'ABORT_ERR',
+    });
+    if (reason !== undefined) err.cause = reason;
+    return err;
+}
+
 export function addNumericSeparator(value: string): string {
     let result = '';
     let index = value.length;

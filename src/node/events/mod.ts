@@ -4,7 +4,7 @@
  */
 
 import { getCtsBridge } from '../_internal/cts-bridge';
-import { describeReceivedInstance } from '../_internal/errors';
+import { createAbortError, describeReceivedInstance } from '../_internal/errors';
 import { flattenPrototype } from '../_internal/prototype';
 
 const console = import.meta.use('console');
@@ -111,15 +111,6 @@ export interface EventEmitterAsyncResourceOptions extends EventEmitterOptions {
     name?: string;
     triggerAsyncId?: number;
     requireManualDestroy?: boolean;
-}
-
-function createAbortError(reason?: unknown): Error & { code: string; cause?: unknown } {
-    const err: Error & { code: string; cause?: unknown } = Object.assign(new Error('The operation was aborted'), {
-        name: 'AbortError',
-        code: 'ABORT_ERR',
-    });
-    if (reason !== undefined) err.cause = reason;
-    return err;
 }
 
 const MAX_WATERMARK = Number.MAX_SAFE_INTEGER;
