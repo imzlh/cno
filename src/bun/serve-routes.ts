@@ -106,54 +106,38 @@ interface CompiledPattern extends RoutePatternData {
     readonly route: CompiledRoute;
 }
 
-interface FinalizableResponseState {
-    finish(): void;
-}
-
-class SnapshotBudget {
-    private reserved = 0;
-
-    reserve(bytes: number): void {
-        if (!Number.isSafeInteger(bytes) || bytes < 0) throw new RangeError('invalid static snapshot reservation');
-        if (this.reserved + bytes > MAX_STATIC_SNAPSHOT_BYTES) {
-            throw new RangeError(
-                'Bun.serve: static route tables exceed 32 MiB of cached response bodies; use route handlers instead.',
-            );
-        }
-        this.reserved += bytes;
-    }
-
-    release(bytes: number): void {
-        this.reserved = Math.max(0, this.reserved - bytes);
-    }
-}
-
-const snapshotBudget = new SnapshotBudget();
 const staticResponseFinalizer = typeof FinalizationRegistry === 'function'
-    ? new FinalizationRegistry<FinalizableResponseState>(state => state.finish())
+    ? new FinalizationRegistry<StaticResponseState>(state => state.finish())
     : undefined;
 
 class SnapshotReservation {
+    private static reserved = 0;
     private held = 0;
     private released = false;
 
     reserve(bytes: number): void {
         if (this.released) throw new Error('Bun.serve: static snapshot was disposed.');
-        snapshotBudget.reserve(bytes);
+        if (!Number.isSafeInteger(bytes) || bytes < 0) throw new RangeError('invalid static snapshot reservation');
+        if (SnapshotReservation.reserved + bytes > MAX_STATIC_SNAPSHOT_BYTES) {
+            throw new RangeError(
+                'Bun.serve: static route tables exceed 32 MiB of cached response bodies; use route handlers instead.',
+            );
+        }
+        SnapshotReservation.reserved += bytes;
         this.held += bytes;
     }
 
     release(bytes: number): void {
         if (bytes <= 0) return;
         const amount = Math.min(bytes, this.held);
-        snapshotBudget.release(amount);
+        SnapshotReservation.reserved = Math.max(0, SnapshotReservation.reserved - amount);
         this.held -= amount;
     }
 
     releaseAll(): void {
         if (this.released) return;
         this.released = true;
-        snapshotBudget.release(this.held);
+        SnapshotReservation.reserved = Math.max(0, SnapshotReservation.reserved - this.held);
         this.held = 0;
     }
 }
@@ -232,7 +216,7 @@ async function readStaticBody(
     return bytes.subarray(0, size);
 }
 
-class StaticResponseState implements FinalizableResponseState {
+class StaticResponseState {
     private offset = 0;
     private finished = false;
     private finalizerToken: object | undefined;
@@ -281,25 +265,6 @@ class StaticResponseState implements FinalizableResponseState {
             controller.error(error);
         }
     }
-}
-
-function snapshotResponseStream(
-    snapshot: Uint8Array<ArrayBuffer>,
-    onDone: () => void,
-): { stream: ReadableStream<Uint8Array<ArrayBuffer>>; state: StaticResponseState } {
-    // Finalization tracks the stream, not its Response wrapper: a caller may
-    // keep reading response.body after the Response itself becomes unreachable.
-    const state = new StaticResponseState(snapshot, onDone);
-
-    const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
-        pull(controller) {
-            state.pull(controller);
-        },
-        cancel() {
-            state.finish();
-        },
-    });
-    return { stream, state };
 }
 
 interface StaticTargetInit {
@@ -351,25 +316,34 @@ function compileSnapshotTarget(
             // HEAD preserves the static status/headers without allocating a
             // throwaway copy that the HTTP host would discard immediately.
             if (request.method === 'HEAD') return new Response(null, init);
-            const responseState = snapshotResponseStream(bytes, () => {
+            const state = new StaticResponseState(bytes, () => {
                 activeRequests--;
                 release();
             });
+            const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+                pull(controller) {
+                    state.pull(controller);
+                },
+                cancel() {
+                    state.finish();
+                },
+            });
             let response: Response;
             try {
-                response = new Response(responseState.stream, init);
+                response = new Response(stream, init);
             } catch (error) {
                 // `finish()` owns the active-request decrement on this path.
                 streamOwned = true;
-                responseState.state.finish();
+                state.finish();
                 throw error;
             }
             // Keep the snapshot alive until the response body is consumed or
             // cancelled, including when reload()/stop() replaced the table.
+            // Track the stream because callers can retain it without its Response.
             if (staticResponseFinalizer) {
                 const finalizerToken = {};
-                responseState.state.setFinalizerToken(finalizerToken);
-                staticResponseFinalizer.register(responseState.stream, responseState.state, finalizerToken);
+                state.setFinalizerToken(finalizerToken);
+                staticResponseFinalizer.register(stream, state, finalizerToken);
             }
             streamOwned = true;
             return response;
