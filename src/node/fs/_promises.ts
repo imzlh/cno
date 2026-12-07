@@ -366,13 +366,13 @@ export async function statfs(path: PathLike, options?: { bigint?: boolean }): Pr
  * Node's FileHandle carries four stream/iterator members that cannot live in
  * utils.ts (streams.ts imports it, so building a ReadStream there would close an
  * import cycle). A handle stream owns the handle and closes it on 'close';
- * `readableWebStream` leaves it open and refuses a second call.
+ * `readableWebStream` leaves it open by default and refuses a second call.
  */
 type ReadLinesResult = AsyncIterableIterator<string> & { close(): void };
 interface FileHandleStreams {
     createReadStream(options?: ReadStreamOptions): ReadStream;
     createWriteStream(options?: WriteStreamOptions): WriteStream;
-    readableWebStream(): ReadableStream<Uint8Array>;
+    readableWebStream(options?: { autoClose?: boolean }): ReadableStream<Uint8Array>;
     readLines(options?: Record<string, unknown>): ReadLinesResult;
 }
 
@@ -387,20 +387,34 @@ function attachHandleStreams(handle: ReturnType<typeof createFileHandle>): OpenF
         createWriteStream(options?: WriteStreamOptions) {
             return createWriteStreamFromHandle(handle, options);
         },
-        readableWebStream(): ReadableStream<Uint8Array> {
+        readableWebStream(options: { autoClose?: boolean } = {}): ReadableStream<Uint8Array> {
             if (webStreamTaken) {
                 throw withCode(new Error('The FileHandle is already being read'), 'ERR_INVALID_STATE');
             }
             webStreamTaken = true;
+            if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+                throw withCode(new TypeError('The "options" argument must be of type object.'), 'ERR_INVALID_ARG_TYPE');
+            }
+            const { autoClose = false } = options;
+            if (typeof autoClose !== 'boolean') {
+                throw withCode(new TypeError('The "options.autoClose" property must be of type boolean.'), 'ERR_INVALID_ARG_TYPE');
+            }
+            let cancelled = false;
             return new ReadableStream<Uint8Array>({
                 async pull(controller) {
                     const buffer = new Uint8Array(64 * 1024);
                     const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+                    if (cancelled) return;
                     if (!bytesRead) {
                         controller.close();
+                        if (autoClose) await handle.close();
                         return;
                     }
                     controller.enqueue(buffer.subarray(0, bytesRead));
+                },
+                cancel() {
+                    cancelled = true;
+                    if (autoClose) return handle.close();
                 },
             });
         },
