@@ -5,6 +5,7 @@
 import { toErrnoException } from '../_internal/errno';
 import { describeReceived } from '../_internal/errors';
 import { errnoCode, errnoName, errorCode } from '../../utils/errno';
+import { isIPv4 } from '../../utils/ip';
 
 const dns = import.meta.use('dns');
 const timers = import.meta.use('timers');
@@ -185,6 +186,16 @@ export function validateHostname(hostname: unknown): asserts hostname is string 
     }
 }
 
+export function normalizeLookupHostname(hostname: unknown): string {
+    if (hostname && typeof hostname !== 'string') {
+        throw invalidArgType(`The "hostname" argument must be of type string. Received type ${typeof hostname} (${String(hostname)})`);
+    }
+    if (typeof hostname === 'string' && hostname.includes('\0')) {
+        throw invalidArgValue('The "hostname" argument must be a string without null bytes');
+    }
+    return typeof hostname === 'string' ? hostname : '';
+}
+
 export function normalizeLookupFamily(family: unknown, allowNames = false): 0 | 4 | 6 {
     if (allowNames && family === 'IPv4') return 4;
     if (allowNames && family === 'IPv6') return 6;
@@ -288,15 +299,6 @@ function outOfRange(name: string, value: unknown): RangeError & { code: string }
         new RangeError(`The value of "${name}" is out of range. Received ${String(value)}`),
         { code: 'ERR_OUT_OF_RANGE' },
     );
-}
-
-function isIPv4(host: string): boolean {
-    const parts = host.split('.');
-    return parts.length === 4 && parts.every((part) => {
-        if (!/^\d+$/.test(part)) return false;
-        const value = Number(part);
-        return value >= 0 && value <= 255 && String(value) === part;
-    });
 }
 
 function isIPv6(host: string): boolean {

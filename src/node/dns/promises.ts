@@ -18,6 +18,7 @@ import {
     getDefaultResultOrder,
     getDefaultServers,
     normalizeLookupError,
+    normalizeLookupHostname,
     normalizeLookupOptions,
     normalizeLookupServiceError,
     normalizeLookupServicePort,
@@ -59,28 +60,17 @@ function typed<T extends Rrtype>(hostname: unknown, rrtype: T, source: QuerySour
 }
 
 export function lookup(hostname: string, options?: LookupOptions | number): Promise<LookupAddress | LookupAddress[]> {
-    if (hostname && typeof hostname !== 'string') {
-        throw Object.assign(
-            new TypeError(`The "hostname" argument must be of type string. Received type ${typeof hostname} (${String(hostname)})`),
-            { code: 'ERR_INVALID_ARG_TYPE' },
-        );
-    }
-    if (typeof hostname === 'string' && hostname.includes('\0')) {
-        throw Object.assign(
-            new TypeError('The "hostname" argument must be a string without null bytes'),
-            { code: 'ERR_INVALID_ARG_VALUE' },
-        );
-    }
+    const lookupHostname = normalizeLookupHostname(hostname);
     const normalized = normalizeLookupOptions(options, getDefaultResultOrder());
-    if (!hostname) {
+    if (!lookupHostname) {
         return Promise.resolve(normalized.all ? [] : { address: null, family: normalized.family === 6 ? 6 : 4 });
     }
-    const matchedFamily = getAddressFamily(hostname);
+    const matchedFamily = getAddressFamily(lookupHostname);
     if (matchedFamily !== 0) {
-        const result = { address: hostname, family: matchedFamily };
+        const result = { address: lookupHostname, family: matchedFamily };
         return Promise.resolve(normalized.all ? [result] : result);
     }
-    return dns.resolve(hostname, {
+    return dns.resolve(lookupHostname, {
         family: normalized.family === 0 ? os.AF_UNSPEC : normalized.family === 4 ? os.AF_INET : os.AF_INET6,
         hints: normalized.hints,
     }).then(
@@ -88,10 +78,10 @@ export function lookup(hostname: string, options?: LookupOptions | number): Prom
             const ordered = orderLookupAddresses(addresses, normalized.order);
             if (normalized.all) return ordered.map(address => ({ address: address.ip, family: address.family }));
             const address = ordered[0];
-            if (!address) throw createDnsError('ENOTFOUND', 'getaddrinfo', hostname);
+            if (!address) throw createDnsError('ENOTFOUND', 'getaddrinfo', lookupHostname);
             return { address: address.ip, family: address.family };
         },
-        error => { throw normalizeLookupError(error, hostname); },
+        error => { throw normalizeLookupError(error, lookupHostname); },
     );
 }
 

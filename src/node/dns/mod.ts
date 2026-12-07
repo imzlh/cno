@@ -20,6 +20,7 @@ import {
     getDefaultResultOrder,
     getDefaultServers,
     normalizeLookupError,
+    normalizeLookupHostname,
     normalizeLookupOptions,
     normalizeLookupServiceError,
     normalizeLookupServicePort,
@@ -151,40 +152,23 @@ export function lookup(hostname: unknown, options?: unknown, callback?: unknown)
         callback = options;
         options = undefined;
     }
-    if (hostname && typeof hostname !== 'string') {
-        throw Object.assign(
-            new TypeError(`The "hostname" argument must be of type string. Received type ${typeof hostname} (${String(hostname)})`),
-            { code: 'ERR_INVALID_ARG_TYPE' },
-        );
-    }
-    if (typeof hostname === 'string' && hostname.includes('\0')) {
-        throw Object.assign(
-            new TypeError('The "hostname" argument must be a string without null bytes'),
-            { code: 'ERR_INVALID_ARG_VALUE' },
-        );
-    }
+    const lookupHostname = normalizeLookupHostname(hostname);
     assertCallback(callback);
     const normalized = normalizeLookupOptions(options, getDefaultResultOrder(), true);
 
-    if (!hostname) {
+    if (!lookupHostname) {
         if (normalized.all) deferCallback(callback, null, []);
         else deferCallback(callback, null, null, normalized.family === 6 ? 6 : 4);
         return;
     }
-    if (typeof hostname !== 'string') {
-        throw Object.assign(
-            new TypeError(`The "hostname" argument must be of type string. Received type ${typeof hostname} (${String(hostname)})`),
-            { code: 'ERR_INVALID_ARG_TYPE' },
-        );
-    }
-    const matchedFamily = getAddressFamily(hostname);
+    const matchedFamily = getAddressFamily(lookupHostname);
     if (matchedFamily !== 0) {
-        if (normalized.all) deferCallback(callback, null, [{ address: hostname, family: matchedFamily }]);
-        else deferCallback(callback, null, hostname, matchedFamily);
+        if (normalized.all) deferCallback(callback, null, [{ address: lookupHostname, family: matchedFamily }]);
+        else deferCallback(callback, null, lookupHostname, matchedFamily);
         return;
     }
 
-    dns.resolve(hostname, {
+    dns.resolve(lookupHostname, {
         family: normalized.family === 0 ? os.AF_UNSPEC : normalized.family === 4 ? os.AF_INET : os.AF_INET6,
         hints: normalized.hints,
     }).then(
@@ -195,10 +179,10 @@ export function lookup(hostname: unknown, options?: unknown, callback?: unknown)
                 return;
             }
             const address = ordered[0];
-            if (!address) callback(createDnsError(NOTFOUND, 'getaddrinfo', hostname));
+            if (!address) callback(createDnsError(NOTFOUND, 'getaddrinfo', lookupHostname));
             else callback(null, address.ip, address.family);
         },
-        error => callback(normalizeLookupError(error, hostname)),
+        error => callback(normalizeLookupError(error, lookupHostname)),
     );
 }
 
