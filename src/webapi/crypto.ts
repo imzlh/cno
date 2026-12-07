@@ -1,6 +1,7 @@
 import { DOMException } from "./events";
 import { errMsg } from "../utils/error";
 import { derivePbkdf2 } from "../utils/pbkdf2";
+import { encodeEcdsaDer } from "../utils/ecdsa";
 
 const crypto = import.meta.use('crypto');
 const algo = import.meta.use('algorithm');
@@ -305,33 +306,7 @@ function ecdsaRawToDer(raw: ArrayBuffer, coordLen: number): ArrayBuffer {
     if (u.length !== coordLen * 2) {
         throw new DOMException('Invalid ECDSA signature', 'OperationError');
     }
-    const encodeInt = (v: Uint8Array): Uint8Array => {
-        let z = 0;
-        while (z < v.length - 1 && v[z] === 0) z++;   // minimal encoding
-        const body = v.subarray(z);
-        const pad = (body[0] & 0x80) !== 0 ? 1 : 0;   // DER INTEGER is signed
-        const out = new Uint8Array(2 + pad + body.length);
-        out[0] = 0x02;
-        out[1] = pad + body.length;
-        out.set(body, 2 + pad);
-        return out;
-    };
-    const r = encodeInt(u.subarray(0, coordLen));
-    const s = encodeInt(u.subarray(coordLen));
-    const bodyLen = r.length + s.length;
-    // P-521 bodies exceed 127 bytes and need the long form.
-    const header = bodyLen < 0x80 ? 2 : 3;
-    const out = new Uint8Array(header + bodyLen);
-    out[0] = 0x30;
-    if (bodyLen < 0x80) {
-        out[1] = bodyLen;
-    } else {
-        out[1] = 0x81;
-        out[2] = bodyLen;
-    }
-    out.set(r, header);
-    out.set(s, header + r.length);
-    return out.buffer;
+    return encodeEcdsaDer(u);
 }
 
 function normalizeDeriveBitsLength(length: number | null, defaultLength: number | null): number {
