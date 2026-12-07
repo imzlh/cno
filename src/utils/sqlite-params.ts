@@ -13,22 +13,6 @@ export function scanSqlParameters(sql: string): SqlParameterInfo {
     let maxIndex = 0;
     let firstPositional: number | undefined;
 
-    const addParameter = (name: string | undefined, explicitIndex?: number) => {
-        if (explicitIndex !== undefined) {
-            maxIndex = Math.max(maxIndex, explicitIndex);
-            firstPositional ??= explicitIndex;
-            return;
-        }
-        if (name !== undefined) {
-            if (named.has(name)) return;
-            named.add(name);
-            maxIndex++;
-            return;
-        }
-        maxIndex++;
-        firstPositional ??= maxIndex;
-    };
-
     for (let index = 0; index < sql.length; index++) {
         const current = sql[index];
         const next = sql[index + 1];
@@ -61,11 +45,14 @@ export function scanSqlParameters(sql: string): SqlParameterInfo {
             let end = index + 1;
             while (/[0-9]/.test(sql[end] ?? '')) end++;
             if (end > index + 1) {
-                addParameter(undefined, Number(sql.slice(index + 1, end)));
-                index = end - 1;
+                const explicitIndex = Number(sql.slice(index + 1, end));
+                maxIndex = Math.max(maxIndex, explicitIndex);
+                firstPositional ??= explicitIndex;
             } else {
-                addParameter(undefined);
+                maxIndex++;
+                firstPositional ??= maxIndex;
             }
+            index = end - 1;
             continue;
         }
 
@@ -74,7 +61,10 @@ export function scanSqlParameters(sql: string): SqlParameterInfo {
             let end = index + 2;
             while (isNameChar(sql[end])) end++;
             const name = sql.slice(index, end);
-            addParameter(name);
+            if (!named.has(name)) {
+                named.add(name);
+                maxIndex++;
+            }
             index = end - 1;
         }
     }
