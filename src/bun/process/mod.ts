@@ -125,6 +125,15 @@ class SubprocessImpl {
         } else if (typeof options.stderr === 'number') this.#outputs[1] = options.stderr;
 
         const onExit = options.onExit;
+        const notifyExit = (exitCode: number | null, signalCode: BunSignal | null, error: unknown): void => {
+            if (!onExit) return;
+            try {
+                const result = Reflect.apply(onExit, this, [this, exitCode, signalCode, error]);
+                void Promise.resolve(result).catch(callbackFailure);
+            } catch (callbackError) {
+                callbackFailure(callbackError);
+            }
+        };
         this.#exited = native.wait().then((info) => {
             this.#finished = true;
             if (info.term_signal) {
@@ -135,46 +144,29 @@ class SubprocessImpl {
             }
             // libuv reports exit_status=0 for an asynchronously signalled process.
             const code = info.term_signal ? 128 + info.term_signal : this.#exitCode!;
-            if (onExit) {
-                try {
-                    const result = Reflect.apply(onExit, this, [this, this.#exitCode, this.#signalCode, undefined]);
-                    void Promise.resolve(result).catch(callbackFailure);
-                } catch (error) {
-                    callbackFailure(error);
-                }
-            }
+            notifyExit(this.#exitCode, this.#signalCode, undefined);
             return code;
         }, (error) => {
             this.#finished = true;
-            if (onExit) {
-                try {
-                    const result = Reflect.apply(onExit, this, [this, null, null, error]);
-                    void Promise.resolve(result).catch(callbackFailure);
-                } catch (callbackError) {
-                    callbackFailure(callbackError);
-                }
-            }
+            notifyExit(null, null, error);
             throw error;
         });
 
+        const kill = (): void => {
+            try { this.kill(options.killSignal); } catch (error) { callbackFailure(error); }
+        };
         let timeout: number | undefined;
         if (options.timeout !== undefined && options.timeout > 0) {
             const arm = (remaining: number): void => {
                 const step = Math.min(remaining, MAX_TIMER_DELAY);
                 timeout = timers.setTimeout(() => {
                     if (remaining > step) arm(remaining - step);
-                    else {
-                        try { this.kill(options.killSignal); } catch (error) { callbackFailure(error); }
-                    }
+                    else kill();
                 }, step);
             };
             arm(options.timeout);
         }
-        const abort = options.signal
-            ? () => {
-                try { this.kill(options.killSignal); } catch (error) { callbackFailure(error); }
-            }
-            : undefined;
+        const abort = options.signal ? kill : undefined;
         options.signal?.addEventListener('abort', abort!, { once: true });
         void this.#exited.finally(() => {
             if (timeout !== undefined) timers.clearTimeout(timeout);
@@ -182,9 +174,7 @@ class SubprocessImpl {
         }).catch(() => {});
 
         if (staticInput && nativeSink) {
-            void pipeInput(inputStream(options.stdin as StaticInput), nativeSink).catch(() => {
-                try { this.kill(options.killSignal); } catch (error) { callbackFailure(error); }
-            });
+            void pipeInput(inputStream(options.stdin as StaticInput), nativeSink).catch(kill);
         }
     }
 
