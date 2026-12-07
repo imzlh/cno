@@ -316,35 +316,27 @@ export class XMLHttpRequest extends EventTarget {
 
             this._handleResponse(response);
         };
+        const handleError = (): void => {
+            if (this._aborted) return;
+            if (netHook) {
+                invokeNetworkHookQuietly(() => {
+                    netHook.onFinished?.({ requestId: reqId, success: false, errorText: 'network error', timestamp: ts() });
+                });
+            }
+            this.readyState = XHR_DONE;
+            this._emit('error');
+            this._emit('loadend');
+        };
 
         if (this._async) {
-            curl.perform().then(handleDone).catch(() => {
-                if (this._aborted) return;
-                if (netHook) {
-                    invokeNetworkHookQuietly(() => {
-                        netHook.onFinished?.({ requestId: reqId, success: false, errorText: 'network error', timestamp: ts() });
-                    });
-                }
-                this.readyState = XHR_DONE;
-                this._emit('error');
-                this._emit('loadend');
-            }).finally(() => {
+            curl.perform().then(handleDone).catch(handleError).finally(() => {
                 this._releaseCurl(curl);
             });
         } else {
             try {
                 handleDone(curl.performSync());
             } catch {
-                if (!this._aborted) {
-                    if (netHook) {
-                        invokeNetworkHookQuietly(() => {
-                            netHook.onFinished?.({ requestId: reqId, success: false, errorText: 'network error', timestamp: ts() });
-                        });
-                    }
-                    this.readyState = XHR_DONE;
-                    this._emit('error');
-                    this._emit('loadend');
-                }
+                handleError();
             } finally {
                 this._curl = null;
             }
@@ -363,11 +355,7 @@ export class XMLHttpRequest extends EventTarget {
         bytes.set(result.body);
         this._setState(XHR_HEADERS_RECEIVED);
         this._applyBody(bytes, result.responseHeaders.find(([k]) => k.toLowerCase() === 'content-type')?.[1]);
-        this._setState(XHR_LOADING);
-        this._setState(XHR_DONE);
-        this._emit('progress');
-        this._emit('load');
-        this._emit('loadend');
+        this._finishResponse();
     }
 
     private _handleLocalResponse(response: LocalProtocolResponse): void {
@@ -380,11 +368,7 @@ export class XMLHttpRequest extends EventTarget {
         this._responseHeaderMap = null;
         this._setState(XHR_HEADERS_RECEIVED);
         this._applyBody(response.body, response.headers.get('content-type') ?? undefined);
-        this._setState(XHR_LOADING);
-        this._setState(XHR_DONE);
-        this._emit('progress');
-        this._emit('load');
-        this._emit('loadend');
+        this._finishResponse();
     }
 
     private _handleResponse(response: CModuleCURL.Response): void {
@@ -404,6 +388,10 @@ export class XMLHttpRequest extends EventTarget {
         const bytes = responseBodyToBytes(response.body);
         this._applyBody(bytes, this.getResponseHeader('content-type') ?? undefined);
 
+        this._finishResponse();
+    }
+
+    private _finishResponse(): void {
         this._setState(XHR_LOADING);
         this._setState(XHR_DONE);
         this._emit('progress');
