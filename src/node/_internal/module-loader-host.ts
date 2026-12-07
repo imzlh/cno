@@ -32,7 +32,7 @@ export function createModuleLoaderHost(): ModuleLoaderHost {
             },
         }),
         resolve(specifier, parent, paths, next): ModuleLoaderLocation {
-            if (paths === undefined || specifier.startsWith('.') || path.isAbsolute(specifier) ||
+            if (paths === undefined || path.isAbsolute(specifier) ||
                 /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(specifier)) return next(parent);
             if (!Array.isArray(paths)) {
                 throw Object.assign(new TypeError('The "options.paths" property must be an array'), { code: 'ERR_INVALID_ARG_TYPE' });
