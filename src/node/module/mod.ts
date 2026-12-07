@@ -76,7 +76,8 @@ export function createRequire(filename: string | URL): NodeJS.Require {
             { code: 'ERR_INVALID_ARG_VALUE' },
         );
     }
-    return makeRequire(parentPath);
+    const trailingSeparator = parentPath.endsWith('/') || (path.sep === '\\' && parentPath.endsWith('\\'));
+    return makeRequire(trailingSeparator ? join(parentPath, 'noop.js') : parentPath);
 }
 
 /**
