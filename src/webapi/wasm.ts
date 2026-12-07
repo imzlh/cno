@@ -658,11 +658,15 @@ class Instance {
             throw new TypeError('WebAssembly.Instance(): Argument 1 must be an object');
         }
         this._instance = wrapWasmError(() => nativeModule.instantiate(
-            functionDescs.length > 0 ? { functions: functionDescs } : undefined,
+            functionDescs.length > 0 || pendingBindings.length > 0 ? {
+                functions: functionDescs.length > 0 ? functionDescs : undefined,
+                beforeInitialize: pendingBindings.length > 0 ? instance => {
+                    for (const binding of pendingBindings) {
+                        binding.bind(instance, binding.index);
+                    }
+                } : undefined,
+            } : undefined,
         ));
-        for (const binding of pendingBindings) {
-            binding.bind(this._instance, binding.index);
-        }
         this._exports = createExports(this._instance, nativeModule);
         Object.freeze(this._exports);
     }
