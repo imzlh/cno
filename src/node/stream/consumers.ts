@@ -46,7 +46,7 @@ async function chunkToBuffer(chunk: unknown): Promise<Uint8Array> {
     return Buffer.from(String(chunk));
 }
 
-async function readAll(stream: Consumable): Promise<InstanceType<typeof Buffer>> {
+export async function buffer(stream: Consumable): Promise<InstanceType<typeof Buffer>> {
     if (isNodeReadableStream(stream) && !isReadableStream(stream)) {
         return await new Promise<InstanceType<typeof Buffer>>((resolve, reject) => {
             const chunks: Uint8Array[] = [];
@@ -102,24 +102,20 @@ async function readAll(stream: Consumable): Promise<InstanceType<typeof Buffer>>
     return Buffer.concat(chunks);
 }
 
-export async function buffer(stream: Consumable): Promise<InstanceType<typeof Buffer>> {
-    return await readAll(stream);
-}
-
 export async function bytes(stream: Consumable): Promise<Uint8Array> {
-    const data = await readAll(stream);
+    const data = await buffer(stream);
     const result = new Uint8Array(data.byteLength);
     result.set(data);
     return result;
 }
 
 export async function arrayBuffer(stream: Consumable): Promise<ArrayBuffer> {
-    const data = await readAll(stream);
+    const data = await buffer(stream);
     return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
 }
 
 export async function text(stream: Consumable): Promise<string> {
-    return engine.decodeString(await readAll(stream));
+    return engine.decodeString(await buffer(stream));
 }
 
 export async function json(stream: Consumable): Promise<unknown> {
@@ -128,7 +124,7 @@ export async function json(stream: Consumable): Promise<unknown> {
 
 export async function blob(stream: Consumable): Promise<Blob> {
     if (!Blob) throw new Error('Blob is not available in this runtime');
-    return new Blob([await readAll(stream)]);
+    return new Blob([await buffer(stream)]);
 }
 
 export default {
