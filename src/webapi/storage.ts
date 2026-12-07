@@ -1,3 +1,4 @@
+import { getEnv } from "../utils/env";
 import { ensureDirectorySync } from "../utils/fs-path";
 import { dirname, join } from "../utils/path";
 import { DOMException, StorageEvent } from "./events";
@@ -526,17 +527,13 @@ class Storage {
     }
 }
 
-const storageProxyCache = new WeakMap<Storage, Storage>();
 const storageInternalProps = new Set(['db', 'options', 'eventListeners', 'stmtCache', '_initialized']);
 
 const isHiddenStorageProp = (prop: PropertyKey): prop is string =>
     typeof prop === 'string' && storageInternalProps.has(prop);
 
 function createStorageProxy(storage: Storage): Storage {
-    const cached = storageProxyCache.get(storage);
-    if (cached) return cached;
-
-    const proxy = new Proxy(storage, {
+    return new Proxy(storage, {
         get(target, prop, receiver) {
             if (typeof prop === 'string' && (isHiddenStorageProp(prop) || !(prop in target))) {
                 const value = target.getItem(prop);
@@ -586,9 +583,6 @@ function createStorageProxy(storage: Storage): Storage {
             return { value, writable: true, enumerable: true, configurable: true };
         }
     });
-
-    storageProxyCache.set(storage, proxy);
-    return proxy;
 }
 
 // Storage Manager
@@ -603,23 +597,16 @@ class StorageManager {
         }
 
         const storagePath = path || this.getDefaultPath(name);
-        const storage = new Storage({
+        const storage = createStorageProxy(new Storage({
             path: storagePath,
             name,
-        });
+        }));
 
         this.storages.set(name, storage);
         return storage;
     }
 
     private getDefaultPath(name: string): string {
-        const getEnv = (env: string): string => {
-            try {
-                return os.getenv(env) || '';
-            } catch {
-                return '';
-            }
-        };
         const writableRoot = (dir: string): boolean => {
             if (!dir) return false;
             const probe = join(dir, `.cno-storage-probe-${os.pid}`);
@@ -648,14 +635,14 @@ const storageManager = new StorageManager();
  * Get localStorage instance (persistent)
  */
 export function getLocalStorage(path?: string): Storage {
-    return createStorageProxy(storageManager.getStorage('localStorage', path));
+    return storageManager.getStorage('localStorage', path);
 }
 
 /**
  * Get sessionStorage instance (persistent, but typically cleared)
  */
 export function getSessionStorage(path?: string): Storage {
-    return createStorageProxy(storageManager.getStorage('sessionStorage', path));
+    return storageManager.getStorage('sessionStorage', path);
 }
 
 /**
