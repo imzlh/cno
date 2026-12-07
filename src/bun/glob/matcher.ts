@@ -113,36 +113,27 @@ function expandSequence(body: string): string[] | null {
     if (pieces.length !== 2 && pieces.length !== 3) return null;
     const [first = '', last = '', rawStep] = pieces;
 
-    if (/^[+-]?\d+$/.test(first) && /^[+-]?\d+$/.test(last)) {
-        const start = Number(first);
-        const end = Number(last);
-        let step = rawStep === undefined ? (start <= end ? 1 : -1) : Number(rawStep);
-        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || !Number.isSafeInteger(step) || step === 0) {
-            return null;
-        }
-        if (start < end && step < 0) step = -step;
-        if (start > end && step > 0) step = -step;
-        const width = Math.max(paddingWidth(first), paddingWidth(last));
-        const output: string[] = [];
-        for (let value = start; step > 0 ? value <= end : value >= end; value += step) {
-            output.push(formatRangeNumber(value, width));
-            if (output.length > MAX_BRACE_EXPANSIONS) throw new RangeError('Glob brace expansion is too large');
-        }
-        return output;
+    const numeric = /^[+-]?\d+$/.test(first) && /^[+-]?\d+$/.test(last);
+    let start: number, end: number;
+    if (numeric) {
+        start = Number(first);
+        end = Number(last);
+    } else {
+        const firstPoints = Array.from(first);
+        const lastPoints = Array.from(last);
+        if (firstPoints.length !== 1 || lastPoints.length !== 1) return null;
+        start = firstPoints[0].codePointAt(0)!;
+        end = lastPoints[0].codePointAt(0)!;
     }
-
-    const firstPoints = Array.from(first);
-    const lastPoints = Array.from(last);
-    if (firstPoints.length !== 1 || lastPoints.length !== 1) return null;
-    const start = firstPoints[0].codePointAt(0)!;
-    const end = lastPoints[0].codePointAt(0)!;
     let step = rawStep === undefined ? (start <= end ? 1 : -1) : Number(rawStep);
-    if (!Number.isSafeInteger(step) || step === 0) return null;
+    if (numeric && (!Number.isSafeInteger(start) || !Number.isSafeInteger(end))
+        || !Number.isSafeInteger(step) || step === 0) return null;
     if (start < end && step < 0) step = -step;
     if (start > end && step > 0) step = -step;
+    const width = numeric ? Math.max(paddingWidth(first), paddingWidth(last)) : 0;
     const output: string[] = [];
     for (let value = start; step > 0 ? value <= end : value >= end; value += step) {
-        output.push(String.fromCodePoint(value));
+        output.push(numeric ? formatRangeNumber(value, width) : String.fromCodePoint(value));
         if (output.length > MAX_BRACE_EXPANSIONS) throw new RangeError('Glob brace expansion is too large');
     }
     return output;
@@ -317,14 +308,8 @@ function compileSegment(segment: string): SegmentMatcher {
     return compiled;
 }
 
-function normalizeSeparators(value: string): string {
-    // Backslash is the glob escape character on every platform. Paths emitted
-    // by the scanner are already normalized to forward slashes.
-    return value;
-}
-
 function splitPath(value: string): string[] {
-    return normalizeSeparators(value).split('/');
+    return value.split('/');
 }
 
 function normalizePatternSeparators(value: string): string {

@@ -1,6 +1,6 @@
 import { join, relative, resolve, sep } from 'node:path';
 import { nsfs } from '../node/fs/syspath';
-import { utf8Decode } from '../utils/bytes';
+import { percentDecodeBytes, utf8Decode } from '../utils/bytes';
 import type { FileSystemRouterOptions } from 'bun';
 
 const engine = import.meta.use('engine');
@@ -123,17 +123,7 @@ function decodeRouteComponent(value: string): string {
         return decodeURIComponent(value);
     } catch {
         // Valid escapes can still contain malformed UTF-8, which Bun replaces.
-        const bytes = engine.encodeString(value);
-        let length = 0;
-        for (let index = 0; index < bytes.length; index++) {
-            if (bytes[index] === 0x25) {
-                bytes[length++] = Number.parseInt(String.fromCharCode(bytes[index + 1], bytes[index + 2]), 16);
-                index += 2;
-            } else {
-                bytes[length++] = bytes[index];
-            }
-        }
-        return utf8Decode(bytes.subarray(0, length));
+        return utf8Decode(percentDecodeBytes(engine.encodeString(value)));
     }
 }
 
