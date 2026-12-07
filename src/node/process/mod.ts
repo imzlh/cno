@@ -8,6 +8,7 @@ import { IPCChannel, type IPCSerialization } from '../ipc_channel';
 import { stdout, stderr, stdin } from './streams';
 import { hrtime, memoryUsage, cpuUsage, resourceUsage } from './metrics';
 import { normalizeErrnoError } from '../_internal/errno';
+import { nodeArchitecture } from '../_internal/architecture';
 import { errnoDescription, errnoEntries, errorCode, systemErrorMap } from '../../utils/errno';
 import { errMsg } from '../../utils/error';
 import { withCode as codeError } from '../_internal/errors';
@@ -649,24 +650,7 @@ evbus.set('cno.args', 'refresh', refreshProcessArgs);
 export const pid: number = os.pid;
 export const ppid: number = os.ppid;
 
-export const arch: NodeJS.Architecture = (() => {
-    const machine = uname.machine;
-    switch (machine) {
-        case 'x86_64':
-        case 'amd64':
-            return 'x64';
-        case 'i386':
-        case 'i686':
-            return 'ia32';
-        case 'aarch64':
-        case 'arm64':
-            return 'arm64';
-        case 'arm':
-            return 'arm';
-        default:
-            return machine as NodeJS.Architecture;
-    }
-})();
+export const arch: NodeJS.Architecture = nodeArchitecture(uname.machine);
 
 export const platform: NodeJS.Platform = (() => {
     const platform = uname.sysname;

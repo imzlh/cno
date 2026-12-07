@@ -5,6 +5,7 @@
  */
 
 import { Buffer } from '../buffer';
+import { nodeArchitecture } from '../_internal/architecture';
 import { addNumericSeparator, describeReceived } from '../_internal/errors';
 
 const os = import.meta.use('os');
@@ -354,22 +355,7 @@ export function userInfo(options?: UserInfoOptions): UserInfo<string | Buffer> {
  */
 export function arch(): NodeJS.Architecture {
     const machine = uname.machine;
-    // Map to Node.js architecture names
-    switch (machine) {
-        case 'x86_64':
-        case 'amd64':
-            return 'x64';
-        case 'i386':
-        case 'i686':
-            return 'ia32';
-        case 'aarch64':
-        case 'arm64':
-            return 'arm64';
-        case 'ppc64le':
-            return 'ppc64';
-        default:
-            return machine as NodeJS.Architecture;
-    }
+    return machine === 'ppc64le' ? 'ppc64' : nodeArchitecture(machine);
 }
 
 /**
