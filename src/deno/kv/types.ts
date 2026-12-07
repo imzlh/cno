@@ -306,12 +306,6 @@ function bytesToBigint(bytes: Uint8Array<ArrayBuffer>): bigint {
     return BigInt(`0x${hex || '0'}`);
 }
 
-function u32be(value: number): Uint8Array<ArrayBuffer> {
-    const out = new Uint8Array(4);
-    new DataView(out.buffer).setUint32(0, value, false);
-    return out;
-}
-
 function readU32be(data: Uint8Array<ArrayBuffer>, offset: number): { value: number; offset: number } {
     if (offset + 4 > data.length) throw new TypeError('Invalid bigint key encoding');
     return {
@@ -326,7 +320,7 @@ function encodeBigint(value: bigint): Uint8Array<ArrayBuffer> {
     const header = new Uint8Array(6);
     header[0] = TYPE_PREFIXES.bigint;
     header[1] = negative ? 0x00 : 0x01;
-    header.set(u32be(negative ? 0xFFFFFFFF - magnitude.length : magnitude.length), 2);
+    new DataView(header.buffer).setUint32(2, negative ? 0xFFFFFFFF - magnitude.length : magnitude.length, false);
     if (negative) {
         const payload = magnitude.slice();
         algorithm.bytesInvert(payload);

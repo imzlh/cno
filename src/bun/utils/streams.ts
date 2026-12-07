@@ -2,6 +2,7 @@ import { concatChunks, percentDecodeBytes, rawBufferByteLength, sanitizeSurrogat
 
 const engine = import.meta.use('engine');
 const text = import.meta.use('text');
+const algorithm = import.meta.use('algorithm');
 
 type BinaryChunk = ArrayBufferView | ArrayBufferLike;
 type StreamChunk = BinaryChunk | string;
@@ -212,14 +213,6 @@ function matchesAt(data: Uint8Array, offset: number, pattern: Uint8Array): boole
     return true;
 }
 
-function indexOfBytes(data: Uint8Array, pattern: Uint8Array, from: number): number {
-    const first = pattern[0];
-    for (let i = data.indexOf(first, from); i !== -1; i = data.indexOf(first, i + 1)) {
-        if (matchesAt(data, i, pattern)) return i;
-    }
-    return -1;
-}
-
 // WHATWG application/x-www-form-urlencoded parser, operating on bytes.
 function parseUrlEncoded(data: Uint8Array, form: FormData): void {
     let start = 0;
@@ -270,7 +263,7 @@ function findDelimiter(data: Uint8Array, delimiter: Uint8Array, from: number, at
     const crlfDelimiter = new Uint8Array(delimiter.length + 2);
     crlfDelimiter.set(CRLF);
     crlfDelimiter.set(delimiter, 2);
-    for (let at = indexOfBytes(data, crlfDelimiter, from); at !== -1; at = indexOfBytes(data, crlfDelimiter, at + 1)) {
+    for (let at = algorithm.bytesIndexOf(data, crlfDelimiter, from); at !== -1; at = algorithm.bytesIndexOf(data, crlfDelimiter, at + 1)) {
         const tail = afterDelimiter(data, at + crlfDelimiter.length);
         if (tail) return { bodyEnd: at, ...tail };
     }
@@ -325,7 +318,7 @@ function parseMultipart(data: Uint8Array, boundary: Uint8Array, form: FormData):
         const following = findDelimiter(data, delimiter, partStart, false);
         if (!following) throw formError('multipart body is not terminated');
         const part = data.subarray(partStart, following.bodyEnd);
-        const split = indexOfBytes(part, headerEnd, 0);
+        const split = algorithm.bytesIndexOf(part, headerEnd, 0);
         if (split === -1) throw formError('multipart part has no header block');
         let disposition: ReturnType<typeof parseHeaderParams> | undefined;
         let contentType = 'text/plain;charset=utf-8';

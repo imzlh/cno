@@ -1,7 +1,7 @@
 import { Readable, Writable } from '../stream';
 import { createDestroyedError, deferTick, isConstructCallTarget } from '../stream/_shared';
 import { arrayBufferBackedBytes } from '../_internal/buffer';
-import { withCode } from '../_internal/errors';
+import { addNumericSeparator, withCode } from '../_internal/errors';
 import { toErrnoException } from '../_internal/errno';
 import { errnoCode } from '../../utils/errno';
 import { modeToNumber, parseFlags, pathToString, toUint8Array, type Mode, type PathLike } from './utils';
@@ -78,14 +78,7 @@ function validateFd(fd: number): number {
 /** Node prints large numbers in ERR_OUT_OF_RANGE with `_` separators. */
 function formatNumber(value: number): string {
     if (!Number.isInteger(value) || Math.abs(value) < 1000) return String(value);
-    const negative = value < 0;
-    const digits = String(Math.abs(value));
-    let grouped = '';
-    for (let i = 0; i < digits.length; i++) {
-        if (i > 0 && (digits.length - i) % 3 === 0) grouped += '_';
-        grouped += digits[i];
-    }
-    return (negative ? '-' : '') + grouped;
+    return addNumericSeparator(String(value));
 }
 
 function describeValue(value: unknown): string {

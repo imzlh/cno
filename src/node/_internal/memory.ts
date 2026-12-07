@@ -53,7 +53,6 @@ const TIER_HIGH: TierLimits = {
 
 // ── Detection (runs once, cached) ────────────────────────────────────────────
 
-let _tier: MemoryTier | null = null;
 let _limits: TierLimits | null = null;
 
 function detect(): void {
@@ -66,21 +65,18 @@ function detect(): void {
     }
 
     if (totalBytes > 0 && totalBytes <= LOW_MAX) {
-        _tier = 'low';
         _limits = TIER_LOW;
     } else if (totalBytes > HIGH_MIN) {
-        _tier = 'high';
         _limits = TIER_HIGH;
     } else {
-        _tier = 'normal';
         _limits = TIER_NORMAL;
     }
 }
 
 /** The detected memory tier. */
 export function getMemoryTier(): MemoryTier {
-    if (_tier === null) detect();
-    return _tier ?? 'normal';
+    if (_limits === null) detect();
+    return _limits === TIER_LOW ? 'low' : _limits === TIER_HIGH ? 'high' : 'normal';
 }
 
 /** Buffer limits for the detected tier. */
