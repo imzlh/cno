@@ -19,7 +19,7 @@ type BindParams = CModuleSQLite3.SqliteParams;
 type Callback = (...args: any[]) => void;
 type RowCallback = (err: unknown, row?: SqliteRow) => void;
 type CompleteCallback = (err: unknown, count?: number) => void;
-type QueryMethod = 'run' | 'get' | 'all' | 'map';
+type QueryMethod = 'run' | 'get' | 'all' | 'each' | 'map';
 
 export type { Sqlite3Handle, Sqlite3Stmt };
 
@@ -379,25 +379,7 @@ export class Database extends EventEmitter {
     }
 
     each(sql: string, ...args: unknown[]): this {
-        const statement = this.prepare(sql);
-        const values = args;
-        let wrapped = false;
-        if (typeof values[values.length - 1] === 'function' && typeof values[values.length - 2] === 'function') {
-            const completeCallback = values.pop() as CompleteCallback;
-            values.push(function(this: unknown, ...cbArgs: unknown[]) {
-                try { Reflect.apply(completeCallback, this, cbArgs); }
-                finally { statement.finalize(); }
-            });
-            wrapped = true;
-        }
-        try {
-            statement.each(...values);
-            if (!wrapped) queueMicrotask(() => statement.finalize());
-        } catch (err) {
-            statement.finalize();
-            throw err;
-        }
-        return this;
+        return this._query('each', sql, args);
     }
 
     exec(sql: string, callback?: Callback): this {
@@ -541,7 +523,8 @@ export class Database extends EventEmitter {
         const statement = this.prepare(sql);
         const values = args;
         const last = values[values.length - 1];
-        const callback = isCallback(last) ? last : undefined;
+        const callback = isCallback(last) && (method !== 'each' || isCallback(values[values.length - 2]))
+            ? last : undefined;
         if (callback) values.pop();
         try {
             const query = statement[method] as (...queryArgs: unknown[]) => Statement;
@@ -552,7 +535,8 @@ export class Database extends EventEmitter {
                 });
             } else {
                 query.call(statement, ...values);
-                statement.finalize();
+                if (method === 'each') queueMicrotask(() => statement.finalize());
+                else statement.finalize();
             }
         } catch (err) {
             statement.finalize();
