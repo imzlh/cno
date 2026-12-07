@@ -43,7 +43,6 @@ class MessagePipeRefLease implements PipeRefLease {
     #pipe: CModuleWorker.MessagePipe | undefined;
     #state: PipeRefState;
     #refed: boolean;
-    #released = false;
 
     constructor(pipe: CModuleWorker.MessagePipe, refed: boolean) {
         this.#pipe = pipe;
@@ -54,33 +53,30 @@ class MessagePipeRefLease implements PipeRefLease {
     }
 
     ref(): void {
-        if (this.#released || this.#refed) return;
         const pipe = this.#pipe;
-        if (!pipe) return;
+        if (!pipe || this.#refed) return;
         this.#refed = true;
         this.#state.refCount++;
         refresh(pipe, this.#state);
     }
 
     unref(): void {
-        if (this.#released || !this.#refed) return;
         const pipe = this.#pipe;
-        if (!pipe) return;
+        if (!pipe || !this.#refed) return;
         this.#refed = false;
         this.#state.refCount--;
         refresh(pipe, this.#state);
     }
 
     release(): void {
-        if (this.#released) return;
-        this.#released = true;
         const pipe = this.#pipe;
+        if (!pipe) return;
         this.#pipe = undefined;
         if (this.#refed) {
             this.#refed = false;
             this.#state.refCount--;
         }
-        if (pipe) refresh(pipe, this.#state);
+        refresh(pipe, this.#state);
     }
 }
 
