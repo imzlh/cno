@@ -299,42 +299,31 @@ export function aes256GcmDecrypt(
 
 // Encryption/Decryption - one-shot
 
-export function cipheriv(algorithm: string, key: ArrayBuffer | Uint8Array, iv: ArrayBuffer | Uint8Array, data: ArrayBuffer | Uint8Array, outputEncoding?: string): Uint8Array | string {
+type OneShotCipherMethod = `aes${128 | 192 | 256}${'Cbc' | 'Gcm'}${'Encrypt' | 'Decrypt'}`;
+
+function runOneShotCipher(
+    decrypt: boolean,
+    algorithm: string,
+    key: ArrayBuffer | Uint8Array,
+    iv: ArrayBuffer | Uint8Array,
+    data: ArrayBuffer | Uint8Array,
+    outputEncoding?: string,
+): Uint8Array | string {
     const keyBuf = toBuffer(key);
     const ivBuf = toBuffer(iv);
     const dataBuf = toBuffer(data);
-    let result: ArrayBuffer;
-
     const a = algorithm.toLowerCase();
-    switch (a) {
-        case 'aes-128-cbc': result = crypto.aes128CbcEncrypt(keyBuf, ivBuf, dataBuf); break;
-        case 'aes-192-cbc': result = crypto.aes192CbcEncrypt(keyBuf, ivBuf, dataBuf); break;
-        case 'aes-256-cbc': result = crypto.aes256CbcEncrypt(keyBuf, ivBuf, dataBuf); break;
-        case 'aes-128-gcm': result = crypto.aes128GcmEncrypt(keyBuf, ivBuf, dataBuf); break;
-        case 'aes-192-gcm': result = crypto.aes192GcmEncrypt(keyBuf, ivBuf, dataBuf); break;
-        case 'aes-256-gcm': result = crypto.aes256GcmEncrypt(keyBuf, ivBuf, dataBuf); break;
-        default: throw new Error(`Unsupported cipher algorithm: ${algorithm}`);
-    }
+    const match = /^aes-(128|192|256)-(cbc|gcm)$/.exec(a);
+    if (!match) throw new Error(`Unsupported cipher algorithm: ${algorithm}`);
+    const mode = match[2][0].toUpperCase() + match[2].slice(1);
+    const method = `aes${match[1]}${mode}${decrypt ? 'Decrypt' : 'Encrypt'}` as OneShotCipherMethod;
+    return encodeOutput(crypto[method](keyBuf, ivBuf, dataBuf), outputEncoding);
+}
 
-    return encodeOutput(result, outputEncoding);
+export function cipheriv(algorithm: string, key: ArrayBuffer | Uint8Array, iv: ArrayBuffer | Uint8Array, data: ArrayBuffer | Uint8Array, outputEncoding?: string): Uint8Array | string {
+    return runOneShotCipher(false, algorithm, key, iv, data, outputEncoding);
 }
 
 export function decipheriv(algorithm: string, key: ArrayBuffer | Uint8Array, iv: ArrayBuffer | Uint8Array, data: ArrayBuffer | Uint8Array, outputEncoding?: string): Uint8Array | string {
-    const keyBuf = toBuffer(key);
-    const ivBuf = toBuffer(iv);
-    const dataBuf = toBuffer(data);
-    let result: ArrayBuffer;
-
-    const a = algorithm.toLowerCase();
-    switch (a) {
-        case 'aes-128-cbc': result = crypto.aes128CbcDecrypt(keyBuf, ivBuf, dataBuf); break;
-        case 'aes-192-cbc': result = crypto.aes192CbcDecrypt(keyBuf, ivBuf, dataBuf); break;
-        case 'aes-256-cbc': result = crypto.aes256CbcDecrypt(keyBuf, ivBuf, dataBuf); break;
-        case 'aes-128-gcm': result = crypto.aes128GcmDecrypt(keyBuf, ivBuf, dataBuf); break;
-        case 'aes-192-gcm': result = crypto.aes192GcmDecrypt(keyBuf, ivBuf, dataBuf); break;
-        case 'aes-256-gcm': result = crypto.aes256GcmDecrypt(keyBuf, ivBuf, dataBuf); break;
-        default: throw new Error(`Unsupported cipher algorithm: ${algorithm}`);
-    }
-
-    return encodeOutput(result, outputEncoding);
+    return runOneShotCipher(true, algorithm, key, iv, data, outputEncoding);
 }
