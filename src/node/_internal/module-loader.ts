@@ -168,6 +168,7 @@ export function createModuleRequire(location: ModuleLoaderLocation, fallback: Ra
     const raw = bridge.mkRequire(location.specPath);
     const interop = bridge.nodeModuleInterop;
     const parent = { id: location.specPath, filename: location.localPath ?? location.specPath };
+    bridge.registerModuleFacade(parent, location);
     const require = ((specifier: string) => interop.load
         ? interop.load(specifier, parent, false) : raw(specifier)) as NodeJS.Require;
     const resolve = ((specifier: string, options?: { paths?: string[] }) => interop.resolve

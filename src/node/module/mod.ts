@@ -182,7 +182,7 @@ export function _resolveFilename(request: string, parent?: { id?: string; filena
     const bridge = getCtsInternal();
     if (!bridge) throw new Error('cts internal bridge unavailable');
     const moduleIdentity = parent && bridge.moduleIdentity(parent);
-    return bridge.resolveFilename(request, moduleIdentity ?? parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js'), options, parent);
+    return bridge.resolveFilename(request, moduleIdentity ?? parent?.filename ?? parent?.id ?? join(os.cwd, '__cno_module__.js'), options, parent);
 }
 
 export const builtinModules: string[] = [...PREFIX_ONLY_BUILTINS];
@@ -494,16 +494,17 @@ export function _resolveLookupPaths(request: string, parent?: { paths?: string[]
 }
 
 export function _load(request: string, parent?: { id?: string; filename?: string } | null, isMain?: boolean): unknown {
-    const moduleIdentity = parent && getCtsInternal()?.moduleIdentity?.(parent);
-    const rawParent = moduleIdentity ?? parent?.id ?? parent?.filename ?? join(os.cwd, '__cno_module__.js');
+    const bridge = getCtsInternal();
+    const moduleIdentity = parent ? bridge?.moduleIdentity?.(parent) : undefined;
+    const rawParent = moduleIdentity ?? parent?.filename ?? parent?.id ?? join(os.cwd, '__cno_module__.js');
     const parentPath = normalizeParent(rawParent);
     if (isBuiltin(request)) return rawRequire(parentPath)(request);
     if (extensionsRef) {
         for (const [extension, handler] of Object.entries(extensionsRef)) assertExtension(extension, handler);
     }
     if (Module._resolveFilename === _resolveFilename) return rawRequire(parentPath)(request);
-    const bridge = getCtsInternal();
     const resolverParent = { id: parentPath, filename: parent?.filename ?? parentPath };
+    if (bridge && moduleIdentity !== undefined) bridge.registerModuleFacade(resolverParent, { specPath: moduleIdentity });
     const capture = bridge?.beginResolutionCapture?.(resolverParent);
     try {
         const filename = Module._resolveFilename(request, resolverParent, isMain);
