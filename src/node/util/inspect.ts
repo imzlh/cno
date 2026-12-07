@@ -540,42 +540,29 @@ function formatArrayBuffer(ctx: Ctx, value: ArrayBufferLike): string[] {
 }
 
 function formatPromise(ctx: Ctx, value: Promise<unknown>, recurseTimes: number): string[] {
-    const state = getPromiseState(value);
-    if (state.pending) {
+    let result: unknown;
+    let pending = false;
+    let rejected = false;
+    try {
+        result = engine.promiseResult(value);
+        if (result === null) {
+            // Native null means pending or fulfilled with null; inspect disambiguates.
+            pending = isNativePending(value);
+        }
+    } catch (error) {
+        result = error;
+        rejected = true;
+    }
+    if (pending) {
         return [ctx.stylize('<pending>', 'special')];
     }
 
-    if (!state.rejected) return [formatValue(ctx, state.value, recurseTimes)];
+    if (!rejected) return [formatValue(ctx, result, recurseTimes)];
 
     ctx.indentationLvl += 2;
-    const output = [`${ctx.stylize('<rejected>', 'special')} ${formatValue(ctx, state.value, recurseTimes)}`];
+    const output = [`${ctx.stylize('<rejected>', 'special')} ${formatValue(ctx, result, recurseTimes)}`];
     ctx.indentationLvl -= 2;
     return output;
-}
-
-interface PromiseState {
-    pending: boolean;
-    rejected: boolean;
-    value: unknown;
-}
-
-/**
- * Reads a promise's settled state synchronously.
- * `engine.promiseResult` returns null for pending, the value for fulfilled and
- * throws the rejection reason for rejected promises.
- */
-function getPromiseState(p: Promise<unknown>): PromiseState {
-    try {
-        const v = engine.promiseResult(p);
-        if (v === null) {
-            // Ambiguous: pending, or fulfilled with null. Disambiguate via the
-            // native inspector, which reports `Promise<pending>` for pending.
-            return { pending: isNativePending(p), rejected: false, value: null };
-        }
-        return { pending: false, rejected: false, value: v };
-    } catch (err) {
-        return { pending: false, rejected: true, value: err };
-    }
 }
 
 let nativeConsoleRef: { inspect(v: unknown, o?: unknown): string } | undefined;
