@@ -159,27 +159,22 @@ export function readHeaders(socket: IHttpSocket, parser: HttpResponseParser): Pr
     let settled = false;
     let head: HttpResponseHead | null = null;
     return new Promise<HttpResponseHead>((resolve, reject) => {
-        const settle = (fn: 'resolve' | 'reject', value: HttpResponseHead | unknown) => {
+        const fail = (error: unknown) => {
             if (settled) return;
             settled = true;
-            if (fn === 'reject') {
-                try { socket.stopReading(); } catch { /* already stopped */ }
-                try { socket.close(); } catch { /* already closed */ }
-            }
-            if (fn === 'resolve') resolve(value as HttpResponseHead);
-            else reject(value);
+            try { socket.stopReading(); } catch { /* already stopped */ }
+            try { socket.close(); } catch { /* already closed */ }
+            reject(error);
         };
 
         parser.onHeadersComplete = (status, headers) => {
             head = { status, headers };
         };
-        parser.onError = (err) => {
-            settle('reject', err);
-        };
+        parser.onError = fail;
         socket.onReadable(data => {
             if (!data) {
                 socket.close();
-                settle('reject', new Error('Connection closed while reading headers'));
+                fail(new Error('Connection closed while reading headers'));
                 return;
             }
             try {
@@ -190,13 +185,14 @@ export function readHeaders(socket: IHttpSocket, parser: HttpResponseParser): Pr
                     if (Number.isFinite(consumed) && consumed >= 0 && consumed < data.byteLength) {
                         head.leftover = data.subarray(consumed);
                     }
-                    settle('resolve', head);
+                    if (!settled) {
+                        settled = true;
+                        resolve(head);
+                    }
                 }
             } catch (err) {
-                settle('reject', err);
+                fail(err);
             }
-        }, err => {
-            settle('reject', err);
-        });
+        }, fail);
     });
 }
