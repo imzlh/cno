@@ -376,22 +376,13 @@ export class Kv implements Deno.Kv {
                     if (!rawKey || !keyId) {
                         return { key, value: null, versionstamp: null };
                     }
-                    const e = index === keyIndex ? changedEntry : null;
-                    
-                    if (e) {
-                        const v = deserializeValue(e.value);
-                        sub.lastValues.set(keyId, { versionstamp: e.versionstamp, value: v });
-                        return { key, value: v, versionstamp: e.versionstamp };
+                    if (index !== keyIndex) {
+                        const cached = sub.lastValues.get(keyId);
+                        if (cached) {
+                            return { key, value: cached.value, versionstamp: cached.versionstamp };
+                        }
                     }
-                    if (index === keyIndex) {
-                        sub.lastValues.set(keyId, { versionstamp: null, value: null });
-                        return { key, value: null, versionstamp: null };
-                    }
-                    const cached = sub.lastValues.get(keyId);
-                    if (cached) {
-                        return { key, value: cached.value, versionstamp: cached.versionstamp };
-                    }
-                    const current = this.db.get(rawKey);
+                    const current = index === keyIndex ? changedEntry : this.db.get(rawKey);
                     if (current) {
                         const v = deserializeValue(current.value);
                         sub.lastValues.set(keyId, { versionstamp: current.versionstamp, value: v });
