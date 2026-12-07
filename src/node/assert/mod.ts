@@ -465,6 +465,44 @@ function resolveRejectsPromise(block: unknown): Promise<unknown> {
     throw err;
 }
 
+function missingExpectedError(
+    error: AssertPredicate | string | Error | undefined,
+    message: string | Error | undefined,
+    operator: 'throws' | 'rejects',
+): never {
+    const m = typeof error === 'string' ? error : message;
+    const named = hasErrorMatcher(error) ? matcherName(error) : '';
+    const custom = matcherMessage(m);
+    const kind = operator === 'throws' ? 'exception' : 'rejection';
+    throw new AssertionError({
+        message: `Missing expected ${kind}${named}${custom ? `: ${custom}` : '.'}`,
+        operator,
+        generatedMessage: false,
+        ...(operator === 'throws' ? { actual: undefined, expected: error } : {}),
+        stackStartFn: missingExpectedError,
+    });
+}
+
+function unwantedError(
+    err: unknown,
+    error: AssertPredicate | string | Error | undefined,
+    message: string | Error | undefined,
+    operator: 'doesNotThrow' | 'doesNotReject',
+): never {
+    if (hasErrorMatcher(error) && !matchesError(err, error)) throw err;
+    const custom = matcherMessage(message);
+    const actualMessage = err instanceof Error ? err.message : inspectForAssertion(err);
+    const kind = operator === 'doesNotThrow' ? 'exception' : 'rejection';
+    throw new AssertionError({
+        actual: err,
+        expected: undefined,
+        message: `Got unwanted ${kind}${custom ? `: ${custom}` : '.'}\nActual message: ${JSON.stringify(actualMessage)}`,
+        operator,
+        generatedMessage: false,
+        stackStartFn: unwantedError,
+    });
+}
+
 export function throws(block: () => unknown, message?: string | Error): void;
 export function throws(block: () => unknown, error: AssertPredicate, message?: string | Error): void;
 export function throws(block: () => unknown, error?: AssertPredicate | string | Error, message?: string | Error): void {
@@ -473,37 +511,13 @@ export function throws(block: () => unknown, error?: AssertPredicate | string | 
         throw invalidArgType(`The "fn" argument must be of type function. Received ${describeValue(block)}`);
     }
 
-    let err: unknown;
-    let threw = false;
-
     try {
         block();
-    } catch (e) {
-        threw = true;
-        err = e;
+    } catch (err) {
+        if (hasErrorMatcher(error)) _checkError(err, error, message);
+        return;
     }
-
-    if (!threw) {
-        const m = typeof error === 'string' ? error : message;
-        // Node's shape, measured on v24.18.0: "Missing expected exception" plus
-        // the constructor name in parens when `error` names one, then the custom
-        // message after a colon. A string second argument IS the custom message
-        // (there is no matcher), so it takes the no-parens form. `generatedMessage`
-        // is false in every case — Node builds this text itself.
-        const named = hasErrorMatcher(error) ? matcherName(error) : '';
-        const custom = matcherMessage(m);
-        throw new AssertionError({
-            message: `Missing expected exception${named}${custom ? `: ${custom}` : '.'}`,
-            operator: 'throws',
-            generatedMessage: false,
-            actual: undefined,
-            expected: error
-        });
-    }
-
-    if (hasErrorMatcher(error)) {
-        _checkError(err, error, message);
-    }
+    missingExpectedError(error, message, 'throws');
 }
 
 export function doesNotThrow(block: () => unknown, message?: string | Error): void;
@@ -518,21 +532,7 @@ export function doesNotThrow(block: () => unknown, error?: AssertPredicate | str
     try {
         block();
     } catch (err: unknown) {
-        if (hasErrorMatcher(error) && !matchesError(err, error)) {
-            throw err;
-        }
-        // Node's shape, measured on v24.18.0: "Got unwanted exception" then the
-        // custom message after a colon, then the thrown error's message on a
-        // second line. `generatedMessage` is false in every case.
-        const custom = matcherMessage(m);
-        const actualMessage = err instanceof Error ? err.message : inspectForAssertion(err);
-        throw new AssertionError({
-            actual: err,
-            expected: undefined,
-            message: `Got unwanted exception${custom ? `: ${custom}` : '.'}\nActual message: ${JSON.stringify(actualMessage)}`,
-            operator: 'doesNotThrow',
-            generatedMessage: false
-        });
+        unwantedError(err, error, m, 'doesNotThrow');
     }
 }
 
@@ -555,31 +555,13 @@ export function rejects(block: (() => Promise<unknown>) | Promise<unknown>, erro
 export async function rejects(block: (() => Promise<unknown>) | Promise<unknown>, error?: AssertPredicate | string | Error, message?: string | Error): Promise<void> {
     const promise = resolveRejectsPromise(block);
 
-    let err: unknown;
-    let threw = false;
-
     try {
         await promise;
-    } catch (e) {
-        threw = true;
-        err = e;
+    } catch (err) {
+        if (hasErrorMatcher(error)) _checkError(err, error, message);
+        return;
     }
-
-    if (!threw) {
-        const m = typeof error === 'string' ? error : message;
-        // Same shape family as throws(); measured on v24.18.0.
-        const named = hasErrorMatcher(error) ? matcherName(error) : '';
-        const custom = matcherMessage(m);
-        throw new AssertionError({
-            message: `Missing expected rejection${named}${custom ? `: ${custom}` : '.'}`,
-            operator: 'rejects',
-            generatedMessage: false
-        });
-    }
-
-    if (hasErrorMatcher(error)) {
-        _checkError(err, error, message);
-    }
+    missingExpectedError(error, message, 'rejects');
 }
 
 export function doesNotReject(block: (() => Promise<unknown>) | Promise<unknown>, message?: string | Error): Promise<void>;
@@ -591,18 +573,7 @@ export async function doesNotReject(block: (() => Promise<unknown>) | Promise<un
     try {
         await promise;
     } catch (err: unknown) {
-        if (hasErrorMatcher(error) && !matchesError(err, error)) {
-            throw err;
-        }
-        const custom = matcherMessage(m);
-        const actualMessage = err instanceof Error ? err.message : inspectForAssertion(err);
-        throw new AssertionError({
-            actual: err,
-            expected: undefined,
-            message: `Got unwanted rejection${custom ? `: ${custom}` : '.'}\nActual message: ${JSON.stringify(actualMessage)}`,
-            operator: 'doesNotReject',
-            generatedMessage: false
-        });
+        unwantedError(err, error, m, 'doesNotReject');
     }
 }
 
