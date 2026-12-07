@@ -1,8 +1,9 @@
-import { Readable, Writable } from '../stream';
+import { addAbortSignal, Readable, Writable } from '../stream';
 import { createDestroyedError, deferTick, isConstructCallTarget } from '../stream/_shared';
 import { arrayBufferBackedBytes } from '../_internal/buffer';
 import { addNumericSeparator, withCode } from '../_internal/errors';
 import { toErrnoException } from '../_internal/errno';
+import { validateAbortSignal } from '../util/dgram-validate';
 import { errnoCode } from '../../utils/errno';
 import { modeToNumber, parseFlags, pathToString, toUint8Array, type Mode, type PathLike } from './utils';
 
@@ -359,6 +360,7 @@ function destroyFileStream(stream: FileStream, error: Error | null, callback: (e
  * ES5-callable facade below can hand the same options to `Readable.call`.
  */
 function readableOptionsFor(options: ReadStreamOptions) {
+    validateAbortSignal(options.signal, 'options.signal');
     return {
         highWaterMark: validateHighWaterMark(options.highWaterMark),
         encoding: options.encoding,
@@ -415,7 +417,8 @@ function initReadStreamState(self: ReadStream, path: PathLike | null | undefined
         position: start ?? null,
     });
 
-    openFileStream(self);
+    if (options.signal) addAbortSignal(options.signal, self);
+    if (!self.destroyed) openFileStream(self);
 }
 
 class ReadStreamClass extends Readable {
@@ -559,6 +562,7 @@ Object.defineProperty(ReadStream, 'prototype', {
 });
 
 function writableOptionsFor(options: WriteStreamOptions) {
+    validateAbortSignal(options.signal, 'options.signal');
     return {
         highWaterMark: validateHighWaterMark(options.highWaterMark),
         emitClose: options.emitClose,
@@ -601,7 +605,8 @@ function initWriteStreamState(self: WriteStream, path: PathLike | null | undefin
     });
     if (options.encoding) self.setDefaultEncoding(options.encoding);
 
-    openFileStream(self);
+    if (options.signal) addAbortSignal(options.signal, self);
+    if (!self.destroyed) openFileStream(self);
 }
 
 class WriteStreamClass extends Writable {
