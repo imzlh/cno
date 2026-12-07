@@ -25,7 +25,7 @@ type AtomicOp =
     | { type: OP.SET; key: Deno.KvKey; value: unknown; expireIn?: number }
     | { type: OP.DELETE; key: Deno.KvKey }
     | { type: OP.SUM | OP.MAX | OP.MIN; key: Deno.KvKey; operand: bigint }
-    | { type: OP.ENQUEUE; key: Deno.KvKey; value: unknown; delay: number; queueEntry: KvQueueEntry };
+    | { type: OP.ENQUEUE; key: Deno.KvKey; value: KvQueueEntry; delay: number };
 
 interface AtomicHooks {
     notify?: (key: Deno.KvKey) => void;
@@ -206,7 +206,6 @@ export class AtomicOperation implements Deno.AtomicOperation {
             key: prepared.key,
             value: prepared.entry,
             delay: prepared.delay,
-            queueEntry: prepared.entry,
         });
         return this;
     }
@@ -264,10 +263,10 @@ export class AtomicOperation implements Deno.AtomicOperation {
                 case OP.ENQUEUE: {
                     const options: Record<string, unknown> = {};
                     if (op.delay) options.delay = op.delay;
-                    if (op.queueEntry?.undeliveredKeys) options.keysIfUndelivered = op.queueEntry.undeliveredKeys;
-                    if (op.queueEntry?.backoffSchedule) options.backoffSchedule = op.queueEntry.backoffSchedule;
+                    if (op.value.undeliveredKeys) options.keysIfUndelivered = op.value.undeliveredKeys;
+                    if (op.value.backoffSchedule) options.backoffSchedule = op.value.backoffSchedule;
                     const suffix = Object.keys(options).length ? `, ${inspect(options)}` : '';
-                    lines.push(`  enqueue(${inspect(op.queueEntry?.data ?? op.value)}${suffix})`);
+                    lines.push(`  enqueue(${inspect(op.value.data ?? op.value)}${suffix})`);
                     break;
                 }
             }
@@ -329,7 +328,7 @@ export class AtomicOperation implements Deno.AtomicOperation {
                             type: 'set' as const,
                             key: rawKey,
                             value: serializeValue(op.value),
-                            expireIn: (op.delay ?? 0) + 86400000,
+                            expireIn: op.delay + 86400000,
                         };
                 }
             });
@@ -344,8 +343,8 @@ export class AtomicOperation implements Deno.AtomicOperation {
                         : op.key;
                     const rawKey = serializeKey(key);
                     if (op.type === OP.ENQUEUE) {
-                        if (op.delay === 0 && op.queueEntry) {
-                            this.hooks?.deliverQueue?.(op.queueEntry, rawKey);
+                        if (op.delay === 0) {
+                            this.hooks?.deliverQueue?.(op.value, rawKey);
                         }
                     } else {
                         this.hooks?.notify?.(key);
