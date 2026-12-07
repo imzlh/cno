@@ -314,7 +314,7 @@ function runOneShotCipher(
     const dataBuf = toBuffer(data);
     const a = algorithm.toLowerCase();
     const match = /^aes-(128|192|256)-(cbc|gcm)$/.exec(a);
-    if (!match) throw new Error(`Unsupported cipher algorithm: ${algorithm}`);
+    if (!match || match[0] !== a) throw new Error(`Unsupported cipher algorithm: ${algorithm}`);
     const mode = match[2][0].toUpperCase() + match[2].slice(1);
     const method = `aes${match[1]}${mode}${decrypt ? 'Decrypt' : 'Encrypt'}` as OneShotCipherMethod;
     return encodeOutput(crypto[method](keyBuf, ivBuf, dataBuf), outputEncoding);
