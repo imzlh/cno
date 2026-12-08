@@ -5,7 +5,7 @@
 import { toErrnoException } from '../_internal/errno';
 import { describeReceived } from '../_internal/errors';
 import { errnoCode, errnoName, errorCode } from '../../utils/errno';
-import { isIPv4 } from '../../utils/ip';
+import { isIPv4, parseIpv6Parts } from '../../utils/ip';
 
 const dns = import.meta.use('dns');
 const timers = import.meta.use('timers');
@@ -308,22 +308,7 @@ function isIPv6(host: string): boolean {
         if (!/^[A-Za-z0-9.:-]+$/.test(host.slice(zoneSeparator + 1))) return false;
         host = host.slice(0, zoneSeparator);
     }
-    const separator = host.indexOf('::');
-    if (separator !== -1 && separator !== host.lastIndexOf('::')) return false;
-
-    let value = host;
-    const lastColon = value.lastIndexOf(':');
-    const tail = value.slice(lastColon + 1);
-    if (tail.includes('.')) {
-        if (!isIPv4(tail)) return false;
-        value = `${value.slice(0, lastColon)}:0:0`;
-    }
-
-    const compressed = value.includes('::');
-    const segments = value.split(':').filter(Boolean);
-    if (!segments.every(segment => /^[0-9a-fA-F]{1,4}$/.test(segment))) return false;
-    const count = segments.length;
-    return compressed ? count < 8 : count === 8;
+    return parseIpv6Parts(host) !== null;
 }
 
 export function getAddressFamily(address: string): 0 | 4 | 6 {
