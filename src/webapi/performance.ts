@@ -528,35 +528,10 @@ class Performance extends EventTarget implements globalThis.Performance {
     }
 
     // Navigation Timing (deprecated but widely used)
-    readonly timing: {
-        navigationStart: number;
-        unloadEventStart: number;
-        unloadEventEnd: number;
-        redirectStart: number;
-        redirectEnd: number;
-        fetchStart: number;
-        domainLookupStart: number;
-        domainLookupEnd: number;
-        connectStart: number;
-        connectEnd: number;
-        secureConnectionStart: number;
-        requestStart: number;
-        responseStart: number;
-        responseEnd: number;
-        domLoading: number;
-        domInteractive: number;
-        domContentLoadedEventStart: number;
-        domContentLoadedEventEnd: number;
-        domComplete: number;
-        loadEventStart: number;
-        loadEventEnd: number;
-    };
+    readonly timing;
 
     // Navigation object (deprecated)
-    readonly navigation: {
-        type: number;
-        redirectCount: number;
-    };
+    readonly navigation;
 
     constructor(key: object) {
         if (key !== constructorKey) throw new TypeError('Illegal constructor');
