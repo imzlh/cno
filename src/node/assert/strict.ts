@@ -1,5 +1,6 @@
 import {
     assert,
+    strict as strictAssert,
     AssertionError,
     CallTracker,
     deepStrictEqual,
@@ -45,29 +46,5 @@ export const notEqual = notStrictEqual;
 export const deepEqual = deepStrictEqual;
 export const notDeepEqual = notDeepStrictEqual;
 
-const strictBase = Object.assign(assert, {
-    AssertionError,
-    CallTracker,
-    ok,
-    fail,
-    equal,
-    notEqual,
-    strictEqual,
-    notStrictEqual,
-    deepEqual,
-    notDeepEqual,
-    deepStrictEqual,
-    notDeepStrictEqual,
-    throws,
-    doesNotThrow,
-    rejects,
-    doesNotReject,
-    match,
-    doesNotMatch,
-    ifError,
-    partialDeepStrictEqual,
-});
-const strict = Object.assign(strictBase, { strict: strictBase });
-
-if (typeof __CNO_EMBEDDED__ === 'undefined') module.exports = strict;
-export default strict;
+if (typeof __CNO_EMBEDDED__ === 'undefined') module.exports = strictAssert;
+export default strictAssert;
