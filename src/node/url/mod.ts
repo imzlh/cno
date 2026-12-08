@@ -795,10 +795,7 @@ function encodeFilePath(pathname: string): string {
 
 function invalidArgValue(value: string, reason: string): TypeError & { code: string } {
     const quoted = `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
-    return Object.assign(
-        new TypeError(`The argument 'path' ${reason}. Received ${quoted}`),
-        { code: 'ERR_INVALID_ARG_VALUE' },
-    );
+    return urlError(`The argument 'path' ${reason}. Received ${quoted}`, 'ERR_INVALID_ARG_VALUE');
 }
 
 export function pathToFileURL(filepath: string, options?: FileURLPathOptions): URL {
