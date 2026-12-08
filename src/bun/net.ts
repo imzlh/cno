@@ -461,10 +461,7 @@ class BunSocketImpl implements BunSocket {
             // side terminates the connection here; a documented Bun deviation.
             // The close event still fires, matching Bun's close contract.
             if (!this.#conn || this.#closed) return;
-            this.#markClosed();
-            this.#invoke('close');
-            void this.#conn.readable.cancel().catch(() => {});
-            this.#teardown();
+            this.#terminateAbruptly();
             return;
         }
         if (!this.#conn || this.#writeEnded || this.#closed) return;
@@ -474,6 +471,10 @@ class BunSocketImpl implements BunSocket {
 
     terminate(): void {
         if (this.#closed) return;
+        this.#terminateAbruptly();
+    }
+
+    #terminateAbruptly(): void {
         this.#markClosed();
         this.#invoke('close');
         void this.#conn?.readable.cancel().catch(() => {});
