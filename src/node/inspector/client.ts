@@ -1,4 +1,5 @@
 import { EventEmitter } from '../events'
+import { asError } from '../_internal/errors'
 import { getInspectorBridge } from './session'
 
 const engine = import.meta.use('engine');
@@ -210,10 +211,6 @@ export class InspectorProtocolClient extends EventEmitter {
 		for (const pending of this.pending.values()) pending.reject(error)
 		this.pending.clear()
 	}
-}
-
-function asError(error: unknown): Error {
-	return error instanceof Error ? error : new Error(String(error))
 }
 
 /** CDP requires a RemoteObject, not the live value — returning the value leaks

@@ -10,6 +10,7 @@ import { arrayBufferBackedBytes, base64ToBytes, concatChunks, decodeUtf16le, hex
 import { withCode } from '../_internal/errors';
 
 import { nsfs, nsasfs, sysPath } from './syspath';
+export { asError as errorFromUnknown } from '../_internal/errors';
 export const fs = nsfs;
 export const engine = import.meta.use('engine');
 export const asfs = nsasfs;
@@ -60,10 +61,6 @@ export function timePairToUnixMs(atime: TimeLike, mtime: TimeLike): [number, num
         throw new RangeError('atime or mtime is outside the platform timestamp range');
     }
     return [atimeMs, mtimeMs];
-}
-
-export function errorFromUnknown(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }
 
 export function rmIsDirectoryError(path: string): NodeJS.ErrnoException {

@@ -9,6 +9,7 @@ const sock = import.meta.use('socket');
 import { EventEmitter } from '../events';
 import { Buffer } from '../buffer';
 import { createSystemError, toErrnoException } from '../_internal/errno';
+import { asError } from '../_internal/errors';
 import { flattenPrototype } from '../_internal/prototype';
 import { closeQuietly } from '../_internal/close';
 import { errnoName, errorCode, isErrorValue } from '../../utils/errno';
@@ -186,10 +187,6 @@ function uint32le(value: number): Uint8Array {
     const buf = new Uint8Array(4);
     new DataView(buf.buffer).setUint32(0, value >>> 0, true);
     return buf;
-}
-
-function asError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }
 
 /** Pack an IPv4 dotted quad into `offset..offset+4` of `target`. */

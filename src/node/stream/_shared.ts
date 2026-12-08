@@ -8,6 +8,7 @@ import { EventEmitter } from '../events';
 import { StringDecoder } from '../string_decoder';
 import { Buffer } from '../buffer';
 import { deferTick } from '../_internal/defer-tick';
+import { asError } from '../_internal/errors';
 import type {
     BaseStreamState,
     DestroyHookHost,
@@ -25,6 +26,7 @@ import type {
 
 export { flattenPrototype } from '../_internal/prototype';
 export { deferTick };
+export { asError };
 
 const os = import.meta.use('os');
 
@@ -76,10 +78,6 @@ export function createDestroyedError(): Error & { code: string } {
     return Object.assign(new Error('Cannot call write after a stream was destroyed'), {
         code: 'ERR_STREAM_DESTROYED',
     });
-}
-
-export function asError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }
 
 /* Shared tail of every destroy() override: invoke the user's `_destroy()` hook
