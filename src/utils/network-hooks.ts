@@ -222,15 +222,7 @@ export function getFetchHook(): FetchHook | null {
 
 // ---- Deno.serve hooks ------------------------------------------------------
 
-export interface ServeRequestInfo {
-    requestId: string;
-    url: string;
-    method: string;
-    headers: Record<string, string>;
-    postData?: Uint8Array | null;
-    callFrames?: NetworkCallFrame[];
-    timestamp: number;
-}
+export type ServeRequestInfo = Omit<FetchRequestInfo, 'resourceType'>;
 
 export interface ServeResponseInfo {
     requestId: string;
@@ -241,18 +233,9 @@ export interface ServeResponseInfo {
     timestamp: number;
 }
 
-export interface ServeDataInfo {
-    requestId: string;
-    data: Uint8Array;
-    timestamp: number;
-}
+export type ServeDataInfo = FetchDataInfo;
 
-export interface ServeFinishedInfo {
-    requestId: string;
-    success: boolean;
-    errorText?: string;
-    timestamp: number;
-}
+export type ServeFinishedInfo = Omit<FetchFinishedInfo, 'connection'>;
 
 export type ServeHook = {
     onRequest?(info: ServeRequestInfo): void;

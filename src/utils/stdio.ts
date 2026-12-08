@@ -355,13 +355,10 @@ export class Stream {
         this.assertOpen();
         if (data.byteLength === 0) return 0;
         tryLock(this.fd);
-        if (this.type == 'file') {
-            return (this.stream as FileStdio).writeSync(data);
-        } else if (this.type == 'null') {
-            return (this.stream as NullStdio).writeSync(data);
-        } else {
-            return sfs.write(this.fd, data);
+        if (this.type === 'file' || this.type === 'null') {
+            return this.stream.writeSync(data);
         }
+        return sfs.write(this.fd, data);
     }
 
     get size(){

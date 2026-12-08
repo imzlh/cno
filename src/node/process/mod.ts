@@ -919,25 +919,33 @@ function buildJavascriptHeap(): Record<string, unknown> {
     };
 }
 
-function buildResourceUsageSection(ru: NodeJS.ResourceUsage): Record<string, unknown> {
+function buildCpuUsageReport(ru: NodeJS.ResourceUsage) {
+    const userCpuSeconds = ru.userCPUTime / 1e6;
+    const kernelCpuSeconds = ru.systemCPUTime / 1e6;
+    return {
+        userCpuSeconds,
+        kernelCpuSeconds,
+        cpuConsumptionPercent: (userCpuSeconds + kernelCpuSeconds) * 100,
+        userCpuConsumptionPercent: userCpuSeconds * 100,
+        kernelCpuConsumptionPercent: kernelCpuSeconds * 100,
+    };
+}
+
+function buildResourceUsageSection(
+    ru: NodeJS.ResourceUsage,
+    cpuUsage: ReturnType<typeof buildCpuUsageReport>,
+): Record<string, unknown> {
     const mem = os.memoryUsage();
     const free = mem['os.free'] ?? 0;
     const total = mem['os.total'] ?? 0;
     const rss = mem['os.rss'] ?? 0;
-    const userCpuSeconds = ru.userCPUTime / 1e6;
-    const kernelCpuSeconds = ru.systemCPUTime / 1e6;
-    const cpuConsumptionPercent = (userCpuSeconds + kernelCpuSeconds) * 100;
     return {
         free_memory: free,
         total_memory: total,
         rss,
         constrained_memory: constrainedMemory(),
         available_memory: availableMemory(),
-        userCpuSeconds,
-        kernelCpuSeconds,
-        cpuConsumptionPercent,
-        userCpuConsumptionPercent: userCpuSeconds * 100,
-        kernelCpuConsumptionPercent: kernelCpuSeconds * 100,
+        ...cpuUsage,
         maxRss: ru.maxRSS,
         pageFaults: {
             IORequired: ru.majorPageFault,
@@ -982,8 +990,7 @@ function buildProcessReport(err?: Error, filename: string | null = null): Record
     }
 
     const ru = resourceUsage();
-    const userCpuSeconds = ru.userCPUTime / 1e6;
-    const kernelCpuSeconds = ru.systemCPUTime / 1e6;
+    const cpuUsage = buildCpuUsageReport(ru);
 
     return {
         header: {
@@ -1016,13 +1023,9 @@ function buildProcessReport(err?: Error, filename: string | null = null): Record
         javascriptStack: buildJavascriptStack(err),
         javascriptHeap: buildJavascriptHeap(),
         nativeStack: [] as unknown[],
-        resourceUsage: buildResourceUsageSection(ru),
+        resourceUsage: buildResourceUsageSection(ru, cpuUsage),
         uvthreadResourceUsage: {
-            userCpuSeconds,
-            kernelCpuSeconds,
-            cpuConsumptionPercent: (userCpuSeconds + kernelCpuSeconds) * 100,
-            userCpuConsumptionPercent: userCpuSeconds * 100,
-            kernelCpuConsumptionPercent: kernelCpuSeconds * 100,
+            ...cpuUsage,
             fsActivity: { reads: ru.fsRead, writes: ru.fsWrite },
         },
         libuv: [
