@@ -19,6 +19,7 @@ import {
     initClientRequestState,
     normalizeClientRequestArgs,
     releaseRequestTransport,
+    releaseKeepAliveRequest,
     setRequestTimeout,
     startContinueHandshake,
     writeRequest,
@@ -155,27 +156,9 @@ ClientRequestImpl.prototype.destroy = function destroy(this: ClientRequestImpl, 
 };
 
 ClientRequestImpl.prototype._cleanup = function _cleanup(this: ClientRequestImpl): void {
-    const transport = this._transport;
-    const agent = this.agent;
-    const canKeepAlive = !!transport
-        && !this._aborted
-        && this._response?.complete
-        && agent
-        && typeof agent === 'object'
-        && agent.options.keepAlive
-        && String(this._response.headers.connection ?? '').toLowerCase() !== 'close'
-        && String(this.getHeader('connection') ?? '').toLowerCase() !== 'close';
-
-    if (canKeepAlive) {
-        releaseRequestTransport(this);
+    if (releaseKeepAliveRequest(this, (agent, transport) => {
         agent.freeSocket(transport, { ...this._options, host: this.host });
-        // The keep-alive branch deliberately skips cleanupRequest (the socket is
-        // being returned to the pool, not destroyed), so it has to emit the
-        // request's terminal 'close' itself or a pooled request never closes.
-        queueMicrotask(() => emitRequestClose(this));
-        return;
-    }
-
+    })) return;
     cleanupRequest(this);
 };
 

@@ -247,6 +247,31 @@ export function emitRequestClose<TRequest extends ClientRequestState>(request: T
     request.emit('close');
 }
 
+export function releaseKeepAliveRequest<
+    TRequest extends ClientRequestState & { _response: IncomingMessageTarget | null },
+    TAgent extends { options: { keepAlive?: boolean } },
+>(
+    request: TRequest & { agent: TAgent | boolean },
+    freeSocket: (agent: TAgent, transport: NonNullable<TRequest['_transport']>) => void,
+): boolean {
+    const transport = request._transport;
+    const agent = request.agent;
+    if (transport
+        && !request._aborted
+        && request._response?.complete
+        && agent
+        && typeof agent === 'object'
+        && agent.options.keepAlive
+        && String(request._response.headers.connection ?? '').toLowerCase() !== 'close'
+        && String(request.getHeader('connection') ?? '').toLowerCase() !== 'close') {
+        releaseRequestTransport(request);
+        freeSocket(agent, transport);
+        queueMicrotask(() => emitRequestClose(request));
+        return true;
+    }
+    return false;
+}
+
 export function applyRequestCommonOptions(self: ClientRequestState): void {
     if (self._options.timeout) self.setTimeout(self._options.timeout);
     const signal = self._options.signal;

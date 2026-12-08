@@ -30,6 +30,7 @@ import {
     initClientRequestState,
     normalizeClientRequestArgs,
     releaseRequestTransport,
+    releaseKeepAliveRequest,
     setRequestTimeout,
     writeRequest,
     formatClientRequestHeader,
@@ -606,24 +607,9 @@ HttpsClientRequest.prototype.setTimeout = function setTimeout(this: HttpsClientR
 };
 
 HttpsClientRequest.prototype._cleanup = function _cleanup(this: HttpsClientRequest): void {
-    const transport = this._transport;
-    const agent = this.agent;
-    const canKeepAlive = !!transport
-        && !this._aborted
-        && this._response?.complete
-        && agent
-        && typeof agent === 'object'
-        && agent.options.keepAlive
-        && String(this._response.headers.connection ?? '').toLowerCase() !== 'close'
-        && String(this.getHeader('connection') ?? '').toLowerCase() !== 'close';
-
-    if (canKeepAlive) {
-        releaseRequestTransport(this);
+    if (releaseKeepAliveRequest(this, (agent, transport) => {
         agent.freeSocket(transport as unknown as Socket, { ...this._options, host: this.host });
-        queueMicrotask(() => emitRequestClose(this));
-        return;
-    }
-
+    })) return;
     cleanupRequest(this);
 };
 
