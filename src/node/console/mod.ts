@@ -42,13 +42,6 @@ function outOfRange(name: string, expected: string, value: unknown): never {
     ), 'ERR_OUT_OF_RANGE');
 }
 
-/** Node's validateObject: null, an array and a function are all rejected. */
-function validateInspectOptions(value: unknown): void {
-    if (value === null || Array.isArray(value) || typeof value !== 'object') {
-        invalidArgType('options.inspectOptions', 'object', value);
-    }
-}
-
 function validateColorMode(value: unknown): void {
     if (typeof value === 'boolean' || value === 'auto') return;
     throw withCode(new TypeError(
@@ -163,7 +156,9 @@ class ConsoleImpl {
             validateColorMode(colorMode);
             if (opts.groupIndentation !== undefined) validateGroupIndentation(opts.groupIndentation);
             if (inspectOptions !== undefined) {
-                validateInspectOptions(inspectOptions);
+                if (inspectOptions === null || Array.isArray(inspectOptions) || typeof inspectOptions !== 'object') {
+                    invalidArgType('options.inspectOptions', 'object', inspectOptions);
+                }
                 // Both would decide `colors`, so node refuses the pair outright
                 // rather than silently letting one of them win.
                 if (inspectOptions.colors !== undefined && colorModeGiven) incompatibleOptionPair();
