@@ -228,20 +228,16 @@ function destroyTransportQuietly(transport: { destroy(): unknown }): void {
     }
 }
 
-function emitAbortedQuietly(res: IncomingMessageTarget): void {
-    try {
-        res.emit?.('aborted');
-    } catch {
-        // Keep error propagation on the normalized request error path.
-    }
-}
-
 function destroyIncompleteResponse(res: IncomingMessageTarget, error: Error): void {
     if (res.complete || res.destroyed) return;
     if (res.errored == null) res.errored = error;
     if (!res.aborted) {
         res.aborted = true;
-        emitAbortedQuietly(res);
+        try {
+            res.emit?.('aborted');
+        } catch {
+            // Keep error propagation on the normalized request error path.
+        }
     }
     res.destroy(res.listenerCount?.('error') ? error : undefined);
 }
@@ -385,10 +381,6 @@ export function normalizeClientRequestArgs<T extends ClientRequestOptions, TResp
         return [mergeUrlOptions(urlOrOptions, optionsOrCallback), callback];
     }
     return [urlOrOptions, optionsOrCallback as ((response: TResponse) => void) | undefined];
-}
-
-export function shouldSendZeroContentLength(method: string): boolean {
-    return method === 'POST' || method === 'PUT' || method === 'PATCH';
 }
 
 export function encodeRequestChunk(chunk: unknown, encoding?: BufferEncoding): Uint8Array {
@@ -761,7 +753,7 @@ export async function doBufferedRequest<TRequest extends ClientRequestState>(req
         if (
             !request.hasHeader('content-length') &&
             !request.hasHeader('transfer-encoding') &&
-            (bodyLength > 0 || shouldSendZeroContentLength(request.method))
+            (bodyLength > 0 || request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH')
         ) {
             request.setHeader('Content-Length', bodyLength);
         }
