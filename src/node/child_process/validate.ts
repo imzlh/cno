@@ -68,30 +68,22 @@ export interface ValidatedAbortSignal {
     readonly removeEventListener: (event: string, listener: () => void) => void;
 }
 
+function invalidAbortSignal(signal: unknown, name: string): never {
+    throw withCode(
+        new TypeError(`The "${name}" property must be an instance of AbortSignal. Received ${describeReceivedCompat(signal)}`),
+        'ERR_INVALID_ARG_TYPE',
+    );
+}
+
 export function validateAbortSignal(signal: unknown, name: string): ValidatedAbortSignal | undefined {
     if (signal === undefined) return undefined;
-    if (signal === null || typeof signal !== 'object') {
-        throw withCode(
-            new TypeError(`The "${name}" property must be an instance of AbortSignal. Received ${describeReceivedCompat(signal)}`),
-            'ERR_INVALID_ARG_TYPE',
-        );
-    }
+    if (signal === null || typeof signal !== 'object') invalidAbortSignal(signal, name);
 
     const aborted = Reflect.get(signal, 'aborted');
-    if (typeof aborted !== 'boolean') {
-        throw withCode(
-            new TypeError(`The "${name}" property must be an instance of AbortSignal. Received ${describeReceivedCompat(signal)}`),
-            'ERR_INVALID_ARG_TYPE',
-        );
-    }
+    if (typeof aborted !== 'boolean') invalidAbortSignal(signal, name);
     const addEventListener = Reflect.get(signal, 'addEventListener');
     const removeEventListener = Reflect.get(signal, 'removeEventListener');
-    if (typeof addEventListener !== 'function' || typeof removeEventListener !== 'function') {
-        throw withCode(
-            new TypeError(`The "${name}" property must be an instance of AbortSignal. Received ${describeReceivedCompat(signal)}`),
-            'ERR_INVALID_ARG_TYPE',
-        );
-    }
+    if (typeof addEventListener !== 'function' || typeof removeEventListener !== 'function') invalidAbortSignal(signal, name);
     return {
         receiver: signal,
         aborted,
