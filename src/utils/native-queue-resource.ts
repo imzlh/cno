@@ -98,6 +98,22 @@ export function _registerNativeQueueContextFactory(factory: NativeQueueContextFa
     };
 }
 
+function runContextCleanup(contexts: NativeQueueAsyncContext[], method: 'destroy' | 'release'): void {
+    let failure: unknown;
+    let failed = false;
+    for (const current of contexts) {
+        try {
+            current[method]();
+        } catch (error) {
+            if (!failed) {
+                failed = true;
+                failure = error;
+            }
+        }
+    }
+    if (failed) throw failure;
+}
+
 function createQueueContext(type: string, resource: object): NativeQueueAsyncContext | undefined {
     const factories = runtimeState.contextFactories;
     if (!factories || factories.size === 0) return undefined;
@@ -158,19 +174,7 @@ function createQueueContext(type: string, resource: object): NativeQueueAsyncCon
                 destroyPending = true;
                 return;
             }
-            let failure: unknown;
-            let failed = false;
-            for (const current of contexts) {
-                try {
-                    current.destroy();
-                } catch (error) {
-                    if (!failed) {
-                        failed = true;
-                        failure = error;
-                    }
-                }
-            }
-            if (failed) throw failure;
+            runContextCleanup(contexts, 'destroy');
         },
         release() {
             if (initDepth !== 0) {
@@ -178,19 +182,7 @@ function createQueueContext(type: string, resource: object): NativeQueueAsyncCon
                 return;
             }
             nextInit = contexts.length;
-            let failure: unknown;
-            let failed = false;
-            for (const current of contexts) {
-                try {
-                    current.release();
-                } catch (error) {
-                    if (!failed) {
-                        failed = true;
-                        failure = error;
-                    }
-                }
-            }
-            if (failed) throw failure;
+            runContextCleanup(contexts, 'release');
         },
     };
     return combined;
