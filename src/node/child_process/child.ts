@@ -209,14 +209,20 @@ ChildProcessImpl.prototype._failSpawn = function _failSpawn(this: ChildProcessIm
     });
 };
 
-ChildProcessImpl.prototype._createWritable = function _createWritable(this: ChildProcessImpl, pipe: CModuleStreams.Pipe): Writable {
-    return new Writable({
+function pipeWriteOptions(pipe: CModuleStreams.Pipe) {
+    return {
         write(chunk: unknown, _encoding: BufferEncoding, callback: (error?: Error | null) => void) {
             pipe.write(stdioChunkBytes(chunk)).then(() => callback()).catch(callback);
         },
         async final(callback: (error?: Error | null) => void) {
             try { await pipe.shutdown(); } catch { closeQuietly(pipe); } finally { callback(); }
         },
+    };
+}
+
+ChildProcessImpl.prototype._createWritable = function _createWritable(this: ChildProcessImpl, pipe: CModuleStreams.Pipe): Writable {
+    return new Writable({
+        ...pipeWriteOptions(pipe),
         // destroy() skips final(), so it must close the native pipe itself.
         destroy(error: Error | null, callback: (error?: Error | null) => void) {
             closeQuietly(pipe);
@@ -260,14 +266,7 @@ ChildProcessImpl.prototype._createReadable = function _createReadable(this: Chil
 };
 
 ChildProcessImpl.prototype._createDuplex = function _createDuplex(this: ChildProcessImpl, pipe: CModuleStreams.Pipe): Duplex {
-    const duplex = new Duplex({
-        write(chunk: unknown, _encoding: BufferEncoding, callback: (error?: Error | null) => void) {
-            pipe.write(stdioChunkBytes(chunk)).then(() => callback()).catch(callback);
-        },
-        async final(callback: (error?: Error | null) => void) {
-            try { await pipe.shutdown(); } catch { closeQuietly(pipe); } finally { callback(); }
-        },
-    });
+    const duplex = new Duplex(pipeWriteOptions(pipe));
 
     attachPipeReader(duplex, pipe);
     return duplex;
