@@ -905,15 +905,11 @@ async function writeDirectStream(destination: number | StdioFile, stream: Readab
     let written = 0;
     try {
         while (true) {
-            const next = await reader.read();
-            if (typeof destination === 'number') {
-                if (next.done) break;
-                written += writeBorrowedBytes(destination, await inputBytes(next.value));
-            } else {
-                const { value, done } = next;
-                if (done) break;
-                written += await destination.write(value as string | ArrayBufferView | ArrayBufferLike | Blob);
-            }
+            const { value, done } = await reader.read();
+            if (done) break;
+            written += typeof destination === 'number'
+                ? writeBorrowedBytes(destination, await inputBytes(value))
+                : await destination.write(value as string | ArrayBufferView | ArrayBufferLike | Blob);
         }
         return written;
     } catch (error) {
