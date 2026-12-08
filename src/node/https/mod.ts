@@ -19,19 +19,14 @@ import {
     type AgentLike,
     type ClientHooks,
     type ClientRequestState,
-    abortRequest,
     cleanupRequest,
     connectRequest,
     connectRequestWithAgent,
     connectSecureTransport,
-    destroyRequest,
-    endRequest,
+    installClientRequestMethods,
     initClientRequestState,
     normalizeClientRequestArgs,
     releaseKeepAliveRequest,
-    setRequestTimeout,
-    writeRequest,
-    formatClientRequestHeader,
 } from '../_internal/http-client';
 import {
     createServerRequestObjects,
@@ -57,7 +52,6 @@ import { arrayBufferBackedBytes } from '../_internal/buffer';
 import { dispatchServerRequest } from '../_internal/server-request-runtime';
 import { createServerRequestParser, type ParsedServerRequest } from '../_internal/server-request-parser';
 import {
-    onClientRequestStart,
     onServerRequestStart,
     onServerResponseCreated,
     onServerResponseFinish,
@@ -564,6 +558,8 @@ const HttpsClientRequest: HttpsClientRequestConstructor = function HttpsClientRe
 Object.setPrototypeOf(HttpsClientRequest, OutgoingMessageImpl);
 HttpsClientRequest.prototype = Object.create(OutgoingMessageImpl.prototype);
 
+installClientRequestMethods(HttpsClientRequest.prototype, HTTPS_CLIENT_HOOKS);
+
 HttpsClientRequest.prototype._connect = function _connect(this: HttpsClientRequest): Promise<void> {
     if (this.agent && typeof this.agent === 'object' && typeof this.agent.addRequest === 'function') {
         return connectRequestWithAgent(this, HTTPS_CLIENT_HOOKS, this.agent as unknown as AgentLike<HttpsClientRequest>);
@@ -575,33 +571,6 @@ HttpsClientRequest.prototype.onSocket = function onSocket(this: HttpsClientReque
     this.socket = socket;
     this._transport = socket;
     this.emit('socket', socket);
-};
-
-HttpsClientRequest.prototype._implicitHeader = function _implicitHeader(this: HttpsClientRequest): void {
-    this._header = formatClientRequestHeader(this);
-};
-
-HttpsClientRequest.prototype.write = function write(this: HttpsClientRequest, chunk: unknown, encodingOrCb?: BufferEncoding | ((err?: Error) => void), cb?: (err?: Error) => void): boolean {
-    return writeRequest(this, chunk, encodingOrCb, cb, HTTPS_CLIENT_HOOKS);
-};
-
-HttpsClientRequest.prototype.end = function end(this: HttpsClientRequest, chunk?: unknown, encodingOrCb?: BufferEncoding | (() => void), cb?: () => void): HttpsClientRequest {
-    if (!this.writableEnded && onClientRequestStart.hasSubscribers) {
-        onClientRequestStart.publish({ request: this });
-    }
-    return endRequest(this, chunk, encodingOrCb, cb, HTTPS_CLIENT_HOOKS) as HttpsClientRequest;
-};
-
-HttpsClientRequest.prototype.abort = function abort(this: HttpsClientRequest): void {
-    abortRequest(this);
-};
-
-HttpsClientRequest.prototype.destroy = function destroy(this: HttpsClientRequest, error?: Error): HttpsClientRequest {
-    return destroyRequest(this, error) as HttpsClientRequest;
-};
-
-HttpsClientRequest.prototype.setTimeout = function setTimeout(this: HttpsClientRequest, timeout: number, callback?: () => void): HttpsClientRequest {
-    return setRequestTimeout(this, timeout, callback) as HttpsClientRequest;
 };
 
 HttpsClientRequest.prototype._cleanup = function _cleanup(this: HttpsClientRequest): void {

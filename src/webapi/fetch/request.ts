@@ -244,15 +244,11 @@ export class Request implements globalThis.Request {
     }
 
     async arrayBuffer(): Promise<ArrayBuffer> {
-        const b = await this.getBodyBuffer();
-        if (!b) return new ArrayBuffer(0);
-        return bytesToArrayBuffer(b);
+        return bytesToArrayBuffer((await this.getBodyBuffer()) ?? new Uint8Array(0));
     }
 
     async bytes(): Promise<Uint8Array> {
-        const b = await this.getBodyBuffer();
-        if (!b) return new Uint8Array(0);
-        return b;
+        return (await this.getBodyBuffer()) ?? new Uint8Array(0);
     }
     async blob(): Promise<Blob> { return new Blob([await this.arrayBuffer()], { type: this.headers.get('content-type') || '' }); }
     async formData(): Promise<FormData> {

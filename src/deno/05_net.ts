@@ -272,21 +272,7 @@ class TlsConn implements Deno.TlsConn {
         this.$writable = new WritableStream({
             write: async (chunk, control) => {
                 try {
-                    await this.$handshake;
-                    let written = 0;
-                    let retries = 0;
-                    while (written < chunk.length) {
-                        const n = $pipe.write(chunk.subarray(written));
-                        if (n === null) {
-                            if (++retries > 100) throw new Error('TLS write stall');
-                            await this.output();
-                            await this.waitForTlsProgress();
-                            continue;
-                        }
-                        retries = 0;
-                        written += n;
-                        await this.output();
-                    }
+                    await this.writeAll(chunk, 100);
                 } catch (e) {
                     control.error(wrapFSErr(e));
                 }
@@ -295,6 +281,25 @@ class TlsConn implements Deno.TlsConn {
         this.localAddr = addrinfo2deno(this.$rawPipe.sockname);
         this.remoteAddr = addrinfo2deno(this.$rawPipe.peername);
         this.startEncryptedRead();
+    }
+
+    private async writeAll(chunk: Uint8Array, maxRetries = Infinity): Promise<number> {
+        await this.$handshake;
+        let written = 0;
+        let retries = 0;
+        while (written < chunk.byteLength) {
+            const n = this.$pipe.write(chunk.subarray(written));
+            if (n === null) {
+                if (++retries > maxRetries) throw new Error('TLS write stall');
+                await this.output();
+                await this.waitForTlsProgress();
+                continue;
+            }
+            retries = 0;
+            written += n;
+            await this.output();
+        }
+        return written;
     }
 
     @wrapDenoError
@@ -479,19 +484,7 @@ class TlsConn implements Deno.TlsConn {
 
     @wrapDenoError
     async write(p: Uint8Array): Promise<number> {
-        await this.$handshake;
-        let written = 0;
-        while (written < p.byteLength) {
-            const n = this.$pipe.write(p.subarray(written));
-            if (n === null) {
-                await this.output();
-                await this.waitForTlsProgress();
-                continue;
-            }
-            written += n;
-            await this.output();
-        }
-        return written;
+        return this.writeAll(p);
     }
 
     @wrapDenoError

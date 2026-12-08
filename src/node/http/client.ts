@@ -7,25 +7,17 @@ import {
     type ClientHooks,
     type ClientRequestOptions,
     type ClientRequestState,
-    abortRequest,
     cleanupRequest,
     connectPlainTransport,
     connectRequest,
     connectRequestWithAgent,
-    destroyRequest,
-    endRequest,
+    installClientRequestMethods,
     expectsContinue,
     initClientRequestState,
     normalizeClientRequestArgs,
     releaseKeepAliveRequest,
-    setRequestTimeout,
     startContinueHandshake,
-    writeRequest,
-    formatClientRequestHeader,
 } from '../_internal/http-client';
-import {
-    onClientRequestStart,
-} from '../diagnostics_channel/builtins';
 import { EventEmitter } from '../events';
 import { Socket } from '../net';
 import { flattenPrototype } from '../_internal/prototype';
@@ -131,27 +123,7 @@ ClientRequestImpl.prototype._connect = function _connect(this: ClientRequestImpl
     return connectRequest(this, HTTP_CLIENT_HOOKS);
 };
 
-ClientRequestImpl.prototype.write = function write(this: ClientRequestImpl, chunk: unknown, encodingOrCb?: BufferEncoding | ((err?: Error) => void), cb?: (err?: Error) => void): boolean {
-    return writeRequest(this, chunk, encodingOrCb, cb, HTTP_CLIENT_HOOKS);
-};
-
-ClientRequestImpl.prototype.end = function end(this: ClientRequestImpl, chunk?: unknown, encodingOrCb?: BufferEncoding | (() => void), cb?: () => void): ClientRequestImpl {
-    // Node publishes http.client.request.start from ClientRequest._finish(),
-    // which OutgoingMessage.end() reaches exactly once — a second end() returns
-    // early. `writableEnded` is cno's equivalent guard (see endRequest).
-    if (!this.writableEnded && onClientRequestStart.hasSubscribers) {
-        onClientRequestStart.publish({ request: this });
-    }
-    return endRequest(this, chunk, encodingOrCb, cb, HTTP_CLIENT_HOOKS);
-};
-
-ClientRequestImpl.prototype.abort = function abort(this: ClientRequestImpl): void {
-    abortRequest(this);
-};
-
-ClientRequestImpl.prototype.destroy = function destroy(this: ClientRequestImpl, error?: Error): ClientRequestImpl {
-    return destroyRequest(this, error);
-};
+installClientRequestMethods(ClientRequestImpl.prototype, HTTP_CLIENT_HOOKS);
 
 ClientRequestImpl.prototype._cleanup = function _cleanup(this: ClientRequestImpl): void {
     if (releaseKeepAliveRequest(this, (agent, transport) => {
@@ -166,10 +138,6 @@ ClientRequestImpl.prototype.onSocket = function onSocket(this: ClientRequestImpl
     this.emit('socket', socket);
 };
 
-ClientRequestImpl.prototype._implicitHeader = function _implicitHeader(this: ClientRequestImpl): void {
-    this._header = formatClientRequestHeader(this);
-};
-
 ClientRequestImpl.prototype.flushHeaders = function flushHeaders(this: ClientRequestImpl): void {
     // OutgoingMessage.flushHeaders() only set `headersSent`; on a client it has
     // to actually connect and put the head on the wire.
@@ -182,10 +150,6 @@ ClientRequestImpl.prototype.setNoDelay = function setNoDelay(this: ClientRequest
 
 ClientRequestImpl.prototype.setSocketKeepAlive = function setSocketKeepAlive(this: ClientRequestImpl, enable?: boolean, initialDelay?: number): void {
     this.socket?.setKeepAlive(enable ?? true, initialDelay ?? 0);
-};
-
-ClientRequestImpl.prototype.setTimeout = function setTimeout(this: ClientRequestImpl, timeout: number, callback?: () => void): ClientRequestImpl {
-    return setRequestTimeout(this, timeout, callback);
 };
 
 ClientRequestImpl.prototype.getRawHeaderNames = function getRawHeaderNames(this: ClientRequestImpl): string[] {

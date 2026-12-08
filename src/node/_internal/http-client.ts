@@ -19,6 +19,7 @@ import {
     anyClientChannelActive,
     instrumentClientRequest,
     onClientRequestCreated,
+    onClientRequestStart,
 } from '../diagnostics_channel/builtins';
 
 const dns = import.meta.use('dns');
@@ -171,6 +172,42 @@ export interface ClientHooks<TRequest extends ClientRequestState = ClientRequest
     waitForSecureConnect?: boolean;
     createIncomingMessage(socket: TRequest['socket']): IncomingMessageTarget;
     connect(request: TRequest): Promise<RequestTransport<TRequest>>;
+}
+
+interface ClientRequestMethods<TRequest extends ClientRequestState> {
+    write(this: TRequest, chunk: unknown, encodingOrCb?: BufferEncoding | ((err?: Error | null) => void), cb?: (err?: Error | null) => void): boolean;
+    end(this: TRequest, chunk?: unknown, encodingOrCb?: BufferEncoding | (() => void), cb?: () => void): TRequest;
+    abort(this: TRequest): void;
+    destroy(this: TRequest, error?: Error): TRequest;
+    setTimeout(this: TRequest, timeout: number, callback?: () => void): TRequest;
+    _implicitHeader(this: TRequest): void;
+}
+
+export function installClientRequestMethods<TRequest extends ClientRequestState>(
+    prototype: ClientRequestMethods<TRequest>,
+    hooks: ClientHooks<TRequest>,
+): void {
+    prototype.write = function write(this: TRequest, chunk, encodingOrCb, cb) {
+        return writeRequest(this, chunk, encodingOrCb, cb, hooks);
+    };
+    prototype.end = function end(this: TRequest, chunk, encodingOrCb, cb) {
+        if (!this.writableEnded && onClientRequestStart.hasSubscribers) {
+            onClientRequestStart.publish({ request: this });
+        }
+        return endRequest(this, chunk, encodingOrCb, cb, hooks);
+    };
+    prototype.abort = function abort(this: TRequest) {
+        abortRequest(this);
+    };
+    prototype.destroy = function destroy(this: TRequest, error) {
+        return destroyRequest(this, error);
+    };
+    prototype.setTimeout = function setTimeout(this: TRequest, timeout, callback) {
+        return setRequestTimeout(this, timeout, callback);
+    };
+    prototype._implicitHeader = function _implicitHeader(this: TRequest) {
+        this._header = formatClientRequestHeader(this);
+    };
 }
 
 type RequestTransport<TRequest extends ClientRequestState> = NonNullable<TRequest['_transport']>;

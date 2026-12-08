@@ -1,7 +1,7 @@
 import { Headers } from "../headers";
 import { type NetworkCallFrame } from "../../utils/network-hooks";
 import { bytesToArrayBuffer } from "../../utils/bytes";
-import { assertBodyStreamUsable, bodyContentType, bodyToStream, ensureFormDataContentType, isBodyStreamDisturbed, isNullBodyStatus, parseFormData, readStreamBody, serializeBody, utf8Decoder } from "./helpers";
+import { assertBodyStreamUsable, bodyContentType, bodyToStream, ensureFormDataContentType, isBodyStreamDisturbed, isNullBodyStatus, parseFormData, readStreamBody, utf8Decoder } from "./helpers";
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 type ResponseBodySource = BodyInit | ReadableStream<Uint8Array> | Uint8Array | null;
