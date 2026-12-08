@@ -38,11 +38,18 @@ function validateForeignLibraryInterface(symbols: unknown): asserts symbols is D
         if (sym === null || typeof sym !== 'object') {
             throw new TypeError('ForeignFunction or ForeignStatic must be an object');
         }
-        if ('parameters' in sym) {
-            const name = Reflect.get(sym, 'name');
-            if (name !== undefined && typeof name !== 'string') {
-                throw new TypeError('ForeignFunction name must be a string');
-            }
+        const isFunction = 'parameters' in sym;
+        const kind = isFunction ? 'ForeignFunction' : 'ForeignStatic';
+        if (!isFunction && !('type' in sym)) {
+            throw new TypeError('Invalid foreign symbol definition');
+        }
+        const name = Reflect.get(sym, 'name');
+        if (name !== undefined && typeof name !== 'string') {
+            throw new TypeError(`${kind} name must be a string`);
+        }
+        const optional = Reflect.get(sym, 'optional');
+
+        if (isFunction) {
             const parameters = Reflect.get(sym, 'parameters');
             if (!Array.isArray(parameters)) throw new TypeError('ForeignFunction parameters must be an array');
             for (const type of parameters) validateNativeType(type, false);
@@ -51,25 +58,15 @@ function validateForeignLibraryInterface(symbols: unknown): asserts symbols is D
             if (nonblocking !== undefined && typeof nonblocking !== 'boolean') {
                 throw new TypeError('ForeignFunction nonblocking must be a boolean');
             }
-            const optional = Reflect.get(sym, 'optional');
             if (optional !== undefined && typeof optional !== 'boolean') {
                 throw new TypeError('ForeignFunction optional must be a boolean');
             }
             continue;
         }
-        if ('type' in sym) {
-            const name = Reflect.get(sym, 'name');
-            if (name !== undefined && typeof name !== 'string') {
-                throw new TypeError('ForeignStatic name must be a string');
-            }
-            validateNativeType(Reflect.get(sym, 'type'), false);
-            const optional = Reflect.get(sym, 'optional');
-            if (optional !== undefined && typeof optional !== 'boolean') {
-                throw new TypeError('ForeignStatic optional must be a boolean');
-            }
-            continue;
+        validateNativeType(Reflect.get(sym, 'type'), false);
+        if (optional !== undefined && typeof optional !== 'boolean') {
+            throw new TypeError('ForeignStatic optional must be a boolean');
         }
-        throw new TypeError('Invalid foreign symbol definition');
     }
 }
 
