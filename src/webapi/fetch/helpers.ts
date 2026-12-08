@@ -353,6 +353,47 @@ export function iterableBodyToStream(body: BodyIterable): ReadableStream<Uint8Ar
     });
 }
 
+export function bodyToStream(
+    body: unknown,
+    options: { buffered?: Uint8Array | null; formDataBoundary?: string; stringifyFallback?: boolean; lazyBlob?: boolean } = {},
+): ReadableStream<Uint8Array> {
+    if (isReadableStreamLike(body)) {
+        assertBodyStreamUsable(body);
+        return body;
+    }
+    const data = options.buffered ?? serializeBody(body);
+    if (data !== null) {
+        return new ReadableStream({
+            start(controller: ReadableStreamDefaultController<Uint8Array>) {
+                controller.enqueue(data);
+                controller.close();
+            },
+        });
+    }
+    if (body instanceof Blob) {
+        const read = async (controller: ReadableStreamDefaultController<Uint8Array>) => {
+            controller.enqueue(new Uint8Array(await body.arrayBuffer()));
+            controller.close();
+        };
+        return new ReadableStream(options.lazyBlob ? { pull: read } : { start: read });
+    }
+    if (body instanceof FormData) {
+        return new ReadableStream({
+            start: async (controller: ReadableStreamDefaultController<Uint8Array>) => {
+                controller.enqueue(await serializeFormData(body, options.formDataBoundary));
+                controller.close();
+            },
+        });
+    }
+    if (isBodyIterable(body)) return iterableBodyToStream(body);
+    return new ReadableStream({
+        start(controller: ReadableStreamDefaultController<Uint8Array>) {
+            if (options.stringifyFallback) controller.enqueue(engine.encodeString(String(body)));
+            controller.close();
+        },
+    });
+}
+
 export function isNullBodyStatus(status: number): boolean {
     return NULL_BODY_STATUS.has(status);
 }

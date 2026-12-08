@@ -1,7 +1,7 @@
 import { Headers } from "../headers";
 import { type NetworkCallFrame } from "../../utils/network-hooks";
 import { bytesToArrayBuffer } from "../../utils/bytes";
-import { assertBodyStreamUsable, bodyContentType, ensureFormDataContentType, engine, isBodyIterable, isBodyStreamDisturbed, isNullBodyStatus, isReadableStreamLike, iterableBodyToStream, parseFormData, readStreamBody, serializeBody, serializeFormData, utf8Decoder } from "./helpers";
+import { assertBodyStreamUsable, bodyContentType, bodyToStream, ensureFormDataContentType, isBodyStreamDisturbed, isNullBodyStatus, parseFormData, readStreamBody, serializeBody, utf8Decoder } from "./helpers";
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 type ResponseBodySource = BodyInit | ReadableStream<Uint8Array> | Uint8Array | null;
@@ -106,46 +106,7 @@ export class Response implements globalThis.Response {
     }
 
     private createBodyStream(bodyInit: unknown, formDataBoundary?: string): ReadableStream<Uint8Array> {
-        if (isReadableStreamLike(bodyInit)) {
-            assertBodyStreamUsable(bodyInit);
-            return bodyInit;
-        }
-        const data = serializeBody(bodyInit);
-        if (data !== null) {
-            const cap = data;
-            return new ReadableStream({
-                start(c: ReadableStreamDefaultController<Uint8Array>) {
-                    c.enqueue(cap);
-                    c.close();
-                },
-            });
-        }
-        if (bodyInit instanceof Blob) {
-            return new ReadableStream({
-                start: async (c: ReadableStreamDefaultController<Uint8Array>) => {
-                    const r = new Uint8Array(await bodyInit.arrayBuffer());
-                    c.enqueue(r);
-                    c.close();
-                },
-            });
-        }
-        if (bodyInit instanceof FormData) {
-            return new ReadableStream({
-                start: async (c: ReadableStreamDefaultController<Uint8Array>) => {
-                    const r = await serializeFormData(bodyInit, formDataBoundary);
-                    c.enqueue(r);
-                    c.close();
-                },
-            });
-        }
-        if (isBodyIterable(bodyInit)) return iterableBodyToStream(bodyInit);
-        return new ReadableStream({
-            start: async (c: ReadableStreamDefaultController<Uint8Array>) => {
-                const r = engine.encodeString(String(bodyInit));
-                c.enqueue(r);
-                c.close();
-            },
-        });
+        return bodyToStream(bodyInit, { formDataBoundary, stringifyFallback: true });
     }
 
     clone(): Response {
