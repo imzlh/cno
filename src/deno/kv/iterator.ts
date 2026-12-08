@@ -25,8 +25,6 @@ export class KvListIterator<T = unknown> implements AsyncIterableIterator<Deno.K
         reverse: boolean;
         limit: number;
         batchSize: number;
-        consistency: 'strong' | 'eventual';
-        cursor?: string;
     };
     private buffer: InternalEntry[] = [];
     private nextCursor: string | null = null;
@@ -42,8 +40,6 @@ export class KvListIterator<T = unknown> implements AsyncIterableIterator<Deno.K
             reverse: options.reverse ?? false,
             limit: options.limit ?? Infinity,
             batchSize: options.batchSize ?? defaultBatchSize,
-            cursor: options.cursor,
-            consistency: options.consistency ?? 'strong',
         };
         this.nextCursor = options.cursor ?? null;
     }

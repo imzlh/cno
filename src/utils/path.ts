@@ -140,11 +140,6 @@ export function isDrivePath(path: string): boolean {
     return !isPosixCompatible && /^[A-Za-z]:/.test(path);
 }
 
-/** Windows drive-relative paths are not absolute, but still escape a WASI root. */
-export function isRootedOrDrivePath(path: string): boolean {
-    return isAbsolutePath(path) || isDrivePath(path);
-}
-
 export function resolvePath(path: string, cwd: string): string {
     if (isAbsolutePath(path)) {
         if (!isPosixCompatible && (path.startsWith('/') || path.startsWith('\\'))
