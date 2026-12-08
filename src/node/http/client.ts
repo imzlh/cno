@@ -185,6 +185,15 @@ function deleteEmptyList<T>(table: Record<string, T[]>, name: string): void {
     if (table[name]?.length === 0) delete table[name];
 }
 
+function removeSocketFromTable(table: AgentSocketTable, name: string, socket: Socket): void {
+    const sockets = table[name];
+    if (sockets) {
+        const index = sockets.indexOf(socket);
+        if (index !== -1) sockets.splice(index, 1);
+        deleteEmptyList(table, name);
+    }
+}
+
 function isReusableSocket(socket: Socket): boolean {
     return !socket._destroyed && socket.readyState === 'open'
         && socket.readableLength === 0 && !socket._tcp?.hasPendingRead();
@@ -435,12 +444,7 @@ export class Agent extends EventEmitter {
 
     freeSocket(socket: Socket, options: ClientRequestArgs): void {
         const name = this.getName(options);
-        const sockets = this.sockets[name];
-        if (sockets) {
-            const index = sockets.indexOf(socket);
-            if (index !== -1) sockets.splice(index, 1);
-            deleteEmptyList(this.sockets, name);
-        }
+        removeSocketFromTable(this.sockets, name, socket);
 
         const queued = this.requests[name];
         if (!isReusableSocket(socket)) {
@@ -511,12 +515,7 @@ export class Agent extends EventEmitter {
             this._freeTimers.delete(socket);
             // Drop idle free socket (Node Agent free-socket timeout).
             const name = this.getName(options);
-            const free = this.freeSockets[name];
-            if (free) {
-                const i = free.indexOf(socket);
-                if (i !== -1) free.splice(i, 1);
-                deleteEmptyList(this.freeSockets, name);
-            }
+            removeSocketFromTable(this.freeSockets, name, socket);
             if (isReusableSocket(socket) || !socket._destroyed) socket.destroy();
         }, idle);
         // Idle free-socket timer must not keep the event loop alive.
@@ -528,18 +527,8 @@ export class Agent extends EventEmitter {
         this._clearFreeTimer(socket);
         this._uncountSocket(socket);
         const name = this.getName(options);
-        const sockets = this.sockets[name];
-        if (sockets) {
-            const index = sockets.indexOf(socket);
-            if (index !== -1) sockets.splice(index, 1);
-            deleteEmptyList(this.sockets, name);
-        }
-        const freeSockets = this.freeSockets[name];
-        if (freeSockets) {
-            const index = freeSockets.indexOf(socket);
-            if (index !== -1) freeSockets.splice(index, 1);
-            deleteEmptyList(this.freeSockets, name);
-        }
+        removeSocketFromTable(this.sockets, name, socket);
+        removeSocketFromTable(this.freeSockets, name, socket);
         this._pumpQueue(name, options);
     }
 
