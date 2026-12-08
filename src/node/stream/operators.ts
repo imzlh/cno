@@ -304,32 +304,32 @@ function flatMapOperator(this: StreamLike, fn: AnyFn, options?: OperatorOptions)
     })();
 }
 
-function takeOperator(this: StreamLike, count: unknown, options?: OperatorOptions): AsyncGenerator<unknown> {
+function sliceOperator(
+    this: StreamLike,
+    count: unknown,
+    options: OperatorOptions | undefined,
+    taking: boolean,
+): AsyncGenerator<unknown> {
     validateStreamOptions(options);
     let number = toIntegerOrInfinity(count);
-    return (async function* take(this: StreamLike) {
+    const stream = this;
+    return (async function* slice() {
         if (options?.signal?.aborted) throw new AbortError(options.signal.reason);
-        for await (const val of this as AsyncIterable<unknown>) {
+        for await (const val of stream as AsyncIterable<unknown>) {
             if (options?.signal?.aborted) throw new AbortError(options.signal.reason);
-            if (number-- > 0) yield val;
+            if (taking ? number-- > 0 : number-- <= 0) yield val;
 
-            // Don't pull another item once the budget is spent — this early
-            // return is what destroys the source on take(n).
-            if (number <= 0) return;
+            if (taking && number <= 0) return;
         }
-    }).call(this);
+    })();
+}
+
+function takeOperator(this: StreamLike, count: unknown, options?: OperatorOptions): AsyncGenerator<unknown> {
+    return sliceOperator.call(this, count, options, true);
 }
 
 function dropOperator(this: StreamLike, count: unknown, options?: OperatorOptions): AsyncGenerator<unknown> {
-    validateStreamOptions(options);
-    let number = toIntegerOrInfinity(count);
-    return (async function* drop(this: StreamLike) {
-        if (options?.signal?.aborted) throw new AbortError(options.signal.reason);
-        for await (const val of this as AsyncIterable<unknown>) {
-            if (options?.signal?.aborted) throw new AbortError(options.signal.reason);
-            if (number-- <= 0) yield val;
-        }
-    }).call(this);
+    return sliceOperator.call(this, count, options, false);
 }
 
 /* ------------------------------------------------- promise-returning ops --- */
