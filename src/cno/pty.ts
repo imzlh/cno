@@ -4,7 +4,6 @@ import { wrapFSErr } from "../utils/wrap";
 import { nativeSignalFromNumber, nativeSignalName, nativeSignalNumber, probeProcess } from "../utils/signals";
 
 const process = import.meta.use('process');
-const error = import.meta.use('error');
 
 function closePipe(pipe: CModuleStreams.Pipe): void {
     try {
@@ -35,8 +34,7 @@ function pipeToReadable(pipe: CModuleStreams.Pipe): ReadableStream<Uint8Array> {
 function pipeToWritable(pipe: CModuleStreams.Pipe): WritableStream<Uint8Array> {
     return new WritableStream({
         write: async (data) => {
-            const n = await pipe.write(data);
-            if (n === null) throw error.Error(error.errno.EOF);
+            await pipe.write(data);
         },
         close: () => closePipe(pipe),
         abort: () => closePipe(pipe),

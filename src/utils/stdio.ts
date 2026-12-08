@@ -63,7 +63,6 @@ function queueFd<T>(fd: number, op: () => Promise<T>): Promise<T> {
         let operation: Promise<T>;
         try { operation = Promise.resolve(op()); }
         catch (e) { operation = Promise.reject(e); }
-        void operation.catch(() => {});
         return operation;
     };
     const result = previous ? previous.then(runOp) : runOp();
@@ -72,7 +71,6 @@ function queueFd<T>(fd: number, op: () => Promise<T>): Promise<T> {
     void tail.then(() => {
         if (asyncQueues[fd] === tail) delete asyncQueues[fd];
     });
-    void result.catch(() => {});
     return result;
 }
 
