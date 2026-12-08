@@ -1,6 +1,9 @@
 import path from '../path';
 import { fileURLToPath } from '../url';
+import { getEnv } from '../../utils/env';
 import { nodeEnvEntriesToObject, parseNodeEnvEntries } from './dotenv';
+
+export { getEnv as readEnv };
 
 const os = import.meta.use('os');
 const fs = import.meta.use('fs');
@@ -8,14 +11,6 @@ const engine = import.meta.use('engine');
 const { resolve: resolvePath } = path;
 
 export type EnvFilePath = string | URL | Uint8Array;
-
-export function readEnv(name: string): string | undefined {
-    try {
-        return os.getenv(name);
-    } catch {
-        return undefined;
-    }
-}
 
 function isWindowsPlatform(): boolean {
     return os.platform === 'windows' || os.platform === 'win32';
@@ -44,7 +39,7 @@ export function resolveEnvFilePath(path: EnvFilePath): string {
 
 function applyNodeVars(vars: Iterable<readonly [string, string]>): void {
     for (const [key, value] of vars) {
-        if (readEnv(key) === undefined) os.setenv(key, value);
+        if (getEnv(key) === undefined) os.setenv(key, value);
     }
 }
 
