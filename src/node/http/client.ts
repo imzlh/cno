@@ -205,6 +205,7 @@ function isReusableSocket(socket: Socket): boolean {
  * redispatches with the original key.
  */
 const QUEUED_AGENT_OPTIONS = Symbol('cno.agent.queuedOptions');
+const PREPARED_AGENT_OPTIONS = Symbol('cno.agent.preparedOptions');
 
 export class Agent extends EventEmitter {
     static defaultMaxSockets = Infinity;
@@ -225,8 +226,7 @@ export class Agent extends EventEmitter {
     private _freeTimers = new WeakMap<Socket, number>();
     /** Slots reserved while a connection factory has not produced a socket. */
     private _pendingByName: Record<string, number> = Object.create(null);
-    /** Sockets already counted in totalSocketCount, so release cannot double-count. */
-    private _counted = new WeakSet<Socket>();
+    private _socketNames = new WeakMap<Socket, string>();
 
     constructor(options?: AgentOptions) {
         super();
@@ -269,6 +269,16 @@ export class Agent extends EventEmitter {
         if (socket) oncreate(null, socket);
     }
 
+    protected prepareOptions(options: ClientRequestArgs): ClientRequestArgs {
+        if (Reflect.get(options, PREPARED_AGENT_OPTIONS) === true) return options;
+        const prepared = { ...this.options } as ClientRequestArgs;
+        for (const [key, value] of Object.entries(options)) {
+            if (value !== undefined) (prepared as Record<string, unknown>)[key] = value;
+        }
+        Object.defineProperty(prepared, PREPARED_AGENT_OPTIONS, { value: true });
+        return prepared;
+    }
+
     getName(options: ClientRequestArgs): string {
         // Node's key is `host:port:localAddress:family`: trailing segments are
         // appended only when set, `family` is part of the key, and a missing
@@ -284,7 +294,8 @@ export class Agent extends EventEmitter {
     }
 
     addRequest(req: ClientRequestImpl, options: ClientRequestArgs): void {
-        const name = this.getName(options);
+        const prepared = this.prepareOptions(options);
+        const name = this.getName(prepared);
         const freeSockets = this.freeSockets[name] ??= [];
         const lifo = (this.options.scheduling ?? 'lifo') === 'lifo';
 
@@ -318,13 +329,13 @@ export class Agent extends EventEmitter {
                 else delete this._pendingByName[name];
             };
             try {
-                this.createSocket(req, options, (err, assignedSocket) => {
+                this.createSocket(req, prepared, (err, assignedSocket) => {
                     releasePending();
                     if (err) {
-                        this._pumpQueue(name, options);
+                        this._pumpQueue(name, prepared);
                         req.destroy(err);
                     } else if (assignedSocket) {
-                        if (!this._registerSocket(assignedSocket, name, options)) {
+                        if (!this._registerSocket(assignedSocket, name, prepared)) {
                             req.destroy(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
                             return;
                         }
@@ -363,19 +374,19 @@ export class Agent extends EventEmitter {
                         req.once('close', onRequestClose);
                         if (assignedSocket.destroyed) onClose();
                     } else {
-                        this._pumpQueue(name, options);
+                        this._pumpQueue(name, prepared);
                     }
                 });
             } catch (error) {
                 releasePending();
-                this._pumpQueue(name, options);
+                this._pumpQueue(name, prepared);
                 throw error;
             }
         } else {
             // Remember the exact options this request was queued under: the
             // caller's object is derived, so recomputing getName() at pump time
             // could land on a different key.
-            Reflect.set(req, QUEUED_AGENT_OPTIONS, options);
+            Reflect.set(req, QUEUED_AGENT_OPTIONS, prepared);
             (this.requests[name] ??= []).push(req);
         }
     }
@@ -388,22 +399,16 @@ export class Agent extends EventEmitter {
     }
 
     private _registerSocket(socket: Socket, name: string, options: ClientRequestArgs): boolean {
-        if (this._counted.has(socket)) return !socket.destroyed;
-        this._counted.add(socket);
+        if (this._socketNames.has(socket)) return !socket.destroyed;
+        this._socketNames.set(socket, name);
         (this.sockets[name] ??= []).push(socket);
         this.totalSocketCount++;
         const onClose = () => this.removeSocket(socket, options);
         socket.once('close', onClose);
         if (!socket.destroyed) return true;
         socket.off('close', onClose);
-        if (this._counted.has(socket)) this.removeSocket(socket, options);
+        if (this._socketNames.has(socket)) this.removeSocket(socket, options);
         return false;
-    }
-
-    private _uncountSocket(socket: Socket): void {
-        if (!this._counted.has(socket)) return;
-        this._counted.delete(socket);
-        if (this.totalSocketCount > 0) this.totalSocketCount--;
     }
 
     private _nextQueuedRequest(name: string): ClientRequestImpl | undefined {
@@ -446,7 +451,7 @@ export class Agent extends EventEmitter {
     }
 
     freeSocket(socket: Socket, options: ClientRequestArgs): void {
-        const name = this.getName(options);
+        const name = this._socketNames.get(socket) ?? this.getName(options);
         removeSocketFromTable(this.sockets, name, socket);
 
         if (!isReusableSocket(socket)) {
@@ -486,7 +491,7 @@ export class Agent extends EventEmitter {
         this.keepSocketAlive(socket);
         socket.unref();
         freeSockets.push(socket);
-        this._armFreeTimer(socket, options);
+        this._armFreeTimer(socket, name);
         // Node emits 'free' when a socket returns to the pool.
         this.emit('free', socket, options);
     }
@@ -508,14 +513,13 @@ export class Agent extends EventEmitter {
         }
     }
 
-    private _armFreeTimer(socket: Socket, options: ClientRequestArgs): void {
+    private _armFreeTimer(socket: Socket, name: string): void {
         this._clearFreeTimer(socket);
         const idle = this.options.timeout;
         if (idle === undefined || idle <= 0) return;
         const timer = timers.setTimeout(() => {
             this._freeTimers.delete(socket);
             // Drop idle free socket (Node Agent free-socket timeout).
-            const name = this.getName(options);
             removeSocketFromTable(this.freeSockets, name, socket);
             if (isReusableSocket(socket) || !socket._destroyed) socket.destroy();
         }, idle);
@@ -526,8 +530,12 @@ export class Agent extends EventEmitter {
 
     removeSocket(socket: Socket, options: ClientRequestArgs): void {
         this._clearFreeTimer(socket);
-        this._uncountSocket(socket);
-        const name = this.getName(options);
+        const storedName = this._socketNames.get(socket);
+        if (storedName !== undefined) {
+            this._socketNames.delete(socket);
+            if (this.totalSocketCount > 0) this.totalSocketCount--;
+        }
+        const name = storedName ?? this.getName(options);
         removeSocketFromTable(this.sockets, name, socket);
         removeSocketFromTable(this.freeSockets, name, socket);
         this._pumpQueue(name, options);

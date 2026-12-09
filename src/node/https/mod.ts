@@ -13,7 +13,7 @@ import {
     createSecureContext,
     getCiphers,
 } from '../tls';
-import type { TlsServerOptions, PeerCertificate } from '../tls';
+import type { TlsConnectOptions, TlsServerOptions, PeerCertificate } from '../tls';
 import {
     initializeClientRequest,
     type AgentLike,
@@ -430,11 +430,14 @@ export function createServer(optionsOrListener?: HttpsServerOptions | HttpsReque
 
 // HTTPS Agent
 
-export interface RequestOptions extends ClientRequestArgs, AgentOptions {}
+export interface RequestOptions extends ClientRequestArgs, AgentOptions, Omit<TlsConnectOptions, 'host' | 'port' | 'path' | 'socket'> {}
 
 export class Agent extends HttpAgent {
     defaultPort: number = 443;
     protocol: string = 'https:';
+    declare options: RequestOptions;
+    private tlsPolicyIds = new WeakMap<object, number>();
+    private nextTlsPolicyId = 0;
 
     constructor(options?: RequestOptions) {
         super(options);
@@ -445,25 +448,86 @@ export class Agent extends HttpAgent {
         this.createConnection = this.createTlsConnection as HttpAgent['createConnection'];
     }
 
-    private createTlsConnection(options: RequestOptions, callback: (err: Error | null, socket: TLSSocket | null) => void): TLSSocket | null {
-        // Node merges the agent's constructor options under the per-request
-        // ones. Reading only `options` meant every TLS setting passed to
-        // `new https.Agent({...})` — ca, cert, key, rejectUnauthorized,
-        // ciphers, servername — was silently dropped: an agent configured with
-        // a private CA failed to verify, and one configured with
-        // rejectUnauthorized:false still rejected.
-        const agentOptions = (this as unknown as { options?: RequestOptions }).options ?? {};
-        // Only defined values may override the agent's configuration: a present
-        // but undefined per-request option (e.g. from `got`) must not erase the
-        // agent's CA.
-        const merged: RequestOptions = { ...agentOptions };
-        for (const [key, value] of Object.entries(options as Record<string, unknown>)) {
-            if (value !== undefined) (merged as Record<string, unknown>)[key] = value;
+    protected prepareOptions(options: RequestOptions): RequestOptions {
+        const prepared = super.prepareOptions(options) as RequestOptions;
+        for (const key of [
+            'ca', 'cert', 'key', 'pfx', 'crl', 'ALPNProtocols', 'session',
+        ]) {
+            const value = Reflect.get(prepared, key);
+            if (value !== undefined) Reflect.set(prepared, key, this.snapshotTlsValue(value, key === 'ca' || key === 'cert' || key === 'key' || key === 'pfx' || key === 'crl' || key === 'session'));
         }
-        const port = typeof merged.port === 'string' ? parseInt(merged.port) : merged.port || 443;
-        const host = merged.hostname || merged.host || 'localhost';
-        const rejectUnauthorized = merged.rejectUnauthorized ?? true;
-        const servername = merged.servername ?? host;
+        return prepared;
+    }
+
+    getName(options: RequestOptions = {}): string {
+        let name = super.getName(options);
+        for (const key of [
+            'ca', 'cert', 'clientCertEngine', 'ciphers', 'key', 'pfx', 'passphrase', 'rejectUnauthorized',
+            'servername', 'minVersion', 'maxVersion', 'secureProtocol', 'crl',
+            'honorCipherOrder', 'ecdhCurve', 'dhparam', 'secureOptions', 'sessionIdContext',
+            'sessionTimeout', 'ALPNProtocols', 'secureContext', 'checkServerIdentity',
+            'sigalgs', 'privateKeyIdentifier', 'privateKeyEngine', 'allowPartialTrustChain',
+            'certificateCompression', 'minDHSize', 'pskCallback', 'requestOCSP', 'session',
+        ]) {
+            const material = key === 'ca' || key === 'cert' || key === 'key' || key === 'pfx';
+            name += `:${this.tlsOptionKey(Reflect.get(options, key), material)}`;
+        }
+        return name;
+    }
+
+    private snapshotTlsValue(value: unknown, material = false): unknown {
+        if (Array.isArray(value)) return value.map(item => this.snapshotTlsValue(item, material));
+        if (ArrayBuffer.isView(value)) {
+            return Buffer.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+        }
+        if (value && typeof value === 'object' && material && ('pem' in value || 'key' in value || 'cert' in value || 'buf' in value)) {
+            const copy: Record<string, unknown> = {};
+            for (const key of ['pem', 'key', 'cert', 'buf', 'passphrase']) {
+                const item = Reflect.get(value, key);
+                if (item !== undefined) copy[key] = this.snapshotTlsValue(item, key !== 'passphrase');
+            }
+            return copy;
+        }
+        return value;
+    }
+
+    private tlsOptionKey(value: unknown, material = false): string {
+        if (value === undefined) return '';
+        if (value === null) return 'null';
+        if (Array.isArray(value)) {
+            let result = `array:${value.length}`;
+            for (const item of value) {
+                const key = this.tlsOptionKey(item, material);
+                result += `:${key.length}:${key}`;
+            }
+            return result;
+        }
+        if (ArrayBuffer.isView(value)) {
+            return `bytes:${Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')}`;
+        }
+        if (typeof value === 'object' || typeof value === 'function') {
+            if (material && ('pem' in value || 'key' in value || 'cert' in value || 'buf' in value)) {
+                return `material:${this.tlsOptionKey([
+                    Reflect.get(value, 'pem'), Reflect.get(value, 'key'), Reflect.get(value, 'cert'),
+                    Reflect.get(value, 'buf'), Reflect.get(value, 'passphrase'),
+                ])}`;
+            }
+            let identity = this.tlsPolicyIds.get(value);
+            if (identity === undefined) {
+                identity = ++this.nextTlsPolicyId;
+                this.tlsPolicyIds.set(value, identity);
+            }
+            return `object:${identity}`;
+        }
+        const text = String(value);
+        return `${typeof value}:${text.length}:${text}`;
+    }
+
+    private createTlsConnection(options: RequestOptions, callback: (err: Error | null, socket: TLSSocket | null) => void): TLSSocket | null {
+        const port = typeof options.port === 'string' ? parseInt(options.port) : options.port || 443;
+        const host = options.hostname || options.host || 'localhost';
+        const rejectUnauthorized = options.rejectUnauthorized ?? true;
+        const servername = options.servername ?? host;
         let done = false;
 
         const finish = (err: Error | null, socket: TLSSocket | null = null) => {
@@ -474,10 +538,10 @@ export class Agent extends HttpAgent {
 
         try {
             const tlsSocket = connectSecureSocket({
-                ...merged,
+                ...options,
                 // ClientRequestArgs permits null for Node HTTP option parity,
                 // while the TLS connector accepts only a string or undefined.
-                path: merged.path ?? undefined,
+                path: options.path ?? undefined,
                 port,
                 host,
                 servername,
