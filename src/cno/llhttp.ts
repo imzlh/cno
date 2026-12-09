@@ -394,7 +394,10 @@ function formatResponseHead(statusCode: number, statusText: string, headers: Hea
     return formatHead(`HTTP/${ver} ${statusCode} ${statusText}\r\n`, headers);
 }
 
-function formatRequest(method: CNO.HttpMethod, url: string, headers: Headers, body?: Uint8Array | string, options?: CNO.HttpFormatOptions): Uint8Array {
+function formatMessage<Start>(
+    writeHead: (start: Start, text: string, headers: Headers, options?: CNO.HttpFormatOptions) => Uint8Array,
+    start: Start, text: string, headers: Headers, body?: Uint8Array | string, options?: CNO.HttpFormatOptions,
+): Uint8Array {
     const h = new Headers(headers);
     const bodyBytes = body ? (typeof body === 'string' ? encode(body) : body) : undefined;
 
@@ -402,20 +405,16 @@ function formatRequest(method: CNO.HttpMethod, url: string, headers: Headers, bo
         h.set('Content-Length', String(bodyBytes.length));
     }
 
-    const head = formatRequestHead(method, url, h, options);
+    const head = writeHead(start, text, h, options);
     return bodyBytes ? algorithm.bytesConcat([head, bodyBytes]) : head;
 }
 
+function formatRequest(method: CNO.HttpMethod, url: string, headers: Headers, body?: Uint8Array | string, options?: CNO.HttpFormatOptions): Uint8Array {
+    return formatMessage(formatRequestHead, method, url, headers, body, options);
+}
+
 function formatResponse(statusCode: number, statusText: string, headers: Headers, body?: Uint8Array | string, options?: CNO.HttpFormatOptions): Uint8Array {
-    const h = new Headers(headers);
-    const bodyBytes = body ? (typeof body === 'string' ? encode(body) : body) : undefined;
-
-    if (bodyBytes && !h.has('content-length') && !h.has('transfer-encoding')) {
-        h.set('Content-Length', String(bodyBytes.length));
-    }
-
-    const head = formatResponseHead(statusCode, statusText, h, options);
-    return bodyBytes ? algorithm.bytesConcat([head, bodyBytes]) : head;
+    return formatMessage(formatResponseHead, statusCode, statusText, headers, body, options);
 }
 
 // Web API interop

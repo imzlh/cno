@@ -300,11 +300,6 @@ ChildProcessImpl.prototype._waitExit = async function _waitExit(this: ChildProce
     }
 };
 
-// Windows rejects some signals; retry those as SIGKILL using native errno values.
-function isUnsupportedSignalError(err: unknown): boolean {
-    return matchesErrnoCode(err, 'ENOSYS', 'EINVAL');
-}
-
 ChildProcessImpl.prototype.kill = function kill(this: ChildProcessImpl, signal?: string | number): boolean {
     if (this._killed || !this._process) return false;
     if (this._exitCode !== null || this._signalCode !== null) return false;
@@ -329,7 +324,7 @@ ChildProcessImpl.prototype.kill = function kill(this: ChildProcessImpl, signal?:
         return true;
     } catch (err) {
         // Unsupported-signal fallback, matching Node.
-        if (isUnsupportedSignalError(err)) {
+        if (matchesErrnoCode(err, 'ENOSYS', 'EINVAL')) {
             try {
                 this._process.kill(transformSignal('SIGKILL'));
                 return true;
