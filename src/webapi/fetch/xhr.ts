@@ -22,6 +22,13 @@ const XHR_DONE = 4;
 type XMLHttpRequestResponseType = '' | 'arraybuffer' | 'blob' | 'document' | 'json' | 'text';
 type XHREventType = 'readystatechange' | 'load' | 'error' | 'abort' | 'loadstart' | 'loadend' | 'progress' | 'timeout';
 type XHREventHandler<T extends globalThis.Event = globalThis.Event> = ((this: XMLHttpRequest, ev: T) => unknown) | null;
+interface XHRRequest {
+    curl: CModuleCURL.CURL | null;
+    active: boolean;
+    url: string;
+    method: string;
+    async: boolean;
+}
 const RESPONSE_TYPES = new Set(['', 'arraybuffer', 'blob', 'document', 'json', 'text']);
 const FORBIDDEN_METHODS = new Set(['CONNECT', 'TRACE', 'TRACK']);
 const METHOD_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -63,8 +70,7 @@ export class XMLHttpRequest extends EventTarget {
     private _responseHeaderMap: Map<string, string> | null = null;
     private _response: unknown = null;
     private _responseText: string = '';
-    private _aborted: boolean = false;
-    private _curl: CModuleCURL.CURL | null = null;
+    private _request: XHRRequest | null = null;
     private _async: boolean = true;
     private _user: string | null = null;
     private _password: string | null = null;
@@ -96,12 +102,22 @@ export class XMLHttpRequest extends EventTarget {
         this._emit('readystatechange');
     }
 
+    private _resetResponse(): void {
+        this._response = null;
+        this._responseText = '';
+        this._responseHeaders = '';
+        this._responseHeaderMap = null;
+        this.status = 0;
+        this.statusText = '';
+        this.responseURL = '';
+    }
+
     get responseType(): XMLHttpRequestResponseType {
         return this._responseType;
     }
 
     set responseType(value: XMLHttpRequestResponseType) {
-        if (this.readyState === XHR_LOADING || this.readyState === XHR_DONE || (this.readyState === XHR_OPENED && this._curl !== null)) {
+        if (this.readyState === XHR_LOADING || this.readyState === XHR_DONE || (this.readyState === XHR_OPENED && this._request?.active)) {
             throw new DOMException('InvalidStateError', 'InvalidStateError');
         }
         const next = String(value);
@@ -112,26 +128,27 @@ export class XMLHttpRequest extends EventTarget {
     }
 
     open(method: string, url: string, async: boolean = true, user?: string | null, password?: string | null): void {
-        this._method = normalizeMethod(method);
+        const normalizedMethod = normalizeMethod(method);
+        const previous = this._request;
+        this._request = null;
+        if (previous) {
+            previous.active = false;
+            if (previous.curl) abortCurlQuietly(previous.curl);
+            previous.curl = null;
+        }
+        this._method = normalizedMethod;
         this._url = url;
         this._async = async;
         this._user = user ?? null;
         this._password = password ?? null;
-        this._aborted = false;
-        this._curl = null;
-        this._response = null;
-        this._responseText = '';
-        this._responseHeaders = '';
-        this._responseHeaderMap = null;
+        this._resetResponse();
         this._headers = [];
         this._overrideMimeType = null;
-        this.status = 0;
-        this.statusText = '';
         this._setState(XHR_OPENED);
     }
 
     setRequestHeader(name: string, value: string): void {
-        if (this.readyState !== XHR_OPENED) throw new DOMException('InvalidStateError', 'InvalidStateError');
+        if (this.readyState !== XHR_OPENED || this._request?.active) throw new DOMException('InvalidStateError', 'InvalidStateError');
         // Reject CRLF/NUL to match fetch() header validation (prevents request smuggling).
         for (const c of [name, value]) {
             for (let i = 0; i < c.length; i++) {
@@ -168,49 +185,65 @@ export class XMLHttpRequest extends EventTarget {
         this._overrideMimeType = String(mime);
     }
 
-    private _releaseCurl(curl: CModuleCURL.CURL): void {
-        if (this._curl === curl) this._curl = null;
+    private _isActive(request: XHRRequest): boolean {
+        return this._request === request && request.active;
     }
 
     abort(): void {
-        if (this.readyState === XHR_UNSENT || this.readyState === XHR_DONE) return;
-        this._aborted = true;
-        const curl = this._curl;
-        if (curl) {
-            abortCurlQuietly(curl);
-            this._releaseCurl(curl);
+        const request = this._request;
+        this._resetResponse();
+        if (request?.active) {
+            request.active = false;
+            if (request.curl) abortCurlQuietly(request.curl);
+            request.curl = null;
+            this._setState(XHR_DONE);
+            this._emit('abort');
+            this._emit('loadend');
         }
-        this.readyState = XHR_DONE;
-        this._emit('abort');
-        this._emit('loadend');
+        if (this._request === request && this.readyState === XHR_DONE) this.readyState = XHR_UNSENT;
     }
 
     send(body?: BodyInit | null): void {
-        if (this.readyState !== XHR_OPENED) throw new DOMException('InvalidStateError', 'InvalidStateError');
-        if (this._aborted) return;
+        if (this.readyState !== XHR_OPENED || this._request?.active) throw new DOMException('InvalidStateError', 'InvalidStateError');
+        const request: XHRRequest = {
+            curl: null,
+            active: true,
+            url: this._url,
+            method: this._method,
+            async: this._async,
+        };
+        this._request = request;
+        try {
+            this._send(request, body);
+        } catch (error) {
+            request.active = false;
+            if (request.curl) abortCurlQuietly(request.curl);
+            request.curl = null;
+            throw error;
+        }
+    }
 
+    private _send(request: XHRRequest, body?: BodyInit | null): void {
         this._emit('loadstart');
+        if (!this._isActive(request)) return;
 
         let parsedUrl: URL | null = null;
         try {
-            parsedUrl = new URL(this._url);
+            parsedUrl = new URL(request.url);
         } catch {}
-        if (parsedUrl) {
-            const localPromise = loadLocalProtocol(parsedUrl, this._url);
+        if (parsedUrl && isLocalFetchProtocol(parsedUrl.protocol)) {
+            const localPromise = loadLocalProtocol(parsedUrl, request.url);
             localPromise.then((response) => {
-                if (this._aborted || !response) return;
-                this._handleLocalResponse(response);
+                if (!this._isActive(request) || !response) return;
+                this._handleLocalResponse(request, response);
             }).catch(() => {
-                if (this._aborted) return;
-                this.readyState = XHR_DONE;
-                this._emit('error');
-                this._emit('loadend');
+                this._failRequest(request);
             });
-            if (isLocalFetchProtocol(parsedUrl.protocol)) return;
+            return;
         }
 
         const curl = new curlMod.CURL(getCurlPool());
-        this._curl = curl;
+        request.curl = curl;
         const netHook = getFetchHook();
         const curlTrace = netHook ? attachCurlDebugTrace(curl) : undefined;
         const interceptHook = getFetchInterceptHook();
@@ -231,12 +264,13 @@ export class XMLHttpRequest extends EventTarget {
             hdrs['Authorization'] = basicAuth(this._user, this._password);
         }
 
-        curl.setUrl(this._url)
-            .setMethod(this._method)
+        curl.setUrl(request.url)
+            .setMethod(request.method)
             .setHeaders(hdrs)
             .setFollowRedirects(true)
             .setMaxRedirects(20);
         if (parsedUrl) getCurlInitHook()?.(curl, parsedUrl);
+        if (!this._isActive(request)) return;
         const xhrAE = hdrs['accept-encoding'];
         curl.setAcceptEncoding(xhrAE === 'identity' ? 'identity' : undefined);
 
@@ -247,6 +281,7 @@ export class XMLHttpRequest extends EventTarget {
         }
 
         const bodyBytes = (body !== undefined && body !== null) ? serializeBody(body) : null;
+        if (!this._isActive(request)) return;
         if (bodyBytes) {
             curl.setBody(toCurlBody(bodyBytes));
         }
@@ -254,48 +289,51 @@ export class XMLHttpRequest extends EventTarget {
         // CDP Fetch interception
         if (interceptHook?.onRequest) {
             interceptHook.onRequest({
-                requestId: reqId, url: this._url, method: this._method,
+                requestId: reqId, url: request.url, method: request.method,
                 headers: hdrs, postData: truncateHookPostData(bodyBytes ?? null), resourceType: 'XHR',
             }).then(result => {
-                if (this._aborted) {
-                    this._releaseCurl(curl);
-                    return;
-                }
-                if (result?.action === 'fulfill') {
-                    this._releaseCurl(curl);
-                    this._handleInterceptedFulfill(result);
-                } else if (result?.action === 'fail') {
-                    this._releaseCurl(curl);
-                    this.readyState = XHR_DONE;
-                    this._emit('error');
-                    this._emit('loadend');
+                if (!this._isActive(request)) return;
+                const action = result?.action;
+                if (!this._isActive(request)) return;
+                if (action === 'fulfill') {
+                    request.curl = null;
+                    this._handleInterceptedFulfill(request, result!);
+                } else if (action === 'fail') {
+                    request.curl = null;
+                    this._failRequest(request);
                 } else {
-                    this._doPerform(curl, netHook, reqId, hdrs, bodyBytes, reqCallFrames, curlTrace);
+                    this._doPerform(request, curl, netHook, reqId, hdrs, bodyBytes, reqCallFrames, curlTrace);
                 }
             }).catch(() => {
-                if (this._aborted) {
-                    this._releaseCurl(curl);
-                    return;
-                }
-                this._doPerform(curl, netHook, reqId, hdrs, bodyBytes, reqCallFrames, curlTrace);
+                if (!this._isActive(request)) return;
+                this._doPerform(request, curl, netHook, reqId, hdrs, bodyBytes, reqCallFrames, curlTrace);
             });
         } else {
-            this._doPerform(curl, netHook, reqId, hdrs, bodyBytes, reqCallFrames, curlTrace);
+            this._doPerform(request, curl, netHook, reqId, hdrs, bodyBytes, reqCallFrames, curlTrace);
         }
     }
 
-    private _doPerform(curl: CModuleCURL.CURL, netHook: ReturnType<typeof getFetchHook>, reqId: string, hdrs: Record<string, string>, bodyBytes: Uint8Array | null, reqCallFrames?: NetworkCallFrame[], curlTrace?: CurlDebugTrace): void {
+    private _failRequest(request: XHRRequest): void {
+        if (!this._isActive(request)) return;
+        request.active = false;
+        this._setState(XHR_DONE);
+        this._emit('error');
+        this._emit('loadend');
+    }
+
+    private _doPerform(request: XHRRequest, curl: CModuleCURL.CURL, netHook: ReturnType<typeof getFetchHook>, reqId: string, hdrs: Record<string, string>, bodyBytes: Uint8Array | null, reqCallFrames?: NetworkCallFrame[], curlTrace?: CurlDebugTrace): void {
         const ts = () => Date.now() / 1000;
         const reqStartTime = Date.now() / 1000;
 
         if (netHook) {
             invokeNetworkHookQuietly(() => {
-                netHook.onRequest?.({ requestId: reqId, url: this._url, method: this._method, headers: hdrs, postData: truncateHookPostData(bodyBytes ?? null), callFrames: reqCallFrames, resourceType: 'XHR', timestamp: reqStartTime });
+                netHook.onRequest?.({ requestId: reqId, url: request.url, method: request.method, headers: hdrs, postData: truncateHookPostData(bodyBytes ?? null), callFrames: reqCallFrames, resourceType: 'XHR', timestamp: reqStartTime });
             });
         }
+        if (!this._isActive(request)) return;
 
         const handleDone = (response: CModuleCURL.Response): void => {
-            if (this._aborted) return;
+            if (!this._isActive(request)) return;
             const conn = buildConnectionInfo(curl, reqStartTime, curlTrace);
 
             // Parse response headers for netHook
@@ -305,7 +343,7 @@ export class XMLHttpRequest extends EventTarget {
             if (netHook) {
                 invokeNetworkHookQuietly(() => {
                     netHook.onResponse?.({
-                        requestId: reqId, url: this._url, status: response.status,
+                        requestId: reqId, url: request.url, status: response.status,
                         headers: resHdrs, requestHeaders: hdrs, resourceType: 'XHR', connection: conn, timestamp: ts()
                     });
                     const bytes = responseBodyToBytes(response.body);
@@ -314,23 +352,21 @@ export class XMLHttpRequest extends EventTarget {
                 });
             }
 
-            this._handleResponse(response);
+            if (this._isActive(request)) this._handleResponse(request, curl, response);
         };
         const handleError = (): void => {
-            if (this._aborted) return;
+            if (!this._isActive(request)) return;
             if (netHook) {
                 invokeNetworkHookQuietly(() => {
                     netHook.onFinished?.({ requestId: reqId, success: false, errorText: 'network error', timestamp: ts() });
                 });
             }
-            this.readyState = XHR_DONE;
-            this._emit('error');
-            this._emit('loadend');
+            this._failRequest(request);
         };
 
-        if (this._async) {
+        if (request.async) {
             curl.perform().then(handleDone).catch(handleError).finally(() => {
-                this._releaseCurl(curl);
+                request.curl = null;
             });
         } else {
             try {
@@ -338,27 +374,34 @@ export class XMLHttpRequest extends EventTarget {
             } catch {
                 handleError();
             } finally {
-                this._curl = null;
+                request.curl = null;
             }
         }
     }
 
-    private _handleInterceptedFulfill(result: Extract<InterceptResult, { action: 'fulfill' }>): void {
+    private _handleInterceptedFulfill(request: XHRRequest, result: Extract<InterceptResult, { action: 'fulfill' }>): void {
         const hdrs: string[] = [];
-        for (const [k, v] of result.responseHeaders) hdrs.push(`${k}: ${v}`);
+        const responseHeaders = result.responseHeaders;
+        for (const [k, v] of responseHeaders) hdrs.push(`${k}: ${v}`);
+        const contentType = responseHeaders.find(([k]) => k.toLowerCase() === 'content-type')?.[1];
+        const responseCode = result.responseCode;
+        const responseBody = result.body;
+        if (!this._isActive(request)) return;
         this._responseHeaders = hdrs.join('\r\n');
         this._responseHeaderMap = null;
-        this.status = result.responseCode;
+        this.status = responseCode;
         this.statusText = '';
-        this.responseURL = this._url;
-        const bytes: Uint8Array = new globalThis.Uint8Array(result.body.byteLength);
-        bytes.set(result.body);
+        this.responseURL = request.url;
+        const bytes: Uint8Array = new globalThis.Uint8Array(responseBody.byteLength);
+        bytes.set(responseBody);
+        if (!this._isActive(request)) return;
         this._setState(XHR_HEADERS_RECEIVED);
-        this._applyBody(bytes, result.responseHeaders.find(([k]) => k.toLowerCase() === 'content-type')?.[1]);
-        this._finishResponse();
+        if (!this._isActive(request)) return;
+        this._applyBody(bytes, contentType);
+        this._finishResponse(request);
     }
 
-    private _handleLocalResponse(response: LocalProtocolResponse): void {
+    private _handleLocalResponse(request: XHRRequest, response: LocalProtocolResponse): void {
         const hdrs: string[] = [];
         for (const [k, v] of response.headers) hdrs.push(`${k}: ${v}`);
         this.status = response.status;
@@ -367,34 +410,40 @@ export class XMLHttpRequest extends EventTarget {
         this._responseHeaders = hdrs.join('\r\n');
         this._responseHeaderMap = null;
         this._setState(XHR_HEADERS_RECEIVED);
+        if (!this._isActive(request)) return;
         this._applyBody(response.body, response.headers.get('content-type') ?? undefined);
-        this._finishResponse();
+        this._finishResponse(request);
     }
 
-    private _handleResponse(response: CModuleCURL.Response): void {
+    private _handleResponse(request: XHRRequest, curl: CModuleCURL.CURL, response: CModuleCURL.Response): void {
         this.status = response.status;
         this.statusText = '';
         this._responseHeaders = response.headers;
         this._responseHeaderMap = null;
         try {
-            const responseURL = this._curl?.getInfo(curlMod.CURLINFO_EFFECTIVE_URL);
-            this.responseURL = typeof responseURL === 'string' && responseURL.length > 0 ? responseURL : this._url;
+            const responseURL = curl.getInfo(curlMod.CURLINFO_EFFECTIVE_URL);
+            this.responseURL = typeof responseURL === 'string' && responseURL.length > 0 ? responseURL : request.url;
         } catch {
-            this.responseURL = this._url;
+            this.responseURL = request.url;
         }
 
         this._setState(XHR_HEADERS_RECEIVED);
+        if (!this._isActive(request)) return;
 
         const bytes = responseBodyToBytes(response.body);
         this._applyBody(bytes, this.getResponseHeader('content-type') ?? undefined);
 
-        this._finishResponse();
+        this._finishResponse(request);
     }
 
-    private _finishResponse(): void {
+    private _finishResponse(request: XHRRequest): void {
         this._setState(XHR_LOADING);
-        this._setState(XHR_DONE);
+        if (!this._isActive(request)) return;
         this._emit('progress');
+        if (!this._isActive(request)) return;
+        request.active = false;
+        this._setState(XHR_DONE);
+        if (this._request !== request || this.readyState !== XHR_DONE) return;
         this._emit('load');
         this._emit('loadend');
     }
