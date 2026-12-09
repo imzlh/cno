@@ -418,59 +418,43 @@ function formatList(ctx: Ctx, value: unknown[], recurseTimes: number): string[] 
     const output: string[] = [];
     for (let i = 0; i < len; i++) {
         if (!Object.prototype.hasOwnProperty.call(value, i)) {
-            return formatArrayBuffer2(ctx, value, recurseTimes, output, i, len);
+            const keys = Object.keys(value);
+            let index = i;
+            let keyIndex = i;
+            for (; keyIndex < keys.length && output.length < len; keyIndex++) {
+                const key = keys[keyIndex];
+                const arrayIndex = +key;
+                // Arrays can only have up to 2^32 - 1 entries.
+                if (arrayIndex > 2 ** 32 - 2) break;
+                if (`${index}` !== key) {
+                    if (!numberRegExp.test(key)) break;
+                    const emptyItems = arrayIndex - index;
+                    output.push(ctx.stylize(
+                        `<${emptyItems} empty item${emptyItems > 1 ? 's' : ''}>`,
+                        'undefined',
+                    ));
+                    index = arrayIndex;
+                    if (output.length === len) break;
+                }
+                output.push(formatProperty(ctx, value, recurseTimes, key, kArrayType));
+                index++;
+            }
+            const sparseRemaining = value.length - index;
+            if (output.length !== len) {
+                if (sparseRemaining > 0) {
+                    output.push(ctx.stylize(
+                        `<${sparseRemaining} empty item${sparseRemaining > 1 ? 's' : ''}>`,
+                        'undefined',
+                    ));
+                }
+            } else if (sparseRemaining > 0) {
+                output.push(`... ${sparseRemaining} more item${sparseRemaining > 1 ? 's' : ''}`);
+            }
+            return output;
         }
         output.push(formatProperty(ctx, value, recurseTimes, i, kArrayType));
     }
     if (remaining > 0) output.push(`... ${remaining} more item${remaining > 1 ? 's' : ''}`);
-    return output;
-}
-
-/**
- * Sparse-array tail. Ports Node's formatSpecialArray: the empty run is derived
- * from the real index gap in Object.keys, so `<11 empty items>` still prints in
- * full when maxArrayLength is 1 (iterating only up to `len` would clip it).
- */
-function formatArrayBuffer2(
-    ctx: Ctx,
-    value: unknown[],
-    recurseTimes: number,
-    output: string[],
-    start: number,
-    maxLength: number,
-): string[] {
-    const keys = Object.keys(value);
-    let index = start;
-    let i = start;
-    for (; i < keys.length && output.length < maxLength; i++) {
-        const key = keys[i];
-        const tmp = +key;
-        // Arrays can only have up to 2^32 - 1 entries.
-        if (tmp > 2 ** 32 - 2) break;
-        if (`${index}` !== key) {
-            if (!numberRegExp.test(key)) break;
-            const emptyItems = tmp - index;
-            output.push(ctx.stylize(
-                `<${emptyItems} empty item${emptyItems > 1 ? 's' : ''}>`,
-                'undefined',
-            ));
-            index = tmp;
-            if (output.length === maxLength) break;
-        }
-        output.push(formatProperty(ctx, value, recurseTimes, key, kArrayType));
-        index++;
-    }
-    const remaining = value.length - index;
-    if (output.length !== maxLength) {
-        if (remaining > 0) {
-            output.push(ctx.stylize(
-                `<${remaining} empty item${remaining > 1 ? 's' : ''}>`,
-                'undefined',
-            ));
-        }
-    } else if (remaining > 0) {
-        output.push(`... ${remaining} more item${remaining > 1 ? 's' : ''}`);
-    }
     return output;
 }
 

@@ -144,9 +144,8 @@ function jsonWebKeyFromUnknown(value: unknown): JsonWebKey {
         if (typeof field === 'string') jwk[key] = field;
     }
     if (typeof record.ext === 'boolean') jwk.ext = record.ext;
-    if (Array.isArray(record.key_ops) && record.key_ops.every(item => typeof item === 'string')) {
-        jwk.key_ops = record.key_ops as string[];
-    }
+    const keyOps = record.key_ops;
+    if (Array.isArray(keyOps) && keyOps.every(item => typeof item === 'string')) jwk.key_ops = keyOps;
     return jwk;
 }
 
