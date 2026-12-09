@@ -283,14 +283,6 @@ export function createBenchContext(name: string, origin: string): Deno.BenchCont
     };
 }
 
-function registerTest(def: Deno.TestDefinition): void {
-    testRegistry.push(def);
-}
-
-function registerBench(def: Deno.BenchDefinition): void {
-    benchRegistry.push(def);
-}
-
 export function filterMatches(name: string, filter: string | RegExp | undefined): boolean {
     if (filter === undefined) return true;
     if (filter instanceof RegExp) return filter.test(name);
@@ -419,10 +411,12 @@ function parseBenchArgs(args: unknown[]): Deno.BenchDefinition {
 }
 
 export function createTestFunction(): Deno.DenoTest {
-    const testFn = ((...args: unknown[]) => registerTest(parseTestArgs(args))) as Deno.DenoTest;
+    const testFn = ((...args: unknown[]) => {
+        testRegistry.push(parseTestArgs(args));
+    }) as Deno.DenoTest;
     const testObj = Object.assign(testFn, {
-        ignore: (...args: unknown[]) => registerTest(parseTestArgs(args, { ignore: true })),
-        only:    (...args: unknown[]) => registerTest(parseTestArgs(args, { only: true })),
+        ignore: (...args: unknown[]) => { testRegistry.push(parseTestArgs(args, { ignore: true })); },
+        only:    (...args: unknown[]) => { testRegistry.push(parseTestArgs(args, { only: true })); },
         beforeAll:   (fn: () => void | Promise<void>) => { beforeAllHooks.push(fn); },
         beforeEach:  (fn: () => void | Promise<void>) => { beforeEachHooks.push(fn); },
         afterEach:   (fn: () => void | Promise<void>) => { afterEachHooks.push(fn); },
@@ -436,7 +430,7 @@ export function createTestFunction(): Deno.DenoTest {
                 for (const args of cases) {
                     const caseArgs = eachCaseArgs(args);
                     const caseName = formatEachName(name, caseArgs);
-                    registerTest({
+                    testRegistry.push({
                         name: caseName,
                         fn: (t: Deno.TestContext) => fn(...caseArgs, t),
                         ...options,
@@ -461,7 +455,7 @@ type BenchFunction = {
 
 export function createBenchFunction(): BenchFunction {
     const benchFn: BenchFunction = (...args: unknown[]) => {
-        registerBench(parseBenchArgs(args));
+        benchRegistry.push(parseBenchArgs(args));
     };
 
     return benchFn;
