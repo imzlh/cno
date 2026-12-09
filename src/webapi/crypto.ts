@@ -262,10 +262,10 @@ const AES_CBC: Record<number, readonly [typeof crypto.aes128CbcEncrypt, typeof c
     192: [crypto.aes192CbcEncrypt, crypto.aes192CbcDecrypt],
     256: [crypto.aes256CbcEncrypt, crypto.aes256CbcDecrypt],
 } as const;
-const RSA_OAEP: Record<string, readonly [typeof crypto.rsaOaepSha256Encrypt, typeof crypto.rsaOaepSha256Decrypt]> = {
-    'SHA-256': [crypto.rsaOaepSha256Encrypt, crypto.rsaOaepSha256Decrypt],
-    'SHA-512': [crypto.rsaOaepSha512Encrypt, crypto.rsaOaepSha512Decrypt],
-};
+const RSA_OAEP = new Map<string, readonly [typeof crypto.rsaOaepSha256Encrypt, typeof crypto.rsaOaepSha256Decrypt]>([
+    ['SHA-256', [crypto.rsaOaepSha256Encrypt, crypto.rsaOaepSha256Decrypt]],
+    ['SHA-512', [crypto.rsaOaepSha512Encrypt, crypto.rsaOaepSha512Decrypt]],
+]);
 
 // DER SEQUENCE { INTEGER r, INTEGER s }  ->  r||s, each left-padded to coordLen.
 function ecdsaDerToRaw(der: ArrayBuffer, coordLen: number): ArrayBuffer {
@@ -737,7 +737,7 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
             const params = algorithm as RsaOaepParams;
             const keyAlg = keyImpl.algorithm as RsaHashedKeyAlgorithm;
             const label = params.label ? toArrayBuffer(params.label) : undefined;
-            const implementation = RSA_OAEP[keyAlg.hash.name];
+            const implementation = RSA_OAEP.get(keyAlg.hash.name);
             if (!implementation) throw new Error(`Unsupported hash for RSA-OAEP: ${keyAlg.hash.name}`);
             const operation = implementation[mode === 'encrypt' ? 0 : 1];
             const fallback = `RSA-OAEP ${mode === 'encrypt' ? 'encryption' : 'decryption'} failed`;
