@@ -4,7 +4,6 @@ import type { Duplex } from '../stream';
 import type { PromiseLikeResult, TlsCertInput, TlsKeyInput, TlsPemValue } from './types';
 import { readSystemCaCerts } from '../../utils/ca-certs';
 export { flattenPrototype } from '../_internal/prototype';
-import { closeQuietly } from '../_internal/close';
 
 const engine = import.meta.use('engine');
 const fs = import.meta.use('fs');
@@ -93,10 +92,6 @@ export function shutdownSslPipeQuietly(pipe: CModuleSSL.Pipe): void {
     } catch {
         // destroy() must continue cleaning up the underlying stream.
     }
-}
-
-export function closeNativeStreamQuietly(stream: CModuleStreams.Stream): void {
-    closeQuietly(stream);
 }
 
 // One unit, read and written only here. Docs: docs/node-internals.md

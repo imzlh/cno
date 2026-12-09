@@ -2,6 +2,7 @@
 
 import { Duplex } from '../stream';
 import { describeReceived } from '../_internal/errors';
+import { closeQuietly } from '../_internal/close';
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from '../timers';
 import { Socket as NetSocket } from '../net';
 import { JSStreamSocketWrapper, mergeSuppliedSecureContext } from './context';
@@ -9,7 +10,6 @@ import { asError, checkServerIdentity, codedVerifyError, nameFailureError } from
 import {
     bufferFromRaw,
     callStreamMethodQuietly,
-    closeNativeStreamQuietly,
     flattenPrototype,
     isPromiseLikeResult,
     isSocketAddressStream,
@@ -790,7 +790,7 @@ TLSSocket.prototype.destroy = function destroy(this: TLSSocket, error?: Error): 
     if (this._underlying instanceof Duplex) {
         this._underlying.destroy();
     } else if (this._underlying) {
-        closeNativeStreamQuietly(this._underlying as CModuleStreams.Stream);
+        closeQuietly(this._underlying as CModuleStreams.Stream);
     }
     this._underlying = null;
 
