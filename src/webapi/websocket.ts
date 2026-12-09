@@ -440,7 +440,10 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
                 this._initiatorCallFrames = captureUserNetworkCallFrames();
             }
 
-            const connection = await connectHttp(url);
+            const connection = await connectHttp(url, socket => {
+                if (this._readyState === WebSocketReadyState.CONNECTING) this.connection = socket;
+                else closeQuietly(socket);
+            });
             if (this._readyState !== WebSocketReadyState.CONNECTING) {
                 closeQuietly(connection.socket);
                 return;
@@ -816,6 +819,10 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         const reasonBytes = encodeCloseReason(normalizedReason);
         if (this._readyState === WebSocketReadyState.CONNECTING) {
             this._readyState = WebSocketReadyState.CLOSING;
+            if (this.connection) {
+                closeQuietly(this.connection);
+                this.connection = null;
+            }
             // Failing a connection queues the error/close tasks. It must not put
             // a CLOSE frame into a send queue that has no socket yet.
             timers.setTimeout(() => {

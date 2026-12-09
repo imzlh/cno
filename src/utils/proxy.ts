@@ -365,19 +365,27 @@ async function startTls(socket: TcpSocket, hostname: string, tls?: TlsOptions): 
     return socket;
 }
 
-async function startNestedTls(socket: TcpSocket, hostname: string, leftover: Uint8Array | null, tls?: TlsOptions): Promise<TcpSocket> {
+async function startNestedTls(
+    socket: TcpSocket,
+    hostname: string,
+    leftover: Uint8Array | null,
+    tls?: TlsOptions,
+    onSocket?: (socket: TcpSocket) => void,
+): Promise<TcpSocket> {
     // The leftover was read through the *outer* TLS session, so it is plaintext to
     // the proxy and ciphertext to the tunnel. It therefore belongs in front of the
     // nested socket's transport (the adapter), not the outer socket's transport,
     // which carries proxy-side cipher.
     const nested = new TcpSocket(prependTunnelTransport(new SocketStreamAdapter(socket), leftover));
+    onSocket?.(nested);
     return startTls(nested, hostname, tls);
 }
 
-export async function connectViaProxy(url: URL, config: ProxyConfig, tls?: TlsOptions): Promise<RawConnection> {
-    if (shouldBypassProxy(url, config.noProxy)) return { socket: await connectDirectTcp(url, tls) };
+export async function connectViaProxy(url: URL, config: ProxyConfig, tls?: TlsOptions, onSocket?: (socket: TcpSocket) => void): Promise<RawConnection> {
+    if (shouldBypassProxy(url, config.noProxy)) return { socket: await connectDirectTcp(url, tls, onSocket) };
     const proxy = new URL(config.url);
     let socket = await openTcp(normalizeHost(proxy.hostname), proxyPort(config, proxy));
+    onSocket?.(socket);
     try {
         if (config.type === 'https') socket = await startTls(socket, normalizeHost(proxy.hostname), tls);
         const secureTarget = url.protocol === 'https:' || url.protocol === 'wss:';
@@ -395,7 +403,7 @@ export async function connectViaProxy(url: URL, config: ProxyConfig, tls?: TlsOp
         if (secureTarget) {
             const hostname = normalizeHost(url.hostname);
             socket = config.type === 'https'
-                ? await startNestedTls(socket, hostname, leftover, tls)
+                ? await startNestedTls(socket, hostname, leftover, tls, onSocket)
                 : await startTls(prependTunnelBytes(socket, leftover), hostname, tls);
         } else {
             socket = prependTunnelBytes(socket, leftover);
@@ -408,8 +416,10 @@ export async function connectViaProxy(url: URL, config: ProxyConfig, tls?: TlsOp
 }
 
 export function createProxyConnector(getConfig: (url: URL) => ProxyConfig | null, tls?: TlsOptions): RawConnectionHook {
-    return url => {
+    return (url, onSocket) => {
         const config = getConfig(url);
-        return config ? connectViaProxy(url, config, tls) : connectDirectTcp(url, tls).then(socket => ({ socket }));
+        return config
+            ? connectViaProxy(url, config, tls, onSocket)
+            : connectDirectTcp(url, tls, onSocket).then(socket => ({ socket }));
     };
 }

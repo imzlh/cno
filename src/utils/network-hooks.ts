@@ -36,7 +36,7 @@ export interface RawConnection {
     proxyAuthorization?: string;
 }
 
-export type RawConnectionHook = (url: URL) => Promise<RawConnection>;
+export type RawConnectionHook = (url: URL, onSocket?: (socket: TcpSocket) => void) => Promise<RawConnection>;
 
 let rawConnectionHook: RawConnectionHook | null = null;
 

@@ -110,10 +110,11 @@ export interface HttpResponseHead {
 }
 
 /** Connect to the URL's host, over TLS for https:/wss:. `tls` overrides the verification policy. */
-export async function connectDirectTcp(url: URL, tls?: TlsOptions): Promise<TcpSocket> {
+export async function connectDirectTcp(url: URL, tls?: TlsOptions, onSocket?: (socket: TcpSocket) => void): Promise<TcpSocket> {
     const isSecure = url.protocol === 'https:' || url.protocol === 'wss:';
     const port = url.port ? parseInt(url.port) : (isSecure ? 443 : 80);
     const socket = await openTcp(url.hostname, port);
+    onSocket?.(socket);
     try {
         if (isSecure) {
             await socket.clientHandshake(createClientTlsContext(['http/1.1'], tls, url.hostname), url.hostname);
@@ -125,9 +126,9 @@ export async function connectDirectTcp(url: URL, tls?: TlsOptions): Promise<TcpS
     }
 }
 
-export async function connectHttp(url: URL): Promise<RawConnection> {
+export async function connectHttp(url: URL, onSocket?: (socket: TcpSocket) => void): Promise<RawConnection> {
     const hook = getRawConnectionHook();
-    return hook ? hook(url) : { socket: await connectDirectTcp(url) };
+    return hook ? hook(url, onSocket) : { socket: await connectDirectTcp(url, undefined, onSocket) };
 }
 
 export async function connectTcp(url: URL): Promise<TcpSocket> {
