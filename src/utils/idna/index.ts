@@ -10,6 +10,11 @@ export interface ConversionResult {
     readonly error: boolean;
 }
 
+export enum BidiScope {
+    Domain,
+    Label,
+}
+
 function mappingFor(codePoint: number): MappingEntry | undefined {
     let low = 0;
     let high = mappingTable.length - 1;
@@ -102,10 +107,10 @@ function domainIsBidi(labels: readonly string[]): boolean {
     return regexes.bidiDomain.test(decoded);
 }
 
-function processDomain(domain: string): ConversionResult {
+function processDomain(domain: string, bidiScope: BidiScope): ConversionResult {
     const mapped = mapDomain(domain).normalize('NFC');
     const labels = mapped.split('.');
-    const isBidi = domainIsBidi(labels);
+    const domainHasBidi = bidiScope === BidiScope.Domain && domainIsBidi(labels);
     let error = false;
 
     for (let index = 0; index < labels.length; index++) {
@@ -123,6 +128,7 @@ function processDomain(domain: string): ConversionResult {
             if (label.length === 0 || !/[^\x00-\x7f]/.test(label)) labelError = true;
         }
 
+        const isBidi = bidiScope === BidiScope.Domain ? domainHasBidi : regexes.bidiDomain.test(label);
         if (!labelError && !validateLabel(label, isBidi)) labelError = true;
         if (labelError) {
             error = true;
@@ -135,8 +141,8 @@ function processDomain(domain: string): ConversionResult {
     return { domain: labels.join('.'), error };
 }
 
-export function convertToASCII(domain: string): ConversionResult {
-    const result = processDomain(domain);
+export function convertToASCII(domain: string, bidiScope = BidiScope.Domain): ConversionResult {
+    const result = processDomain(domain, bidiScope);
     let error = result.error;
     const labels = result.domain.split('.').map(label => {
         if (!/[^\x00-\x7f]/.test(label)) return label;
@@ -150,8 +156,8 @@ export function convertToASCII(domain: string): ConversionResult {
     return { domain: labels.join('.'), error };
 }
 
-export function convertToUnicode(domain: string): ConversionResult {
-    return processDomain(domain);
+export function convertToUnicode(domain: string, bidiScope = BidiScope.Domain): ConversionResult {
+    return processDomain(domain, bidiScope);
 }
 
 export function toASCII(domain: string): string | null {

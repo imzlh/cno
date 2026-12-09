@@ -8,11 +8,10 @@
 
 import { Buffer } from '../buffer';
 import path from '../path';
-import { decode as punyDecode, encode as punyEncode } from '../punycode/mod';
 import { getCtsBridge } from '../_internal/cts-bridge';
 import { describeReceivedCompat } from '../_internal/errors';
 import { formatIpv6, parseIpv4Host } from '../../utils/ip';
-import { convertToASCII, convertToUnicode } from '../../utils/idna';
+import { BidiScope, convertToASCII, convertToUnicode } from '../../utils/idna';
 
 export const URLSearchParams = globalThis.URLSearchParams;
 // The webapi boot installs URLPattern through the shared lazy accessor; normal
@@ -212,9 +211,10 @@ function parseHostPart(result: Url, rest: string, urlStr: string): string {
                 throw urlError(`Invalid URL: ${urlStr}`, 'ERR_INVALID_URL');
             }
         } else {
-            // IDNA: punycode only the labels that need it. Legacy parse is
-            // lenient about disallowed ASCII, unlike url.domainToASCII.
-            result.hostname = lenientDomainToASCII(result.hostname);
+            if (/[^\x00-\x7F]/.test(result.hostname)) {
+                const converted = convertToASCII(result.hostname, BidiScope.Label);
+                result.hostname = converted.error ? '' : converted.domain;
+            }
             if (result.hostname === '' || FORBIDDEN_HOST_CHARS.test(result.hostname)) {
                 throw urlError(`Invalid URL: ${urlStr}`, 'ERR_INVALID_URL');
             }
@@ -506,10 +506,6 @@ export function resolveObject(from: string, to: string | Url): string | Url {
     return parse(resolve(from, relative), false, true);
 }
 
-function splitDomain(domain: string): string[] {
-    return domain.split(/[.\u3002\uff0e\uff61]/);
-}
-
 function stripDomainSuffix(input: string): string {
     input = input.replace(/[\t\n\r]/g, '');
     const stop = input.search(/[#/?\\]/);
@@ -520,53 +516,6 @@ function stripDomainSuffix(input: string): string {
 // forbidden host code points are disallowed. `! " $ & ' ( ) * + , ; = ` { } ~`
 // are all legal in a domain label, which Node's domainToASCII confirms.
 const DISALLOWED_DOMAIN_ASCII = /[\0-\x20\x7F#%/:<>?@[\\\]^|]/;
-
-// UTS-46 also disallows C1 controls, so an A-label decoding to them
-// (`xn--a` → U+0080) is not a valid domain.
-const DISALLOWED_ULABEL = /[\0-\x20\x7F-\x9F#%/:<>?@[\\\]^|]/;
-
-// Returns the U-label, or null when the A-label is not a valid one.
-function decodeALabel(label: string): string | null {
-    if (!/^[\x00-\x7F]+$/.test(label)) return null;
-    let decoded: string;
-    try {
-        decoded = punyDecode(label.slice(4));
-    } catch {
-        return null;
-    }
-    if (decoded === '' || DISALLOWED_ULABEL.test(decoded)) return null;
-    // A valid A-label must re-encode to itself.
-    try {
-        if (`xn--${punyEncode(decoded)}`.toLowerCase() !== label.toLowerCase()) return null;
-    } catch {
-        return null;
-    }
-    return decoded;
-}
-
-// Legacy url.parse uses a LENIENT IDNA: disallowed ASCII passes through
-// untouched (`http://a\bb/p` keeps its host), only non-ASCII can fail.
-// Returns '' on failure, which the caller turns into ERR_INVALID_URL.
-function lenientDomainToASCII(domain: string): string {
-    const out: string[] = [];
-    for (const label of splitDomain(domain)) {
-        if (/^xn--/i.test(label)) {
-            if (decodeALabel(label) === null) return '';
-            out.push(label.toLowerCase());
-        } else if (/^[\x00-\x7F]*$/.test(label)) {
-            out.push(label.toLowerCase());
-        } else if (/[\x7F-\x9F]/.test(label)) {
-            return '';
-        } else {
-            try {
-                out.push(`xn--${punyEncode(label)}`.toLowerCase());
-            } catch {
-                return '';
-            }
-        }
-    }
-    return out.join('.');
-}
 
 function normalizeBracketedIpv6(input: string): string | null {
     if (!input.startsWith('[') || !input.endsWith(']')) return null;
@@ -593,7 +542,7 @@ function convertDomain(domain: string, converter: typeof convertToASCII): string
     }
     if (DISALLOWED_DOMAIN_ASCII.test(input)) return '';
 
-    const result = converter(input);
+    const result = converter(input, BidiScope.Label);
     if (!result.error && !DISALLOWED_DOMAIN_ASCII.test(result.domain)) return parseIpv4Host(result.domain) ?? '';
     if (/^[\x00-\x7F]*$/.test(input) && !DISALLOWED_DOMAIN_ASCII.test(input)) return parseIpv4Host(result.domain) ?? '';
     return '';
