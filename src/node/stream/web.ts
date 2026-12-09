@@ -247,6 +247,8 @@ export function duplexFromWeb(webDuplex: TransformStream | { readable: ReadableS
 
     const reader = webReadable.getReader();
     const writer = webWritable.getWriter();
+    let readableClosed = false;
+    let writableClosed = false;
 
     const read = async (size: number) => {
         try {
@@ -272,15 +274,35 @@ export function duplexFromWeb(webDuplex: TransformStream | { readable: ReadableS
             writer.close().then(() => callback(), callback);
         },
         destroy(error: Error | null, callback: (error?: Error | null) => void) {
-            const cancel = Promise.resolve()
-                .then(() => reader.cancel(error ?? undefined))
-                .catch(() => undefined);
-            const terminate = Promise.resolve()
-                .then(() => error === null ? writer.close() : writer.abort(error))
-                .catch(() => undefined);
-            Promise.all([cancel, terminate]).then(() => callback(error));
+            const reason = error ?? undefined;
+            const cancel = async () => {
+                if (!readableClosed) await reader.cancel(reason);
+            };
+            const abort = async () => {
+                if (!writableClosed) await writer.abort(reason);
+            };
+            const finish = () => callback(error);
+            Promise.all([abort(), cancel()]).then(finish, finish);
         },
     });
+
+    const onReadableError = (error: Error) => {
+        readableClosed = true;
+        destroyStream(duplex, error);
+    };
+    const onWritableError = (error: Error) => {
+        writableClosed = true;
+        destroyStream(duplex, error);
+    };
+    void reader.closed.then(() => { readableClosed = true; }, onReadableError);
+    void writer.closed.then(() => {
+        writableClosed = true;
+        if (!duplex.writableEnded) {
+            duplex.destroy(Object.assign(new Error('Premature close'), {
+                code: 'ERR_STREAM_PREMATURE_CLOSE',
+            }));
+        }
+    }, onWritableError);
 
     return duplex;
 }
