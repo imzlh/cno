@@ -13,6 +13,7 @@ import {
     captureNodeNetworkCallFrames,
     nextNodeRequestId,
     normalizeHeaderRecord,
+    viewParserBuffer,
 } from './network-debug';
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
@@ -31,12 +32,6 @@ export interface ServerRequestParserOptions<TIncoming extends IncomingRequestTar
     requestIdPrefix: string;
     onRequest(incoming: TIncoming, meta: ParsedServerRequest): void;
     onParseError?(error: Error): void;
-}
-
-function viewParserBuffer(buffer: CModuleHTTP.BufferSource): Uint8Array {
-    if (buffer instanceof ArrayBuffer) return new Uint8Array(buffer);
-    // Here, expect ArrayView<ArrayBuffer> that queued via `parser.execute()`
-    return new Uint8Array<ArrayBuffer>(buffer.buffer as ArrayBuffer, buffer.byteOffset, buffer.byteLength);
 }
 
 export function createServerRequestParser<TIncoming extends IncomingRequestTarget>(

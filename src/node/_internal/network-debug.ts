@@ -175,7 +175,7 @@ export interface ResponseParserContext<T extends ResponseParserMessage = Respons
     skipBody?: boolean;
 }
 
-function viewParserBuffer(buffer: CModuleHTTP.BufferSource): Uint8Array {
+export function viewParserBuffer(buffer: CModuleHTTP.BufferSource): Uint8Array {
     if (buffer instanceof ArrayBuffer) return new Uint8Array(buffer);
     return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
 }
