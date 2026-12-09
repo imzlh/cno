@@ -39,6 +39,7 @@ export class EventSource extends EventTarget {
     public onerror: ((this: EventSource, ev: Event) => unknown) | null = null;
 
     private connection: IHttpSocket | null = null;
+    private connectionGeneration = 0;
     private parser: HttpResponseParser | null = null;
     private reconnectTimer: number | null = null;
     private reconnectDelay: number = 3000;
@@ -62,15 +63,19 @@ export class EventSource extends EventTarget {
     }
 
     private async connect(): Promise<void> {
+        const generation = ++this.connectionGeneration;
         try {
             const url = new URL(this.url);
 
-            const connection = await connectHttp(url);
-            this.connection = connection.socket;
-            if (this.readyState === EventSourceReadyState.CLOSED) {
-                this.closeConnection();
+            const connection = await connectHttp(url, socket => {
+                if (generation === this.connectionGeneration && this.readyState === EventSourceReadyState.CONNECTING) this.connection = socket;
+                else this.closeSocketQuietly(socket);
+            });
+            if (generation !== this.connectionGeneration || this.readyState !== EventSourceReadyState.CONNECTING) {
+                this.closeSocketQuietly(connection.socket);
                 return;
             }
+            this.connection = connection.socket;
 
             const headers = new Headers();
             headers.set('accept', 'text/event-stream');
@@ -285,6 +290,7 @@ export class EventSource extends EventTarget {
     }
 
     private closeConnection(): void {
+        this.connectionGeneration++;
         if (this.connection) {
             this.closeSocketQuietly(this.connection);
             this.connection = null;
