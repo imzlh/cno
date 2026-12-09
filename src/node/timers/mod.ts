@@ -76,10 +76,7 @@ export interface TimerOptions {
 
 class Timeout implements NodeJS.Timeout {
     #id = 0;
-    #isInterval: boolean;
     #fn: TimerCallback | null;
-    #ms: number;
-    #args: unknown[];
     #resource: NativeQueueResource;
     #active = false;
     #refed = true;
@@ -90,10 +87,7 @@ class Timeout implements NodeJS.Timeout {
     _destroyed = false;
 
     constructor(isInterval: boolean, fn: TimerCallback, ms: number, args: unknown[] = []) {
-        this.#isInterval = isInterval;
         this.#fn = fn;
-        this.#ms = ms;
-        this.#args = args;
         this._idleTimeout = ms;
         this._repeat = isInterval ? ms : null;
         this.#resource = _createNativeQueueResource(isInterval ? 'Interval' : 'Timeout', fn, {
@@ -106,31 +100,27 @@ class Timeout implements NodeJS.Timeout {
                 this._destroyed = true;
                 this._idleTimeout = -1;
                 this.#fn = null;
-                this.#args = [];
+                args = [];
             },
             onStart: resource => {
                 this.#resource = resource;
-                this.#id = this.#schedule();
+                const callback = () => {
+                    if (!isInterval) this.#active = false;
+                    try {
+                        this.#resource.invoke(this, args);
+                    } finally {
+                        if (!this.#active) this._destroyed = true;
+                    }
+                };
+                this.#id = isInterval
+                    ? timer.setInterval(callback, ms)
+                    : timer.setTimeout(callback, ms);
                 resource.bind(this.#id);
                 this.#active = true;
                 this._destroyed = false;
                 if (!this.#refed) timer.unrefTimer(this.#id);
             },
         });
-    }
-
-    #schedule(): number {
-        const callback = () => {
-            if (!this.#isInterval) this.#active = false;
-            try {
-                this.#resource.invoke(this, this.#args);
-            } finally {
-                if (!this.#active) this._destroyed = true;
-            }
-        };
-        return this.#isInterval
-            ? timer.setInterval(callback, this.#ms)
-            : timer.setTimeout(callback, this.#ms);
     }
 
     hasRef(): boolean {
