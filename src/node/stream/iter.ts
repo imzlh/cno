@@ -1,4 +1,5 @@
 import { Readable, Writable } from './mod';
+import { unsupportedNodeMethod } from '../_internal/errors';
 
 export const broadcastProtocol = Symbol.for('nodejs.stream.iter.broadcast');
 export const drainableProtocol = Symbol.for('nodejs.stream.iter.drainable');
@@ -105,12 +106,6 @@ function directBytes(value: unknown): Uint8Array | null {
     if (value instanceof ArrayBuffer) return new Uint8Array(value);
     if (typeof SharedArrayBuffer !== 'undefined' && value instanceof SharedArrayBuffer) return new Uint8Array(value);
     return null;
-}
-
-function unsupported(name: string): never {
-    throw Object.assign(new Error(`${name} is not supported by this runtime`), {
-        code: 'ERR_METHOD_NOT_IMPLEMENTED',
-    });
 }
 
 async function* flattenAsync(input: Source): AsyncGenerator<Uint8Array> {
@@ -470,9 +465,9 @@ export function ondrain(value: unknown): Promise<boolean> | null {
     return typeof fn === 'function' ? Reflect.apply(fn, value, []) : null;
 }
 
-export function push(..._args: unknown[]): never { return unsupported('push'); }
-export function merge(..._args: unknown[]): never { return unsupported('merge'); }
-export function broadcast(..._args: unknown[]): never { return unsupported('broadcast'); }
-export function share(..._args: unknown[]): never { return unsupported('share'); }
-export function shareSync(..._args: unknown[]): never { return unsupported('shareSync'); }
-export function duplex(..._args: unknown[]): never { return unsupported('duplex'); }
+export function push(..._args: unknown[]): never { return unsupportedNodeMethod('push'); }
+export function merge(..._args: unknown[]): never { return unsupportedNodeMethod('merge'); }
+export function broadcast(..._args: unknown[]): never { return unsupportedNodeMethod('broadcast'); }
+export function share(..._args: unknown[]): never { return unsupportedNodeMethod('share'); }
+export function shareSync(..._args: unknown[]): never { return unsupportedNodeMethod('shareSync'); }
+export function duplex(..._args: unknown[]): never { return unsupportedNodeMethod('duplex'); }

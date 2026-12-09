@@ -5,6 +5,7 @@ import type {
     TransformResult,
     SyncTransformResult,
 } from '../stream/iter';
+import { unsupportedNodeMethod } from '../_internal/errors';
 import {
     brotliCompressSync,
     brotliDecompressSync,
@@ -23,12 +24,6 @@ function abortError(reason?: unknown): Error & { code: string } {
     error.name = 'AbortError';
     error.code = 'ABORT_ERR';
     return error;
-}
-
-function unsupported(name: string): never {
-    throw Object.assign(new Error(`${name} is not supported by this runtime`), {
-        code: 'ERR_METHOD_NOT_IMPLEMENTED',
-    });
 }
 
 function collectSync(source: Iterable<Batch>): Buffer {
@@ -81,7 +76,7 @@ export function decompressDeflateSync(options?: ZlibOptions): SyncStatefulTransf
 export function decompressGzip(options?: ZlibOptions): StatefulTransform { return transform(gunzipSync, options); }
 export function decompressGzipSync(options?: ZlibOptions): SyncStatefulTransform { return transformSync(gunzipSync, options); }
 
-export function compressZstd(_options?: object): StatefulTransform { return unsupported('compressZstd'); }
-export function compressZstdSync(_options?: object): SyncStatefulTransform { return unsupported('compressZstdSync'); }
-export function decompressZstd(_options?: object): StatefulTransform { return unsupported('decompressZstd'); }
-export function decompressZstdSync(_options?: object): SyncStatefulTransform { return unsupported('decompressZstdSync'); }
+export function compressZstd(_options?: object): StatefulTransform { return unsupportedNodeMethod('compressZstd'); }
+export function compressZstdSync(_options?: object): SyncStatefulTransform { return unsupportedNodeMethod('compressZstdSync'); }
+export function decompressZstd(_options?: object): StatefulTransform { return unsupportedNodeMethod('decompressZstd'); }
+export function decompressZstdSync(_options?: object): SyncStatefulTransform { return unsupportedNodeMethod('decompressZstdSync'); }

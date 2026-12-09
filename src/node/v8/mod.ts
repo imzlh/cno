@@ -1,5 +1,5 @@
 import { concatChunks } from '../_internal/buffer';
-import { errorConstructorByName } from '../_internal/errors';
+import { errorConstructorByName, unsupportedNodeMethod } from '../_internal/errors';
 import { addPromiseHook, PromiseState } from '../_internal/promise-hook';
 import type { Readable } from 'node:stream';
 import type { HeapSnapshotOptions } from 'node:v8';
@@ -46,12 +46,6 @@ function normalizeRawByteLength(length: unknown, available: number): number {
 
 function toBuffer(value: Uint8Array): Buffer {
     return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-}
-
-function unsupported(name: string): never {
-    throw Object.assign(new Error(`${name} is not supported by this runtime`), {
-        code: 'ERR_METHOD_NOT_IMPLEMENTED',
-    });
 }
 
 function ensureHookCallback(name: string, callback: HookCallable): void {
@@ -169,11 +163,11 @@ export function getHeapCodeStatistics(): {
 }
 
 export function getHeapSnapshot(_options?: HeapSnapshotOptions): Readable {
-    return unsupported('getHeapSnapshot');
+    return unsupportedNodeMethod('getHeapSnapshot');
 }
 
 export function writeHeapSnapshot(_filename?: string, _options?: HeapSnapshotOptions): string {
-    return unsupported('writeHeapSnapshot');
+    return unsupportedNodeMethod('writeHeapSnapshot');
 }
 
 export function setFlagsFromString(flags: string): void {

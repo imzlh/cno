@@ -26,6 +26,12 @@ export function withCode<E extends Error>(error: E, code: string): E & { code: s
     return err;
 }
 
+export function unsupportedNodeMethod(name: string): never {
+    throw Object.assign(new Error(`${name} is not supported by this runtime`), {
+        code: 'ERR_METHOD_NOT_IMPLEMENTED',
+    });
+}
+
 export function asError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
 }
