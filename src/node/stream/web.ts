@@ -271,6 +271,15 @@ export function duplexFromWeb(webDuplex: TransformStream | { readable: ReadableS
         final(callback: (error?: Error | null) => void) {
             writer.close().then(() => callback(), callback);
         },
+        destroy(error: Error | null, callback: (error?: Error | null) => void) {
+            const cancel = Promise.resolve()
+                .then(() => reader.cancel(error ?? undefined))
+                .catch(() => undefined);
+            const terminate = Promise.resolve()
+                .then(() => error === null ? writer.close() : writer.abort(error))
+                .catch(() => undefined);
+            Promise.all([cancel, terminate]).then(() => callback(error));
+        },
     });
 
     return duplex;
