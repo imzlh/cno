@@ -135,24 +135,18 @@ function toArrayBuffer(source: BufferSource): ArrayBuffer {
     throw new Error('Unsupported buffer source');
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function stringArrayField(value: unknown): string[] | undefined {
-    return Array.isArray(value) && value.every(item => typeof item === 'string') ? value : undefined;
-}
-
 function jsonWebKeyFromUnknown(value: unknown): JsonWebKey {
-    if (!isRecord(value)) throw new Error('Invalid JWK data');
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid JWK data');
+    const record = value as Record<string, unknown>;
     const jwk: JsonWebKey = {};
     for (const key of ['kty', 'k', 'alg', 'crv', 'x', 'y', 'd', 'n', 'e'] as const) {
-        const field = value[key];
+        const field = record[key];
         if (typeof field === 'string') jwk[key] = field;
     }
-    if (typeof value.ext === 'boolean') jwk.ext = value.ext;
-    const keyOps = stringArrayField(value.key_ops);
-    if (keyOps) jwk.key_ops = keyOps;
+    if (typeof record.ext === 'boolean') jwk.ext = record.ext;
+    if (Array.isArray(record.key_ops) && record.key_ops.every(item => typeof item === 'string')) {
+        jwk.key_ops = record.key_ops as string[];
+    }
     return jwk;
 }
 
@@ -223,14 +217,6 @@ function jwkHashAlg(alg: unknown): HashAlgorithmIdentifier | undefined {
     if (typeof alg !== 'string') return undefined;
     const value = JWK_HMAC_ALGS[alg];
     return typeof value === 'string' ? value : undefined;
-}
-
-function deriveKeyLength(algorithm: Algorithm): number {
-    const value = (algorithm as Algorithm & { length?: unknown }).length;
-    const explicit = typeof value === 'number' ? value : undefined;
-    if (explicit !== undefined) return explicit;
-    if (algorithm.name === 'HMAC') return getHmacDefaultLength((algorithm as HmacKeyGenParams).hash);
-    return 256;
 }
 
 interface EcCurveImplementation {
@@ -353,12 +339,6 @@ const ALGORITHM_USAGES: Record<string, KeyUsage[]> = {
     'ECDH': ['deriveKey', 'deriveBits'],
 };
 
-function describeUsageAlgorithm(name: string): string {
-    if (name === 'HMAC') return 'HMAC key';
-    if (name.startsWith('AES')) return 'an AES key';
-    return `a ${name} key`;
-}
-
 function validateKeyUsages(
     algorithmName: string,
     usages: KeyUsage[],
@@ -375,7 +355,10 @@ function validateKeyUsages(
     if (!allowed) return;
     for (const usage of usages) {
         if (!allowed.includes(usage)) {
-            throw new DOMException(`Unsupported key usage for ${describeUsageAlgorithm(algorithmName)}`, 'SyntaxError');
+            const description = algorithmName === 'HMAC'
+                ? 'HMAC key'
+                : algorithmName.startsWith('AES') ? 'an AES key' : `a ${algorithmName} key`;
+            throw new DOMException(`Unsupported key usage for ${description}`, 'SyntaxError');
         }
     }
 }
@@ -802,7 +785,10 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         }
 
         const derivedAlg = normalizeAlgorithm(derivedKeyAlgorithm);
-        const length = deriveKeyLength(derivedAlg);
+        const explicitLength = (derivedAlg as Algorithm & { length?: unknown }).length;
+        const length = typeof explicitLength === 'number'
+            ? explicitLength
+            : derivedAlg.name === 'HMAC' ? getHmacDefaultLength((derivedAlg as HmacKeyGenParams).hash) : 256;
 
         const bits = await this.deriveBits(algorithm, baseKey, length);
         return this.importKey('raw', bits, derivedKeyAlgorithm, extractable, keyUsages);
