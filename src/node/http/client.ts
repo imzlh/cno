@@ -406,6 +406,16 @@ export class Agent extends EventEmitter {
         if (this.totalSocketCount > 0) this.totalSocketCount--;
     }
 
+    private _nextQueuedRequest(name: string): ClientRequestImpl | undefined {
+        const queued = this.requests[name];
+        let next: ClientRequestImpl | undefined;
+        while ((next = queued?.shift())) {
+            if (!next.destroyed && !next._aborted) break;
+        }
+        deleteEmptyList(this.requests, name);
+        return next;
+    }
+
     /**
      * Hand a freed slot to the next queued request for `name`, then — when a
      * finite maxTotalSockets is in play — to any other origin waiting on the
@@ -413,22 +423,15 @@ export class Agent extends EventEmitter {
      * never wakes when that cap frees.
      */
     private _pumpQueue(name: string, options: ClientRequestArgs): void {
-        const queued = this.requests[name];
-        if (queued?.length) {
-            const next = queued.shift();
-            deleteEmptyList(this.requests, name);
-            if (next) {
-                this.addRequest(next, (Reflect.get(next, QUEUED_AGENT_OPTIONS) as ClientRequestArgs | undefined) ?? options);
-            }
+        const next = this._nextQueuedRequest(name);
+        if (next) {
+            this.addRequest(next, (Reflect.get(next, QUEUED_AGENT_OPTIONS) as ClientRequestArgs | undefined) ?? options);
         }
         if (this.maxTotalSockets === Infinity) return;
         for (const otherName of Object.keys(this.requests)) {
             if (otherName === name) continue;
             if (this.totalSocketCount + this._totalPending() >= this.maxTotalSockets) return;
-            const list = this.requests[otherName];
-            if (!list?.length) continue;
-            const next = list.shift();
-            deleteEmptyList(this.requests, otherName);
+            const next = this._nextQueuedRequest(otherName);
             const queuedOptions = next ? Reflect.get(next, QUEUED_AGENT_OPTIONS) as ClientRequestArgs | undefined : undefined;
             if (next && queuedOptions) this.addRequest(next, queuedOptions);
         }
@@ -446,13 +449,11 @@ export class Agent extends EventEmitter {
         const name = this.getName(options);
         removeSocketFromTable(this.sockets, name, socket);
 
-        const queued = this.requests[name];
         if (!isReusableSocket(socket)) {
             socket.destroy();
             return;
         }
-        const next = queued?.shift();
-        deleteEmptyList(this.requests, name);
+        const next = this._nextQueuedRequest(name);
         if (next) {
             const active = this.sockets[name] ??= [];
             active.push(socket);
