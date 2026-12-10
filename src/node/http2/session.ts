@@ -87,6 +87,9 @@ export class Http2Session extends EventEmitter {
     private timeoutTimer: ReturnType<typeof setTimeout> | null = null;
     private _originSet: string[] | undefined;
     private readonly pingRequests = new Map<string, PingRequest[]>();
+    private readonly closeCallbacks: Array<() => void> = [];
+    private closeComplete = false;
+    private terminating = false;
     protected readonly pendingStreams = new Set<ClientHttp2Stream>();
     protected readonly initialSettings: NormalizedSessionSettings;
 
@@ -286,23 +289,53 @@ export class Http2Session extends EventEmitter {
     }
 
     close(cb?: () => void): void {
-        if (this.closed) {
-            if (cb) queueMicrotask(cb);
+        if (cb) {
+            if (this.closeComplete) queueMicrotask(cb);
+            else this.closeCallbacks.push(cb);
+        }
+        if (this.closeComplete || this.closed) return;
+        this.closed = true;
+        let pendingFailure: unknown;
+        try {
+            this.cancelPendingWork();
+        } catch (failure) {
+            pendingFailure = failure;
+        }
+        const conn = this.conn;
+        if (!conn) {
+            this.finishClose();
+            if (pendingFailure) throw pendingFailure;
             return;
         }
-        try {
-            this.terminate('close');
-        } finally {
-            if (cb) queueMicrotask(cb);
+        if (typeof conn.beginDrain === 'function' && !(typeof conn.isClosed === 'function' && conn.isClosed())) {
+            try {
+                conn.beginDrain(this.type === constants.NGHTTP2_SESSION_SERVER);
+            } catch (error) {
+                const closeError = error instanceof Error ? error : new Error(String(error));
+                let failure: unknown;
+                this.destroyed = true;
+                this.terminating = true;
+                try { conn.destroy(closeError); } catch (caught) { failure = caught; }
+                finally { this.terminating = false; }
+                try { this.finishClose(closeError); } catch (caught) { failure ??= caught; }
+                if (pendingFailure) throw pendingFailure;
+                if (failure) throw failure;
+                return;
+            }
+            if (pendingFailure) throw pendingFailure;
+            return;
         }
+        try { conn.close(); } finally { this.finishClose(); }
+        if (pendingFailure) throw pendingFailure;
     }
 
     destroy(error?: Error): void {
-        if (this.destroyed) return;
+        if (this.destroyed || this.terminating) return;
         this.terminate('destroy', error);
     }
 
     private terminate(operation: 'close' | 'destroy', error?: Error): void {
+        if (this.closeComplete) return;
         const wasClosed = this.closed;
         if (operation === 'destroy') this.destroyed = true;
         this.closed = true;
@@ -330,17 +363,67 @@ export class Http2Session extends EventEmitter {
         const pingError = h2Error('ERR_HTTP2_PING_CANCEL', 'HTTP/2 ping was cancelled');
         // Cancellation carries only the error and precedes the close event.
         for (const ping of pings) complete(() => { Reflect.apply(ping.callback, undefined, [pingError]); });
-        complete(() => {
-            if (conn) {
-                if (operation === 'destroy') conn.destroy(error);
-                else conn.close();
-            } else {
-                this.socket?.destroy();
-            }
-        });
+        this.terminating = true;
+        try {
+            complete(() => {
+                if (conn) {
+                    if (operation === 'destroy') conn.destroy(error);
+                    else conn.close();
+                } else {
+                    this.socket?.destroy();
+                }
+            });
+        } finally {
+            this.terminating = false;
+        }
+        this.closeComplete = true;
+        if (operation === 'close') queueMicrotask(() => { this.destroyed = true; });
         if (error) complete(() => { this.emit('error', error); });
-        if (!wasClosed) complete(() => { this.emit('close'); });
+        if (!wasClosed || operation === 'destroy') complete(() => { this.emit('close'); });
+        const callbacks = this.closeCallbacks.splice(0);
+        for (const callback of callbacks) complete(() => queueMicrotask(callback));
         if (failures.length) throw failures[0];
+    }
+
+    private cancelPendingWork(): void {
+        const pings = Array.from(this.pingRequests.values()).flat();
+        this.pingRequests.clear();
+        this.clearSettings();
+        if (this.timeoutTimer) {
+            clearTimeout(this.timeoutTimer);
+            this.timeoutTimer = null;
+        }
+        const failures: unknown[] = [];
+        const pingError = h2Error('ERR_HTTP2_PING_CANCEL', 'HTTP/2 ping was cancelled');
+        for (const ping of pings) {
+            try { Reflect.apply(ping.callback, undefined, [pingError]); } catch (failure) { failures.push(failure); }
+        }
+        if (failures.length) throw failures[0];
+    }
+
+    private finishClose(error?: Error): void {
+        if (this.closeComplete) return;
+        this.closeComplete = true;
+        this.conn = null;
+        const failures: unknown[] = [];
+        if (error) {
+            try { this.emit('error', error); } catch (failure) { failures.push(failure); }
+        }
+        try { this.emit('close'); } catch (failure) { failures.push(failure); }
+        queueMicrotask(() => { this.destroyed = true; });
+        const callbacks = this.closeCallbacks.splice(0);
+        for (const callback of callbacks) queueMicrotask(callback);
+        if (failures.length) throw failures[0];
+    }
+
+    onConnectionClosed(): void {
+        if (this.closeComplete) return;
+        if (this.terminating) return;
+        if (this.closed) {
+            this.finishClose();
+            return;
+        }
+        this.terminate('close');
     }
 
     ping(payload?: Buffer | Uint8Array, cb?: (err: Error | null, duration: number, payload: Buffer) => void): boolean {
@@ -422,6 +505,9 @@ export class ClientHttp2Session extends Http2Session {
 
     close(callback?: () => void): void {
         this.removeListener('connect', this.flushRequests);
+        for (const stream of this.pendingRequests.keys()) {
+            try { stream.destroy(h2Error('ERR_HTTP2_GOAWAY_SESSION', 'The session has been closed')); } catch {}
+        }
         this.pendingRequests.clear();
         super.close(callback);
     }
@@ -445,7 +531,7 @@ export class ClientHttp2Session extends Http2Session {
         this.conn = new H2Connection(transport, false, secure, this.initialSettings);
         this.conn.on({
             onError: err => this.destroy(err),
-            onClose: () => this.close(),
+            onClose: () => this.onConnectionClosed(),
         });
         this.onTransportAttached(secure);
         queueMicrotask(() => this.emit('connect', this, socket));
@@ -466,7 +552,7 @@ export class ClientHttp2Session extends Http2Session {
         this.conn = new H2Connection(transport, false, true, this.initialSettings);
         this.conn.on({
             onError: err => this.destroy(err),
-            onClose: () => this.close(),
+            onClose: () => this.onConnectionClosed(),
         });
         this.onTransportAttached(true, alpn || 'h2');
         queueMicrotask(() => this.emit('connect', this, tlsSocket));

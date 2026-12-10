@@ -81,7 +81,7 @@ export function attachServerSession(
     session.once('close', () => { sessions.delete(session); });
     conn.on({
         onError: err => session.destroy(err),
-        onClose: () => session.close(),
+        onClose: () => session.onConnectionClosed(),
     });
     session.on('stream', (stream: ServerHttp2Stream, headers: Record<string, string | string[]>, flags: number, raw: string[]) => {
         host.emit('stream', stream, headers, flags, raw);
