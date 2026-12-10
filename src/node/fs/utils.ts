@@ -101,12 +101,15 @@ export function writeAllSync(fd: number, bytes: Uint8Array): void {
 export async function writeAllHandle(
     handle: CModuleAsyncFS.FileHandle,
     bytes: Uint8Array<ArrayBuffer>,
+    signal?: AbortSignal,
 ): Promise<void> {
     let written = 0;
+    if (signal?.aborted) throw makeAbortError(signal);
     while (written < bytes.length) {
         const n = await handle.write(bytes.subarray(written));
         if (n <= 0) break;
         written += n;
+        if (written < bytes.length && signal?.aborted) throw makeAbortError(signal);
     }
 }
 

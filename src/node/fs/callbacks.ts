@@ -12,6 +12,7 @@ import { copyPath, validateCopyOptions, type CopyOptions } from './copy';
 import { globPaths, validateGlobOptions, validateGlobPatterns, type GlobOptions, type GlobResult } from './glob';
 import { readvSync, writevSync } from './sync';
 import { Buffer } from '../buffer';
+import { validateAbortSignal } from '../util/dgram-validate';
 
 import { nsfs as fs, nsasfs as asfs } from './syspath';
 
@@ -164,7 +165,7 @@ async function readFileWithFlag(path: string, flag: string | number): Promise<Ui
 export function writeFile(
     path: PathLike | number,
     data: string | Uint8Array | ArrayBuffer,
-    options: { encoding?: BufferEncoding | null; mode?: Mode; flag?: string | number } | BufferEncoding | null,
+    options: { encoding?: BufferEncoding | null; mode?: Mode; flag?: string | number; signal?: AbortSignal } | BufferEncoding | null,
     callback: NoParamCallback
 ): void;
 export function writeFile(
@@ -179,7 +180,7 @@ export function writeFile(path: PathLike | number, data: string | Uint8Array | A
 export function appendFile(
     path: PathLike | number,
     data: string | Uint8Array | ArrayBuffer,
-    options: { encoding?: BufferEncoding | null; mode?: Mode; flag?: string | number } | BufferEncoding | null,
+    options: { encoding?: BufferEncoding | null; mode?: Mode; flag?: string | number; signal?: AbortSignal } | BufferEncoding | null,
     callback: NoParamCallback
 ): void;
 export function appendFile(
@@ -203,6 +204,7 @@ function writeFileCallback(
         options = {};
     }
 
+    assertCallback(callback);
     const target = splitPathOrFd(path);
     const option = optionBag(options);
     const mode = modeToNumber(option.mode);
@@ -210,16 +212,24 @@ function writeFileCallback(
     const encoding = typeof options === 'string'
         ? options as BufferEncoding
         : option.encoding === 'buffer' ? undefined : option.encoding;
+    const signal = option.signal;
+    validateAbortSignal(signal, 'options.signal');
     const buffer = toUint8Array(data, encoding);
-    assertCallback(callback);
+    if (signal?.aborted) {
+        callback(makeAbortError(signal));
+        return;
+    }
     if ('fd' in target) {
         // Node: write from current offset; do not truncate or close the caller's fd.
-        runSyncFsCallback(callback, syscall, () => writeAllSync(target.fd, buffer));
+        runSyncFsCallback(callback, syscall, () => {
+            if (signal?.aborted) throw makeAbortError(signal);
+            writeAllSync(target.fd, buffer);
+        });
         return;
     }
 
     callbackFromPromise(
-        withFileHandle(target.path, flag, mode, syscall, handle => writeAllHandle(handle, buffer)),
+        withFileHandle(target.path, flag, mode, syscall, handle => writeAllHandle(handle, buffer, signal)),
         callback,
         syscall,
         target.path,
