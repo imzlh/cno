@@ -11,6 +11,7 @@ import {
 } from './utils';
 
 const ffi = import.meta.use('ffi');
+const openCallbacks = new Set<UnsafeCallback>();
 
 /**
  * A synchronous JavaScript callback exposed as a native function pointer.
@@ -73,6 +74,7 @@ export class UnsafeCallback<
 
         this.pointer = createPointerObject<Definition>(closure.pointer);
         this.closure = closure;
+        openCallbacks.add(this);
     }
 
     /**
@@ -117,6 +119,7 @@ export class UnsafeCallback<
         this.closed = true;
         this.refCount = 0;
         this.closure.close();
+        openCallbacks.delete(this);
         this.resultOwners.clear();
     }
 }
