@@ -8,6 +8,7 @@ import { wrapFsPromise as w, normalizeFsErrnoError as normalizeErrnoError } from
 import { concatChunks } from '../_internal/buffer';
 import { withCode } from '../_internal/errors';
 import { getTierLimits } from '../_internal/memory';
+import { validateAbortSignal } from '../util/dgram-validate';
 import { resolve } from '../path';
 import { copyPath, validateCopyOptions, type CopyOptions } from './copy';
 import { globPaths, type GlobOptions, type GlobResult } from './glob';
@@ -108,46 +109,42 @@ async function drainIterableData(
     return concatChunks(parts);
 }
 
-export async function writeFile(path: PathLike | number, data: string | Uint8Array | ArrayBuffer, options?: { encoding?: BufferEncoding | null; mode?: Mode; flag?: string | number; signal?: AbortSignal } | BufferEncoding | number): Promise<void> {
+type WriteFileOptions = { encoding?: BufferEncoding | null; mode?: Mode; flag?: string | number; signal?: AbortSignal } | BufferEncoding | number;
+
+export function writeFile(path: PathLike | number, data: string | Uint8Array | ArrayBuffer, options?: WriteFileOptions): Promise<void> {
+    return writeFileOperation('writeFile', path, data, options);
+}
+
+export function appendFile(path: PathLike | number, data: string | Uint8Array | ArrayBuffer, options?: WriteFileOptions): Promise<void> {
+    return writeFileOperation('appendFile', path, data, options);
+}
+
+async function writeFileOperation(
+    syscall: 'writeFile' | 'appendFile',
+    path: PathLike | number,
+    data: string | Uint8Array | ArrayBuffer,
+    options?: WriteFileOptions,
+): Promise<void> {
     const target = splitPathOrFd(path);
     const mode = typeof options === 'object' ? modeToNumber(options?.mode) : typeof options === 'number' ? options : undefined;
-    const flag = typeof options === 'object' && options?.flag !== undefined ? parseFlags(options.flag) : 'w';
+    const flag = typeof options === 'object' && options?.flag !== undefined ? parseFlags(options.flag) : syscall === 'appendFile' ? 'a' : 'w';
     const encoding = typeof options === 'string' ? options : typeof options === 'object' ? options?.encoding : undefined;
-    // Node honours `signal` here.
     const signal = typeof options === 'object' ? options?.signal : undefined;
+    validateAbortSignal(signal, 'options.signal');
     if (signal?.aborted) throw makeAbortError(signal);
     // Node also accepts an Iterable / AsyncIterable / stream and streams its chunks.
     const chunks = await drainIterableData(data, encoding, signal);
     const buffer = chunks ?? toUint8Array(data, encoding);
+    if (signal?.aborted) throw makeAbortError(signal);
     if ('fd' in target) {
         // Node: write from current offset; do not ftruncate the fd.
         writeAllSync(target.fd, buffer);
         return;
     }
 
-    const handle = await w(asfs.open(target.path, flag, mode), 'writeFile', target.path);
+    const handle = await w(asfs.open(target.path, flag, mode), syscall, target.path);
     try {
-        if (signal?.aborted) throw makeAbortError(signal);
-        await w(writeAllHandle(handle, buffer), 'writeFile', target.path);
-    } finally {
-        await handle.close();
-    }
-}
-
-export async function appendFile(path: PathLike | number, data: string | Uint8Array | ArrayBuffer, options?: { encoding?: BufferEncoding | null; mode?: Mode; flag?: string | number } | BufferEncoding | number): Promise<void> {
-    const target = splitPathOrFd(path);
-    const mode = typeof options === 'object' ? modeToNumber(options?.mode) : typeof options === 'number' ? options : undefined;
-    const flag = typeof options === 'object' && options?.flag !== undefined ? parseFlags(options.flag) : 'a';
-    const encoding = typeof options === 'string' ? options : typeof options === 'object' ? options?.encoding : undefined;
-    const buffer = toUint8Array(data, encoding);
-    if ('fd' in target) {
-        writeAllSync(target.fd, buffer);
-        return;
-    }
-
-    const handle = await w(asfs.open(target.path, flag, mode), 'appendFile', target.path);
-    try {
-        await w(writeAllHandle(handle, buffer), 'appendFile', target.path);
+        await w(writeAllHandle(handle, buffer, signal), syscall, target.path);
     } finally {
         await handle.close();
     }
