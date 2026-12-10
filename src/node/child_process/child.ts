@@ -33,7 +33,6 @@ export interface ChildProcessImpl extends ChildProcess {
     connected: boolean;
 
     _process: CModuleProcess.ChildProcess | null;
-    _killed: boolean;
     _exitCode: number | null;
     _signalCode: string | null;
     _stdin: Writable | null;
@@ -65,7 +64,6 @@ export interface ChildProcessImplConstructor {
 function initChildProcessImpl(self: ChildProcessImpl): void {
     EventEmitter.call(self);
     self._process = null;
-    self._killed = false;
     self._exitCode = null;
     self._signalCode = null;
     self._stdin = null;
@@ -301,14 +299,12 @@ ChildProcessImpl.prototype._waitExit = async function _waitExit(this: ChildProce
 };
 
 ChildProcessImpl.prototype.kill = function kill(this: ChildProcessImpl, signal?: string | number): boolean {
-    if (this._killed || !this._process) return false;
+    if (!this._process) return false;
     if (this._exitCode !== null || this._signalCode !== null) return false;
 
     if (signal === 0) {
         try {
             probeProcess(this.pid);
-            // Node marks a successful kill(0) probe as publicly "killed", but
-            // it must not arm our internal guard: a later real signal remains valid.
             this.killed = true;
             return true;
         } catch {
@@ -316,17 +312,16 @@ ChildProcessImpl.prototype.kill = function kill(this: ChildProcessImpl, signal?:
         }
     }
     const signum = transformSignal(signal);
-    this._killed = true;
-    this.killed = true;
-
     try {
         this._process.kill(signum);
+        this.killed = true;
         return true;
     } catch (err) {
         // Unsupported-signal fallback, matching Node.
         if (matchesErrnoCode(err, 'ENOSYS', 'EINVAL')) {
             try {
                 this._process.kill(transformSignal('SIGKILL'));
+                this.killed = true;
                 return true;
             } catch { /* fall through to false */ }
         }
