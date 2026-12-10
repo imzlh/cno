@@ -2,13 +2,12 @@
  * Node.js child_process module - exec / execFile / fork and the output collector.
  */
 
-const os = import.meta.use('os');
-
 import { Buffer } from '../buffer';
+import { clearTimeout, setTimeout } from '../timers';
 import { stdioChunkBytes } from './_shared';
 import { normalizeSpawnArgs } from './command';
 import { spawn } from './spawn';
-import { validateMaxBuffer } from './validate';
+import { validateMaxBuffer, validateTimeout } from './validate';
 import type {
     ChildProcess,
     ExecCallback,
@@ -17,6 +16,8 @@ import type {
     SpawnOptions,
     StdioEntry,
 } from './types';
+
+const os = import.meta.use('os');
 
 // exec
 
@@ -33,17 +34,19 @@ export function exec(command: string, optionsOrCallback?: ExecOptions | ExecCall
         cb = callback;
     }
 
+    const { timeout, ...spawnOptions } = opts;
+    validateTimeout(timeout);
     validateMaxBuffer(opts.maxBuffer);
 
     // Node's exec always runs through a shell; spawn owns the invocation layout
     // (including the Windows quote workaround), so just delegate.
     const child = spawn(command, [], {
-        ...opts,
+        ...spawnOptions,
         shell: opts.shell ?? true,
         stdio: 'pipe',
     });
 
-    collectOutput(child, cb, command, opts);
+    collectOutput(child, cb, command, opts, timeout);
 
     return child;
 }
@@ -62,6 +65,7 @@ function collectOutput(
     cb: ((err: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void) | undefined,
     cmd: string,
     options: ExecOptions | ExecFileOptions = {},
+    timeout?: number,
 ): void {
     const encoding = outputEncoding(options.encoding);
     const stdoutChunks: OutputChunk[] = [];
@@ -71,6 +75,7 @@ function collectOutput(
     let stderrLength = 0;
     let maxBufferError: Error | null = null;
     let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
     const pushChunk = (chunks: OutputChunk[], chunk: unknown, streamName: 'stdout' | 'stderr') => {
         if (maxBufferError) return;
@@ -86,21 +91,13 @@ function collectOutput(
                 code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
             });
             maxBufferError = err;
-            // Node kills with the caller's killSignal, not an unconditional SIGTERM.
-            child.kill(options.killSignal);
+            stopChild();
             return;
         }
         chunks.push(data);
         if (streamName === 'stdout') stdoutLength += length;
         else stderrLength += length;
     };
-
-    if (encoding) {
-        child.stdout?.setEncoding(encoding);
-        child.stderr?.setEncoding(encoding);
-    }
-    child.stdout?.on('data', (chunk) => pushChunk(stdoutChunks, chunk, 'stdout'));
-    child.stderr?.on('data', (chunk) => pushChunk(stderrChunks, chunk, 'stderr'));
 
     // Node's exec/execFile failure error: `Command failed: <cmd>\n<stderr>` with
     // code = exit status (absent when signalled), plus killed/signal/cmd.
@@ -118,6 +115,8 @@ function collectOutput(
     const finish = (error: Error | null, code: number | null = null, signal: string | null = null) => {
         if (settled) return;
         settled = true;
+        clearTimeout(timeoutId);
+        timeoutId = undefined;
         if (!cb) return;
         const stdout = convertCollectedOutput(stdoutChunks, encoding);
         const stderr = convertCollectedOutput(stderrChunks, encoding);
@@ -135,12 +134,41 @@ function collectOutput(
         cb(finalError, stdout, stderr);
     };
 
+    const destroyOutput = () => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+    };
+
+    const stopChild = () => {
+        destroyOutput();
+        try {
+            child.kill(options.killSignal);
+        } catch (error) {
+            finish(error instanceof Error ? error : new Error(String(error)));
+        }
+    };
+
+    if (encoding) {
+        child.stdout?.setEncoding(encoding);
+        child.stderr?.setEncoding(encoding);
+    }
+    child.stdout?.on('data', (chunk) => pushChunk(stdoutChunks, chunk, 'stdout'));
+    child.stderr?.on('data', (chunk) => pushChunk(stderrChunks, chunk, 'stderr'));
+
     child.on('error', (err) => {
+        destroyOutput();
         finish(err instanceof Error ? err : new Error(String(err)));
     });
     child.on('close', (code, signal) => {
         finish(null, typeof code === 'number' ? code : null, typeof signal === 'string' ? signal : null);
     });
+
+    if (timeout !== undefined && timeout > 0) {
+        timeoutId = setTimeout(() => {
+            timeoutId = undefined;
+            stopChild();
+        }, timeout);
+    }
 }
 
 // Node's exec/execFile fall back to a raw Buffer for an encoding Buffer does not
@@ -188,15 +216,17 @@ export function execFile(
         }
     }
 
+    const { timeout, ...spawnOptions } = opts;
+    validateTimeout(timeout);
     validateMaxBuffer(opts.maxBuffer);
 
     const child = spawn(file, args, {
-        ...opts,
+        ...spawnOptions,
         stdio: 'pipe',
     });
 
     // Node's cmd for execFile is `file args...` (space-joined, unquoted).
-    collectOutput(child, cb, [file, ...args].join(' '), opts);
+    collectOutput(child, cb, [file, ...args].join(' '), opts, timeout);
 
     return child;
 }
