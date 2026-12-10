@@ -204,6 +204,7 @@ export class IPCChannel extends EventEmitter {
     private _pipe: Pipe | null;
     private _decoder: MessageDecoder;
     private _connected: boolean = false;
+    private _closeEmitted = false;
     /** False when startRead() failed, so no 'message'/'close' can ever arrive. */
     private _readable: boolean = true;
     /** Why startRead() failed, kept for diagnosis instead of being swallowed. */
@@ -246,10 +247,6 @@ export class IPCChannel extends EventEmitter {
                 return;
             }
             if (result === null || result === undefined) {
-                if (this._connected) {
-                    this._connected = false;
-                    this.emit('close');
-                }
                 /* EOF only proves the peer closed its end. The local handle is
                  * still open and an unarmed read keeps its fd registered; a
                  * child process that exits after closing its IPC endpoint used
@@ -377,6 +374,7 @@ export class IPCChannel extends EventEmitter {
     }
 
     private _closeNow(): void {
+        const emitClose = this._connected || this._closeAfterWrites;
         const pipe = this._pipe;
         if (pipe) {
             this._pipe = null;
@@ -392,9 +390,10 @@ export class IPCChannel extends EventEmitter {
             }
         }
         this._closeAfterWrites = false;
+        this._connected = false;
         this._decoder.reset();
-        if (this._connected) {
-            this._connected = false;
+        if (emitClose && !this._closeEmitted) {
+            this._closeEmitted = true;
             this.emit('close');
         }
     }
@@ -410,8 +409,9 @@ export class IPCChannel extends EventEmitter {
         this._closeAfterWrites = false;
         this._decoder.reset();
         if (pipe) closeQuietly(pipe);
-        if (this._connected) {
-            this._connected = false;
+        this._connected = false;
+        if (!this._closeEmitted) {
+            this._closeEmitted = true;
             this.emit('close');
         }
     }

@@ -177,9 +177,11 @@ function isSignalEvent(event: string | symbol): event is string {
 }
 
 function syncIpcRef(emitter: EventEmitter): void {
-    if (!_ipcChannel) return;
-    if (emitter.listenerCount('message') > 0 || emitter.listenerCount('disconnect') > 0) _ipcChannel.ref();
-    else _ipcChannel.unref();
+    const active = ipcState;
+    if (!active) return;
+    if (emitter.listenerCount('message') > 0 || emitter.listenerCount('disconnect') > 0) active.channel.ref();
+    else active.channel.unref();
+    if (emitter.listenerCount('message') > 0) scheduleIpcMessageFlush();
 }
 
 // The proxy target stays empty because ownKeys is backed by the OS environment.
@@ -1660,7 +1662,36 @@ if (!existingProcessDefault) Reflect.set(globalThis, PROCESS_DEFAULT_SINGLETON, 
 
 export default processDefault;
 
-let _ipcChannel: IPCChannel | null = null;
+type ProcessIPCState = {
+    channel: IPCChannel;
+    pending: unknown[];
+    flushScheduled: boolean;
+    disconnecting: boolean;
+};
+
+let ipcState: ProcessIPCState | null = null;
+
+function scheduleIpcMessageFlush(): void {
+    const state = ipcState;
+    if (!state || state.pending.length === 0 || state.flushScheduled || !connected) return;
+    if (processEE.listenerCount('message') === 0) return;
+    state.flushScheduled = true;
+    queueMicrotask(() => {
+        let consumed = 0;
+        try {
+            while (ipcState === state && connected && state.channel.connected
+                && consumed < state.pending.length && processEE.listenerCount('message') > 0) {
+                processDefault.emit('message', state.pending[consumed++]);
+            }
+        } finally {
+            if (ipcState === state) {
+                state.pending.splice(0, consumed);
+                state.flushScheduled = false;
+                scheduleIpcMessageFlush();
+            }
+        }
+    });
+}
 
 export function _setupIPC(pipe: CModuleStreams.Pipe, serialization: IPCSerialization = 'json'): IPCChannel {
     if (existingProcessDefault) {
@@ -1670,25 +1701,51 @@ export function _setupIPC(pipe: CModuleStreams.Pipe, serialization: IPCSerializa
         }
     }
 
-    _ipcChannel = new IPCChannel(pipe, serialization);
+    const previous = ipcState;
+    ipcState = null;
+    if (previous) {
+        previous.pending.length = 0;
+        previous.disconnecting = false;
+        previous.channel.close();
+    }
+    const state: ProcessIPCState = {
+        channel: new IPCChannel(pipe, serialization),
+        pending: [],
+        flushScheduled: false,
+        disconnecting: false,
+    };
+    ipcState = state;
     connected = true;
-    channel = _ipcChannel;
+    channel = state.channel;
 
-    _ipcChannel.on('message', (msg) => {
-        processDefault.emit('message', msg);
+    state.channel.on('message', (msg) => {
+        if (ipcState !== state || !connected) return;
+        if (state.pending.length > 0 || state.flushScheduled || processEE.listenerCount('message') === 0) {
+            state.pending.push(msg);
+            scheduleIpcMessageFlush();
+        } else {
+            processDefault.emit('message', msg);
+        }
     });
 
-    _ipcChannel.on('error', (err: Error) => {
+    state.channel.on('error', (err: Error) => {
         processDefault.emit('error', err);
     });
 
-    _ipcChannel.on('close', () => {
-        connected = false;
-        channel = null;
-        processDefault.emit('disconnect');
+    state.channel.on('close', () => {
+        if (ipcState === state) {
+            ipcState = null;
+            connected = false;
+            channel = null;
+            state.pending.length = 0;
+            processDefault.emit('disconnect');
+        } else if (state.disconnecting) {
+            state.disconnecting = false;
+            processDefault.emit('disconnect');
+        }
     });
 
-    return _ipcChannel;
+    return state.channel;
 }
 
 export function send(message: unknown, sendHandleOrCallback?: unknown, optionsOrCallback?: unknown, callback?: SendCallback): boolean {
@@ -1710,7 +1767,8 @@ export function send(message: unknown, sendHandleOrCallback?: unknown, optionsOr
             ? optionsOrCallback as SendCallback
             : callback;
 
-    if (!_ipcChannel || !_ipcChannel.connected) {
+    const state = ipcState;
+    if (!state || !state.channel.connected) {
         const err = Object.assign(new Error('IPC channel is not established'), {
             code: 'ERR_IPC_CHANNEL_CLOSED',
         });
@@ -1718,7 +1776,7 @@ export function send(message: unknown, sendHandleOrCallback?: unknown, optionsOr
         return false;
     }
 
-    _ipcChannel.send(message);
+    state.channel.send(message);
     if (cb) queueMicrotask(() => cb(null));
     return true;
 }
@@ -1732,10 +1790,14 @@ export function disconnect(): void {
         }
     }
 
-    if (_ipcChannel) {
-        _ipcChannel.close();
-        _ipcChannel = null;
-    }
+    const state = ipcState;
+    if (!state) return;
+    state.pending.length = 0;
+    ipcState = null;
+    connected = false;
+    channel = null;
+    state.disconnecting = true;
+    state.channel.close();
 }
 
 if (!existingProcessDefault) Object.assign(processDefault, { _setupIPC, send, disconnect });
