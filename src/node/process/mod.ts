@@ -267,13 +267,7 @@ type SendCallback = (error: Error | null) => void;
 
 class ProcessEventEmitter extends EventEmitter {
     override emit(event: string | symbol, ...args: unknown[]): boolean {
-        // Signal wiring happens in on/once/off; emit-side, a string's
-        // toString() is identity, so the key is passed through untouched and
-        // symbols keep their historical string-keyed lookup.
-        const emitted = super.emit(
-            typeof event === 'string' ? event : event.toString(),
-            ...args,
-        );
+        const emitted = super.emit(event, ...args);
         if (shouldRefIpcForProcessEvent(event)) syncIpcRef(this);
         return emitted;
     }
