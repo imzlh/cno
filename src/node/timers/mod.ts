@@ -3,7 +3,7 @@ import {
     _createNativeQueueResource,
     type NativeQueueResource,
 } from '../../utils/native-queue-resource';
-import { describeReceivedInstance } from '../_internal/errors';
+import { AbortError, describeReceivedInstance } from '../_internal/errors';
 
 const timer = import.meta.use('timers');
 
@@ -12,20 +12,6 @@ const noopTimerCallback: TimerCallback = () => {};
 
 // Node clamps every timer delay into [1, 2^31-1] and warns outside that range.
 const TIMEOUT_MAX = 2 ** 31 - 1;
-
-// Preserve the AbortError constructor identity and own name/code properties.
-class AbortError extends Error {
-    name: string;
-    code: string;
-    cause?: unknown;
-
-    constructor(reason?: unknown) {
-        super('The operation was aborted');
-        this.name = 'AbortError';
-        this.code = 'ABORT_ERR';
-        if (reason !== undefined) this.cause = reason;
-    }
-}
 
 function invalidArgType(name: string, expected: string, value: unknown): TypeError & { code: string } {
     return Object.assign(

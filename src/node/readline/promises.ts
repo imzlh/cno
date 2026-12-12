@@ -6,6 +6,7 @@ import {
     moveCursor,
     type ReadLineOptions,
 } from './mod';
+import { createAbortError } from '../_internal/errors';
 
 export type PromisesInterface = BaseInterface & {
     question(query: string, options?: { signal?: AbortSignal }): Promise<string>;
@@ -13,25 +14,46 @@ export type PromisesInterface = BaseInterface & {
 
 export function createInterface(options: ReadLineOptions | NodeJS.ReadableStream): PromisesInterface {
     const rl = new BaseInterface(options) as PromisesInterface;
-    const baseQuestion = BaseInterface.prototype.question.bind(rl);
+    const registerQuestion = BaseInterface.prototype._question.bind(rl);
 
     rl.question = (query: string, options?: { signal?: AbortSignal }): Promise<string> => {
         if (options?.signal?.aborted) {
-            return Promise.reject(new Error('The operation was aborted'));
+            return Promise.reject(createAbortError(options.signal.reason));
         }
         return new Promise<string>((resolve, reject) => {
             let settled = false;
-            const onAbort = (): void => finish(() => reject(new Error('The operation was aborted')));
+            let disposeQuestion: (() => void) | undefined;
+            const onAbort = (): void => finish(() => reject(createAbortError(options?.signal?.reason)));
             const finish = (fn: () => void): void => {
                 if (settled) return;
                 settled = true;
-                options?.signal?.removeEventListener('abort', onAbort);
-                fn();
+                let cleanupError: unknown;
+                try {
+                    options?.signal?.removeEventListener('abort', onAbort);
+                } catch (error) {
+                    cleanupError = error;
+                }
+                const dispose = disposeQuestion;
+                disposeQuestion = undefined;
+                if (dispose) {
+                    try {
+                        dispose();
+                    } catch (error) {
+                        cleanupError ??= error;
+                    }
+                }
+                if (cleanupError !== undefined) reject(cleanupError);
+                else fn();
             };
-            if (options?.signal) {
-                options.signal.addEventListener('abort', onAbort, { once: true });
+            try {
+                if (options?.signal) {
+                    options.signal.addEventListener('abort', onAbort, { once: true });
+                }
+                disposeQuestion = registerQuestion(query, (answer: string) => finish(() => resolve(answer)));
+                if (settled) disposeQuestion();
+            } catch (error) {
+                finish(() => reject(error));
             }
-            baseQuestion(query, (answer: string) => finish(() => resolve(answer)));
         });
     };
 

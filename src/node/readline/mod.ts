@@ -1,5 +1,6 @@
 import { EventEmitter } from '../events';
 import { arrayBufferBackedBytes } from '../_internal/buffer';
+import { withCode } from '../_internal/errors';
 import { flattenPrototype } from '../_internal/prototype';
 import type { NodeStdioStream as Stream } from '../_internal/stdio';
 
@@ -116,6 +117,7 @@ export interface Interface extends EventEmitter {
     _processInput(data: string): void;
     _processLineInput(data: string): void;
     _processRawInput(data: string): void;
+    _question(query: string, callback: (answer: string) => void): () => void;
     _tabComplete(): void;
     _moveHistory(dir: number): void;
     _addHistory(line: string): void;
@@ -514,22 +516,38 @@ Interface.prototype.prompt = function prompt(this: Interface, _preserveCursor?: 
     if (!this._reading && !this._paused) this._startRead();
 };
 
-Interface.prototype.question = function question(this: Interface, query: string, callback: (answer: string) => void): void {
+Interface.prototype._question = function _question(this: Interface, query: string, callback: (answer: string) => void): () => void {
     if (this._closed) {
-        callback('');
-        return;
+        throw withCode(new Error('readline was closed'), 'ERR_USE_AFTER_CLOSE');
     }
     this._scheduleWrite(query);
+    let active = true;
     const onceLine = (line: string): void => {
+        if (!active) return;
+        active = false;
         this.off('line', onceLine);
         callback(line);
     };
-    this.on('line', onceLine);
-    if (!this._reading && !this._paused) this._startRead();
+    try {
+        this.on('line', onceLine);
+        if (!this._reading && !this._paused) this._startRead();
+    } catch (error) {
+        active = false;
+        this.off('line', onceLine);
+        throw error;
+    }
+    return () => {
+        if (!active) return;
+        active = false;
+        this.off('line', onceLine);
+    };
+};
+
+Interface.prototype.question = function question(this: Interface, query: string, callback: (answer: string) => void): void {
+    this._question(query, callback);
 };
 
 Interface.prototype.questionAsync = async function questionAsync(this: Interface, query: string): Promise<string> {
-    if (this._closed) return '';
     return await new Promise<string>((resolve) => {
         this.question(query, resolve);
     });

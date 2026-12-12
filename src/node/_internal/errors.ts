@@ -36,13 +36,26 @@ export function asError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
 }
 
+export class AbortError extends Error {
+    name = 'AbortError';
+    code = 'ABORT_ERR';
+    declare cause?: unknown;
+
+    constructor(reason?: unknown) {
+        super('The operation was aborted');
+        if (reason !== undefined) {
+            Object.defineProperty(this, 'cause', {
+                value: reason,
+                configurable: true,
+                enumerable: false,
+                writable: true,
+            });
+        }
+    }
+}
+
 export function createAbortError(reason?: unknown): Error & { code: string; cause?: unknown } {
-    const err: Error & { code: string; cause?: unknown } = Object.assign(new Error('The operation was aborted'), {
-        name: 'AbortError',
-        code: 'ABORT_ERR',
-    });
-    if (reason !== undefined) err.cause = reason;
-    return err;
+    return new AbortError(reason);
 }
 
 export function addNumericSeparator(value: string): string {
