@@ -348,46 +348,27 @@ Object.assign(Deno, wrapFSns({
 
     readDir(path) {
         const pathStr = toString(path);
-        let handle: Awaited<ReturnType<typeof asfs.readDir>> | undefined;
-
-        async function getHandle() {
-            handle ??= await asfs.readDir(pathStr);
-            return handle;
+        async function* entries(): AsyncGenerator<Deno.DirEntry> {
+            try {
+                const handle = await asfs.readDir(pathStr);
+                try {
+                    for await (const entry of handle) {
+                        yield {
+                            name: entry.name,
+                            isDirectory: entry.isDirectory,
+                            isFile: entry.isFile,
+                            isSymlink: entry.isSymbolicLink,
+                        };
+                    }
+                } finally {
+                    await handle.close();
+                }
+            } catch (error) {
+                throw wrapFSErr(error);
+            }
         }
 
-        const iterator: AsyncIterableIterator<Deno.DirEntry> = {
-            async next(): Promise<IteratorResult<Deno.DirEntry>> {
-                try {
-                    const h = await getHandle();
-                    const e = await h.next();
-                    if (e.done) return { done: true, value: undefined };
-                    return {
-                        done: false,
-                        value: {
-                            name: e.value.name,
-                            isDirectory: e.value.isDirectory,
-                            isFile: e.value.isFile,
-                            isSymlink: e.value.isSymbolicLink,
-                        },
-                    };
-                } catch (e) {
-                    throw wrapFSErr(e);
-                }
-            },
-            async return(): Promise<IteratorResult<Deno.DirEntry>> {
-                try {
-                    await handle?.close();
-                    return { done: true, value: undefined };
-                } catch (e) {
-                    throw wrapFSErr(e);
-                }
-            },
-            [Symbol.asyncIterator]() {
-                return this;
-            },
-        };
-
-        return iterator;
+        return entries();
     },
 
     readDirSync(path) {
