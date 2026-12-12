@@ -270,7 +270,7 @@ function createAsyncDirectory(
             return closePromise ?? closeHandleOnce();
         },
         [Symbol.dispose](): void {
-            if (!closed) this.closeSync();
+            if (!closed) void closeHandleOnce().catch(() => {});
         },
         [Symbol.asyncIterator](): AsyncIterableIterator<Dirent> {
             return directoryIterator(dir);
