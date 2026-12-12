@@ -38,6 +38,7 @@ import { Buffer } from '../buffer';
 import path from '../path';
 import { arrayBufferBackedBytes, concatChunks } from '../_internal/buffer';
 import { normalizeErrnoError } from '../_internal/errno';
+import { withCode } from '../_internal/errors';
 import { validateAbortSignal } from '../util/dgram-validate';
 import { errorCode, matchesErrnoCode } from '../../utils/errno';
 import { wrapSync } from './errno-fix';
@@ -227,6 +228,7 @@ function createAsyncDirectory(
     pathStr: string,
     next: (closed: boolean) => Promise<Dirent | null>,
     closeHandle: () => Promise<void>,
+    closeHandleSync: () => void,
 ): Directory {
     let closed = false;
     let closePromise: Promise<void> | null = null;
@@ -264,13 +266,23 @@ function createAsyncDirectory(
         },
         close,
         closeSync(): void {
-            throw new Error('closeSync is not supported in async opendir');
+            if (closed) throw dirClosedError();
+            try {
+                closeHandleSync();
+            } catch (error) {
+                if (matchesErrnoCode(error, 'EBUSY')) {
+                    throw withCode(new Error('Cannot do synchronous work on directory handle with concurrent asynchronous operations'), 'ERR_DIR_CONCURRENT_OPERATION');
+                }
+                throw error;
+            }
+            closed = true;
+            closePromise = Promise.resolve();
         },
         [Symbol.asyncDispose](): Promise<void> {
             return closePromise ?? closeHandleOnce();
         },
         [Symbol.dispose](): void {
-            if (!closed) void closeHandleOnce().catch(() => {});
+            if (!closed) this.closeSync();
         },
         [Symbol.asyncIterator](): AsyncIterableIterator<Dirent> {
             return directoryIterator(dir);
@@ -783,7 +795,10 @@ export function createAsyncDir(
         const entry = result.value;
         return toNodeDirent(entry.name, entry, pathStr);
     }
-    return createAsyncDirectory(pathStr, readNext, () => Promise.resolve().then(() => dirHandle.close()));
+    return createAsyncDirectory(pathStr, readNext,
+        () => Promise.resolve().then(() => dirHandle.close()),
+        () => dirHandle.closeSync(),
+    );
 }
 
 /** `dir.path` stays the root while each `Dirent.parentPath` is its real container. */
@@ -803,5 +818,7 @@ export function createEagerAsyncDir(
     return createAsyncDirectory(pathStr, readNext, () => {
         entries = [];
         return Promise.resolve();
+    }, () => {
+        entries = [];
     });
 }
