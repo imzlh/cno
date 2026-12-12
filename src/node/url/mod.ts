@@ -525,7 +525,7 @@ function normalizeBracketedIpv6(input: string): string | null {
 }
 
 function convertDomain(domain: string, converter: typeof convertToASCII): string {
-    let input = String(domain);
+    let input = `${domain}`;
     if (input === '') return '';
 
     // The URL host parser strips tab/LF/CR and stops at a path/query/fragment
