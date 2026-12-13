@@ -1,6 +1,7 @@
 // Pulls types plus the ssl native only, no sibling runtime imports.
 
 import type { CodedError, PeerCertificate } from './types';
+import { formatIpv6 } from '../../utils/ip';
 
 const ssl = import.meta.use('ssl');
 
@@ -148,14 +149,21 @@ export function checkServerIdentity(servername: string, cert: PeerCertificate): 
         else if (entry.startsWith('IP:')) ipNames.push(entry.slice(3).trim());
     }
 
-    const host = servername.toLowerCase();
-    const looksLikeIp = /^[0-9.]+$/.test(servername) || servername.includes(':');
+    const bracketedIpv6 = servername.startsWith('[') && servername.endsWith(']')
+        ? formatIpv6(servername.slice(1, -1))
+        : null;
+    if (servername.startsWith('[') && servername.endsWith(']') && bracketedIpv6 === null) {
+        return altNameError('Host contains a forbidden host code point', servername, cert);
+    }
+    const ipHost = bracketedIpv6 ?? formatIpv6(servername) ?? servername;
+    const host = ipHost.toLowerCase();
+    const looksLikeIp = bracketedIpv6 !== null || /^[0-9.]+$/.test(servername) || servername.includes(':');
 
     // An IP peer name matches only an iPAddress SAN. Node never falls back to
     // the CN for an IP, and never matches a wildcard against one.
     if (looksLikeIp) {
         for (const ip of ipNames) {
-            if (ip.toLowerCase() === host) return undefined;
+            if ((formatIpv6(ip) ?? ip).toLowerCase() === host) return undefined;
         }
         return altNameError(
             `IP: ${servername} is not in the cert's list: ${ipNames.join(', ')}`,
