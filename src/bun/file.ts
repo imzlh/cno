@@ -239,10 +239,11 @@ function parseFileOptions(value: unknown): FileOptions {
             throw new TypeError(`Bun.file: unsupported option "${String(key)}"`);
         }
     }
-    if (value.type !== undefined && typeof value.type !== 'string') {
+    const type = value.type;
+    if (type !== undefined && typeof type !== 'string') {
         throw new TypeError('Bun.file: type must be a string');
     }
-    return { type: value.type as string | undefined };
+    return { type };
 }
 
 function toInteger(value: unknown): number {
