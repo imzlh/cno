@@ -95,12 +95,15 @@ const server = Bun.serve({
 });
 ```
 
-Routes match case-sensitive URL pathnames, ignoring the request query. Matching
-prefers exact paths, then parameter patterns (`/users/:id`, one captured segment
-each), then wildcard patterns (`/files/*`, everything under the prefix including
-`/files/` itself but not the bare `/files`), and among equals the pattern with
-more static segments wins, then registration order. The wildcard remainder is
-not exposed as a parameter: `params` stays empty for wildcard routes, matching
+Routes match case-sensitive URL pathnames, ignoring the request query. Exact
+paths are checked first. Dynamic patterns compare segments from left to right
+(`static` > `:parameter` > trailing `/*`); the first differing segment wins.
+Equivalent shapes merge method maps, with later registrations replacing the
+same method; method-specific handlers take precedence over generic handlers.
+Parameter segments (`/users/:id`) capture one non-empty segment each. Wildcards
+(`/files/*`) match everything under the prefix, including `/files/` itself but
+not the bare `/files`. The wildcard remainder is not exposed as a parameter:
+`params` stays empty for wildcard routes, matching
 Bun's current router. Keys must be canonical URL-encoded pathnames beginning
 with `/`; raw spaces, non-ASCII characters, backslashes, and paths requiring
 dot-segment normalization are rejected, as are `?` and `#`, empty pattern
@@ -112,9 +115,10 @@ plain Request. Method maps accept `GET`, `POST`, `PUT`, `DELETE`, `PATCH`,
 `HEAD`, and `OPTIONS`; `HEAD` uses `GET` when no explicit `HEAD` handler exists.
 An empty object route value is rejected like any other malformed value (earlier
 builds silently treated it as an empty method table falling through to fetch).
-A `false` route, unmatched path, or unmatched method falls through to `fetch`,
-or returns 404 when `fetch` is omitted. A disabled route also stops matching,
-so `false` keeps shadowing lower-priority patterns for the same path.
+An unmatched path or method falls through to `fetch`, or returns 404 when
+`fetch` is omitted. A `false` route blocks lower-priority patterns; within its
+dynamic specificity group, method-specific handlers still match except for
+`HEAD`, which falls through to `fetch`.
 Routes-only servers are supported. Passing `routes` to `server.reload()`
 replaces the whole table after validation; omitted or `undefined` routes retain
 it, while `{}` clears it. Parameter and wildcard patterns are precompiled and

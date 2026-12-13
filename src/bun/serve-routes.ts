@@ -92,7 +92,6 @@ type PatternSegment = { readonly kind: 'static'; readonly value: string }
 interface RoutePatternData {
     readonly segments: readonly PatternSegment[];
     readonly wildcard: boolean;
-    readonly staticCount: number;
     readonly order: number;
     /** Reused match scratch: [start, end) spans per param segment. */
     readonly spans: number[];
@@ -399,11 +398,10 @@ const routeFinalizer = typeof FinalizationRegistry === 'function'
  * that capture one segment and a trailing "*" wildcard; mixed segments such as
  * "/a:b" or mid-path wildcards are unsupported by its router.
  */
-function parseRoutePattern(key: string): { segments: PatternSegment[]; wildcard: boolean; staticCount: number } {
+function parseRoutePattern(key: string): { segments: PatternSegment[]; wildcard: boolean } {
     const parts = key.split('/');
     const segments: PatternSegment[] = [];
     let wildcard = false;
-    let staticCount = 0;
     const names = new Set<string>();
     for (let index = 1; index < parts.length; index++) {
         const part = parts[index]!;
@@ -436,9 +434,8 @@ function parseRoutePattern(key: string): { segments: PatternSegment[]; wildcard:
             throw new TypeError(`Bun.serve: route "${key}" supports ":" parameters and "*" wildcards only as whole segments.`);
         }
         segments.push({ kind: 'static', value: part });
-        staticCount++;
     }
-    return { segments, wildcard, staticCount };
+    return { segments, wildcard };
 }
 
 /**
@@ -515,11 +512,28 @@ function selectMethodHandler(route: CompiledRoute, method: string): BunServeHand
     return route || undefined;
 }
 
-// More specific patterns win: Bun matches exact routes, then parameter routes,
-// then wildcards, and among equals keeps registration order.
+function segmentSpecificity(pattern: CompiledPattern, index: number): number {
+    const segment = pattern.segments[index];
+    if (segment?.kind === 'static') return 3;
+    if (segment?.kind === 'param') return 2;
+    if (index === pattern.segments.length && pattern.wildcard) return 1;
+    return 0;
+}
+
+function comparePatternSpecificity(left: CompiledPattern, right: CompiledPattern): number {
+    const segmentCount = Math.max(
+        left.segments.length + (left.wildcard ? 1 : 0),
+        right.segments.length + (right.wildcard ? 1 : 0),
+    );
+    for (let index = 0; index < segmentCount; index++) {
+        const difference = segmentSpecificity(right, index) - segmentSpecificity(left, index);
+        if (difference !== 0) return difference;
+    }
+    return 0;
+}
+
 function patternOrder(left: CompiledPattern, right: CompiledPattern): number {
-    return (left.wildcard ? 1 : 0) - (right.wildcard ? 1 : 0)
-        || right.staticCount - left.staticCount || left.order - right.order;
+    return comparePatternSpecificity(left, right) || left.order - right.order;
 }
 
 export function compileRoutes(value: unknown): CompiledRoutes {
@@ -588,7 +602,6 @@ export function compileRoutes(value: unknown): CompiledRoutes {
             patterns.push({
                 segments: parsed.segments,
                 wildcard: parsed.wildcard,
-                staticCount: parsed.staticCount,
                 order: order++,
                 route: validatedRoute,
                 spans: [],
@@ -610,7 +623,6 @@ export function compileRoutes(value: unknown): CompiledRoutes {
             const compiled: CompiledPattern = {
                 segments: pattern.segments,
                 wildcard: pattern.wildcard,
-                staticCount: pattern.staticCount,
                 order: pattern.order,
                 spans: pattern.spans,
                 route: compileValidatedRoute(pattern.route, resources.disposers),
@@ -629,16 +641,51 @@ export function compileRoutes(value: unknown): CompiledRoutes {
             const pathname = new URL(request.url).pathname;
             const exactRoute = compiledExact.get(pathname);
             if (exactRoute !== undefined) {
+                if (exactRoute === false) return undefined;
                 const handler = selectMethodHandler(exactRoute, request.method);
-                // A disabled route falls through to fetch without consulting
-                // lower-priority patterns, so "false" keeps disabling the path.
-                return handler ? { handler, params: {} } : undefined;
+                if (handler) return { handler, params: {} };
             }
-            for (const pattern of compiledPatterns) {
-                if (!matchPattern(pathname, pattern)) continue;
-                const handler = selectMethodHandler(pattern.route, request.method);
-                if (!handler) return undefined;
-                return { handler, params: capturedParams(pathname, pattern) };
+
+            for (let groupStart = 0; groupStart < compiledPatterns.length;) {
+                const first = compiledPatterns[groupStart]!;
+                let groupEnd = groupStart + 1;
+                while (groupEnd < compiledPatterns.length
+                    && comparePatternSpecificity(first, compiledPatterns[groupEnd]!) === 0) {
+                    groupEnd++;
+                }
+
+                let methodPattern: CompiledPattern | undefined;
+                let methodHandler: BunServeHandler | undefined;
+                let fallbackPattern: CompiledPattern | undefined;
+                let fallbackHandler: BunServeHandler | undefined;
+                let hasDisabledRoute = false;
+                for (let index = groupStart; index < groupEnd; index++) {
+                    const pattern = compiledPatterns[index]!;
+                    if (!matchPattern(pathname, pattern)) continue;
+                    const route = pattern.route;
+                    if (route === false) {
+                        hasDisabledRoute = true;
+                    } else if (route instanceof Map) {
+                        const handler = selectMethodHandler(route, request.method);
+                        if (handler) {
+                            methodPattern = pattern;
+                            methodHandler = handler;
+                        }
+                    } else {
+                        fallbackPattern = pattern;
+                        fallbackHandler = route;
+                    }
+                }
+
+                if (request.method === 'HEAD' && hasDisabledRoute) return undefined;
+                if (methodPattern && methodHandler) {
+                    return { handler: methodHandler, params: capturedParams(pathname, methodPattern) };
+                }
+                if (hasDisabledRoute) return undefined;
+                if (fallbackPattern && fallbackHandler) {
+                    return { handler: fallbackHandler, params: capturedParams(pathname, fallbackPattern) };
+                }
+                groupStart = groupEnd;
             }
             return undefined;
         },
