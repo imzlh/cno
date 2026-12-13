@@ -3,6 +3,7 @@ import {
     _createNativeQueueResource,
     type NativeQueueResource,
 } from '../../utils/native-queue-resource';
+import { addAbortListener } from '../events';
 import { AbortError, describeReceivedInstance } from '../_internal/errors';
 
 const timer = import.meta.use('timers');
@@ -266,8 +267,12 @@ function timerPromise<T>(delay: number | undefined, value: T, options: TimerOpti
 
     return new Promise<T>((resolve, reject) => {
         let resource: NativeQueueResource | undefined;
+        let abortListener: ReturnType<typeof addAbortListener> | undefined;
         let settled = false;
-        const cleanup = () => signal?.removeEventListener('abort', onAbort);
+        const cleanup = () => {
+            abortListener?.remove();
+            abortListener = undefined;
+        };
         const onAbort = () => {
             if (settled) return;
             settled = true;
@@ -302,7 +307,7 @@ function timerPromise<T>(delay: number | undefined, value: T, options: TimerOpti
                 if (immediate) timer.unrefImmediate(id);
                 else timer.unrefTimer(id);
             }
-            signal?.addEventListener('abort', onAbort, { once: true });
+            if (signal) abortListener = addAbortListener(signal, onAbort);
             if (signal?.aborted) onAbort();
         } catch (error) {
             settled = true;
