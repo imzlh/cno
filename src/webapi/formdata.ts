@@ -161,8 +161,9 @@ class Blob implements globalThis.Blob {
             if (typeof iterator !== 'function') throw new TypeError('Blob parts must be a sequence');
             this.#parts = Array.from(blobParts, (part) => snapshotBlobPart(part, endings));
         }
+        const type = options?.type;
         // `?? ''` would swallow an explicit null, which WebIDL stringifies to "null".
-        this.#type = normalizeType(options?.type === undefined ? '' : options.type);
+        this.#type = normalizeType(type === undefined ? '' : type);
         this.#size = calculateSize(this.#parts);
     }
 
@@ -272,9 +273,10 @@ class File extends Blob implements globalThis.File {
         this.#name = String(fileName);
         // WebIDL `long long`: a Date (or any object) must be coerced to a number,
         // otherwise `lastModified` hands back the Date itself.
-        this.#lastModified = options?.lastModified === undefined
+        const lastModified = options?.lastModified;
+        this.#lastModified = lastModified === undefined
             ? Date.now()
-            : toLongLong(Number(options.lastModified));
+            : toLongLong(Number(lastModified));
     }
 
     get name(): string {
