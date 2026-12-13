@@ -217,10 +217,10 @@ function entryMatches(entry: EntryInfo, plan: PatternPlan, options: ResolvedScan
     if (entry.brokenLink && options.onlyFiles) return false;
     if (options.onlyFiles && entry.directory) return false;
     const candidate = candidatePath(entry, plan.root);
-    if (plan.candidateMatcher && !plan.candidateMatcher.match(candidate, options.dot)) return false;
+    if (plan.candidateMatcher && !plan.candidateMatcher.matchPath(candidate, options.dot)) return false;
     if (plan.matcher.negated && !options.dot && !plan.matcher.requiresExplicitDot
         && entry.relativePath.split('/').some(segment => segment.startsWith('.') && segment !== '.' && segment !== '..')) return false;
-    return plan.matcher.match(candidate, options.dot);
+    return plan.matcher.matchPath(candidate, options.dot);
 }
 
 function validateCwd(path: string, isDirectory: boolean): void {

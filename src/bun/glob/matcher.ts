@@ -7,6 +7,7 @@ export interface CompiledGlobPattern {
     readonly negated: boolean;
     readonly requiresExplicitDot: boolean;
     match(value: string, dot: boolean): boolean;
+    matchPath(value: string, dot: boolean): boolean;
 }
 
 interface Negation {
@@ -17,6 +18,7 @@ interface Negation {
 interface SegmentMatcher {
     readonly regex: RegExp;
     readonly explicitDot: boolean;
+    readonly canMatchSeparator: boolean;
 }
 
 function invalidPattern(value: unknown): TypeError & { code: string } {
@@ -212,6 +214,25 @@ function compileCharacterClass(segment: string, start: number): { source: string
     return { source: `[${negated ? '^' : ''}${source}]`, end };
 }
 
+function characterClassCanMatchSeparator(segment: string): boolean {
+    for (let index = 0; index < segment.length; index++) {
+        if (segment[index] === '\\') {
+            index++;
+            continue;
+        }
+        if (segment[index] !== '[') continue;
+        const characterClass = compileCharacterClass(segment, index);
+        if (!characterClass) continue;
+        try {
+            if (new RegExp(`^${characterClass.source}$`, 'u').test('/')) return true;
+        } catch {
+            // Invalid classes remain non-matching, like the complete segment regex.
+        }
+        index = characterClass.end;
+    }
+    return false;
+}
+
 function compileSequence(value: string): string {
     let source = '';
     for (let index = 0; index < value.length; index++) {
@@ -298,7 +319,11 @@ function compileSegment(segment: string): SegmentMatcher {
         // Bun treats invalid ranges such as [z-a] as a pattern that never matches.
         regex = new RegExp('(?!)', 'u');
     }
-    const compiled = { regex, explicitDot: firstTokenCanMatchDot(segment) };
+    const compiled = {
+        regex,
+        explicitDot: firstTokenCanMatchDot(segment),
+        canMatchSeparator: characterClassCanMatchSeparator(segment),
+    };
     if (segmentCache.size > 2048) segmentCache.clear();
     segmentCache.set(segment, compiled);
     return compiled;
@@ -306,6 +331,30 @@ function compileSegment(segment: string): SegmentMatcher {
 
 function splitPath(value: string): string[] {
     return value.split('/');
+}
+
+function splitPattern(value: string): string[] {
+    const segments: string[] = [];
+    let start = 0;
+    for (let index = 0; index < value.length; index++) {
+        if (value[index] === '\\') {
+            index++;
+            continue;
+        }
+        if (value[index] === '[') {
+            const characterClass = compileCharacterClass(value, index);
+            if (characterClass) {
+                index = characterClass.end;
+                continue;
+            }
+        }
+        if (value[index] === '/') {
+            segments.push(value.slice(start, index));
+            start = index + 1;
+        }
+    }
+    segments.push(value.slice(start));
+    return segments;
 }
 
 function normalizePatternSeparators(value: string): string {
@@ -340,6 +389,7 @@ function matchSegments(
     valueIndex: number,
     patternIndex: number,
     dot: boolean,
+    allowSeparatorMatch: boolean,
     memo: Map<string, boolean>,
 ): boolean {
     const key = `${valueIndex}:${patternIndex}`;
@@ -352,29 +402,44 @@ function matchSegments(
     } else {
         const pattern = patterns[patternIndex];
         if (pattern === '**') {
-            result = matchSegments(values, patterns, valueIndex, patternIndex + 1, dot, memo);
+            result = matchSegments(values, patterns, valueIndex, patternIndex + 1, dot, allowSeparatorMatch, memo);
             if (!result && valueIndex < values.length) {
                 const value = values[valueIndex];
                 result = (dot || !value.startsWith('.'))
-                    && matchSegments(values, patterns, valueIndex + 1, patternIndex, dot, memo);
+                    && matchSegments(values, patterns, valueIndex + 1, patternIndex, dot, allowSeparatorMatch, memo);
             }
         } else if (valueIndex >= values.length) {
             result = false;
         } else {
             const value = values[valueIndex];
             const compiled = compileSegment(pattern);
-            result = (dot || !value.startsWith('.') || compiled.explicitDot)
-                && compiled.regex.test(value)
-                && matchSegments(values, patterns, valueIndex + 1, patternIndex + 1, dot, memo);
+            const visible = dot || !value.startsWith('.') || compiled.explicitDot;
+            if (allowSeparatorMatch && visible && compiled.canMatchSeparator) {
+                let candidate = value;
+                result = false;
+                for (let end = valueIndex + 1; end <= values.length; end++) {
+                    if (end > valueIndex + 1 && !dot && values[end - 1].startsWith('.')) break;
+                    if (compiled.regex.test(candidate)
+                        && matchSegments(values, patterns, end, patternIndex + 1, dot, allowSeparatorMatch, memo)) {
+                        result = true;
+                        break;
+                    }
+                    if (end < values.length) candidate += `/${values[end]}`;
+                }
+            } else {
+                result = visible
+                    && compiled.regex.test(value)
+                    && matchSegments(values, patterns, valueIndex + 1, patternIndex + 1, dot, allowSeparatorMatch, memo);
+            }
         }
     }
     memo.set(key, result);
     return result;
 }
 
-function matchExpanded(value: string, pattern: string, dot: boolean): boolean {
+function matchExpanded(value: string, pattern: string, dot: boolean, allowSeparatorMatch: boolean): boolean {
     const normalizedPattern = normalizePatternSeparators(pattern);
-    const patternSegments = splitPath(normalizedPattern);
+    const patternSegments = splitPattern(normalizedPattern);
     if (value === '' && normalizedPattern.includes('/')) {
         if (normalizedPattern.startsWith('/') || patternSegments.some(segment => segment !== '' && segment !== '**')) return false;
     }
@@ -388,11 +453,11 @@ function matchExpanded(value: string, pattern: string, dot: boolean): boolean {
         && patternSegments.at(-1) === '*') {
         return false;
     }
-    return matchSegments(splitPath(value), patternSegments, 0, 0, dot, new Map());
+    return matchSegments(splitPath(value), patternSegments, 0, 0, dot, allowSeparatorMatch, new Map());
 }
 
 function patternHasExplicitDot(pattern: string): boolean {
-    return splitPath(normalizePatternSeparators(pattern))
+    return splitPattern(normalizePatternSeparators(pattern))
         .some(segment => segment !== '**' && firstTokenCanMatchDot(segment));
 }
 
@@ -408,7 +473,11 @@ export function compileGlobPattern(value: unknown): CompiledGlobPattern {
         negated: parsed.negated,
         requiresExplicitDot,
         match(candidate: string, dot: boolean): boolean {
-            const matched = expanded.some(pattern => matchExpanded(candidate, pattern, dot));
+            const matched = expanded.some(pattern => matchExpanded(candidate, pattern, dot, true));
+            return parsed.negated ? !matched : matched;
+        },
+        matchPath(candidate: string, dot: boolean): boolean {
+            const matched = expanded.some(pattern => matchExpanded(candidate, pattern, dot, false));
             return parsed.negated ? !matched : matched;
         },
     };
