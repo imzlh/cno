@@ -242,17 +242,16 @@ export class FileSystemRouter {
 
     match(input: string | Request | Response): MatchedRoute | null {
         const source = inputPath(input);
-        const queryAt = source.lastIndexOf('?');
-        let path: string;
-        let search: string;
+        let pathname: string;
         try {
-            path = decodeRouteComponent(queryAt < 0 ? source : source.slice(0, queryAt));
-            search = queryAt < 0 ? '' : decodeRouteComponent(source.slice(queryAt + 1));
+            pathname = decodeRouteComponent(source);
         } catch {
             throw new Error(`DecodingError parsing path: ${source}`);
         }
+        const queryAt = pathname.lastIndexOf('?');
+        let path = queryAt < 0 ? pathname : pathname.slice(0, queryAt);
+        const search = queryAt < 0 ? '' : pathname.slice(queryAt + 1);
         if (!path.startsWith('/')) return null;
-        const pathname = path + (queryAt < 0 ? '' : '?' + search);
         path = path.replace(/^\/+/, '/').replace(/\/+$/, '') || '/';
         if (path.endsWith('/index')) path = path.slice(0, -6) || '/';
         let route = this.#table.exact.get(path);
