@@ -1,9 +1,9 @@
-import { EventEmitter } from '../events';
+import { EventEmitter, addAbortListener } from '../events';
 import { AsyncLocalStorage } from '../async_hooks';
 import { setInterval, clearInterval, setImmediate } from '../timers';
 import { Buffer } from '../buffer';
 import { toErrnoException } from '../_internal/errno';
-import { BigIntStats, Stats, pathToString, toNodeStat, type PathLike } from './utils';
+import { BigIntStats, Stats, decodeBuffer, pathToString, toNodeStat, type PathLike } from './utils';
 import { nsasfs as asfs, nsfswatch as fswatch } from './syspath';
 
 const engine = import.meta.use('engine');
@@ -59,17 +59,13 @@ function normalizeError(err: unknown): Error {
 export class FSWatcher extends EventEmitter<WatchEvents> {
     private watcher: CModuleFSWatch.FsWatcher | null = null;
     private closed = false;
-    private abortSignal: AbortSignal | null = null;
-    private abortHandler: (() => void) | null = null;
+    private abortListener: ReturnType<typeof addAbortListener> | undefined;
 
     constructor(private readonly options: WatchOptions = {}) {
         super();
         const signal = options.signal;
         if (signal) {
-            const abortHandler = () => this.close();
-            this.abortSignal = signal;
-            this.abortHandler = abortHandler;
-            signal.addEventListener('abort', abortHandler, { once: true });
+            this.abortListener = addAbortListener(signal, () => this.close());
             if (signal.aborted) this.close();
         }
     }
@@ -80,6 +76,7 @@ export class FSWatcher extends EventEmitter<WatchEvents> {
             return;
         }
         this.watcher = watcher;
+        if (this.options.persistent === false) watcher.unref();
     }
 
     emitChange(eventType: string, filename: string | null): void {
@@ -89,21 +86,14 @@ export class FSWatcher extends EventEmitter<WatchEvents> {
 
     emitError(err: unknown): void {
         if (this.closed) return;
+        this.stop();
         this.emit('error', normalizeError(err));
     }
 
     close(): void {
         if (this.closed) return;
-        this.closed = true;
-        const signal = this.abortSignal;
-        const abortHandler = this.abortHandler;
-        this.abortSignal = null;
-        this.abortHandler = null;
-        if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
-        const watcher = this.watcher;
-        this.watcher = null;
         try {
-            watcher?.close();
+            this.stop();
         } catch (err) {
             this.emit('error', normalizeError(err));
         } finally {
@@ -111,17 +101,30 @@ export class FSWatcher extends EventEmitter<WatchEvents> {
         }
     }
 
+    private stop(): void {
+        this.closed = true;
+        const abortListener = this.abortListener;
+        this.abortListener = undefined;
+        abortListener?.remove();
+        const watcher = this.watcher;
+        this.watcher = null;
+        watcher?.close();
+    }
+
     ref(): this {
+        this.watcher?.ref();
         return this;
     }
 
     unref(): this {
+        this.watcher?.unref();
         return this;
     }
 
     private toFilename(filename: string | null): string | Buffer | null {
         if (!filename) return null;
-        return this.options.encoding === 'buffer' ? Buffer.from(filename) : filename;
+        if (!this.options.encoding || this.options.encoding === 'utf8' || this.options.encoding === 'utf-8') return filename;
+        return decodeBuffer(engine.encodeString(filename), this.options.encoding);
     }
 }
 
@@ -138,7 +141,11 @@ export function watch(
     try {
         const nativeWatcher = fswatch.watch(pathStr, (filename, eventType) => {
             watcher.emitChange(eventType, filename);
-        }, !!options.recursive);
+        }, !!options.recursive, error => {
+            const failure = toErrnoException(error, 'watch', pathStr);
+            Reflect.set(failure, 'filename', pathStr);
+            watcher.emitError(failure);
+        });
         watcher.attach(nativeWatcher);
     } catch (err) {
         // Failed native creation must also release the abort listener.

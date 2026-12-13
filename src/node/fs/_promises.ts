@@ -24,10 +24,11 @@ import { createAsyncDir, createEagerAsyncDir, createFileHandle, decodeBuffer, en
 
 import type { Buffer as CnoBuffer } from '../buffer';
 import type { Stats, BigIntStats, Dirent, Directory, StatsFs } from './utils';
- 
-const { readBufSize: READ_BUF_SIZE } = getTierLimits();
+import { nsfs as fs, nsasfs as asfs } from './syspath';
 
-import { nsfs as fs, nsasfs as asfs, nsfswatch } from './syspath';
+export { watch } from './watch-promises';
+
+const { readBufSize: READ_BUF_SIZE } = getTierLimits();
 
 // File read/write
 
@@ -494,76 +495,6 @@ export async function mkdtempDisposable(prefix: string, options?: { encoding?: B
         remove,
         [Symbol.asyncDispose]() { return remove(); },
     };
-}
-
-export function watch(path: PathLike, options?: { persistent?: boolean; recursive?: boolean; encoding?: BufferEncoding; signal?: AbortSignal }): AsyncIterableIterator<{ eventType: string; filename: string | null }> {
-    const pathStr = pathToString(path);
-    const signal = options?.signal;
-
-    let watcher: CModuleFSWatch.FsWatcher | null = null;
-    let queue: Array<{ eventType: string; filename: string | null }> = [];
-    let resolveNext: ((value: IteratorResult<{ eventType: string; filename: string | null }>) => void) | null = null;
-    let closed = false;
-
-    const pushEvent = (event: { eventType: string; filename: string | null }) => {
-        if (closed) return;
-        if (resolveNext) {
-            const r = resolveNext;
-            resolveNext = null;
-            r({ done: false, value: event });
-        } else {
-            queue.push(event);
-        }
-    };
-
-    const onAbort = (): void => { void close(); };
-
-    const close = async () => {
-        if (closed) return;
-        closed = true;
-        if (signal) signal.removeEventListener('abort', onAbort);
-        if (watcher) {
-            watcher.close();
-            watcher = null;
-        }
-        if (resolveNext) {
-            resolveNext({ done: true, value: undefined });
-            resolveNext = null;
-        }
-    };
-
-    try {
-        watcher = nsfswatch.watch(pathStr, (filename, event) => {
-            pushEvent({ eventType: event, filename });
-        }, !!options?.recursive);
-    } catch {
-        void close();
-    }
-
-    if (signal) {
-        signal.addEventListener('abort', onAbort, { once: true });
-        if (signal.aborted) close();
-    }
-
-    return {
-        [Symbol.asyncIterator]() {
-            return this;
-        },
-        async next() {
-            if (closed) return { done: true, value: undefined };
-            if (queue.length > 0) {
-                const value = queue.shift();
-                if (value !== undefined) return { done: false, value };
-            }
-            return new Promise((resolve) => {
-                resolveNext = resolve;
-            });
-        },
-        async return() {
-            await close();
-            return { done: true, value: undefined };
-        },
-    } as AsyncIterableIterator<{ eventType: string; filename: string | null }>;
 }
 
 export async function cp(source: PathLike, destination: PathLike, options?: CopyOptions): Promise<void> {

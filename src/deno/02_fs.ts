@@ -236,59 +236,83 @@ export function toUnixTime(time: number | Date): [number, number] {
     return [Number.isNaN(seconds) ? 0 : seconds, Number.isNaN(nanoseconds) ? 0 : nanoseconds];
 }
 
-function watchToIterator(path: string): AsyncIterableIterator<Deno.FsEvent> & { close(): void } {
-    let watcher: CModuleFSWatch.FsWatcher | null = null;
-    let deferred: ReturnType<typeof Promise.withResolvers<IteratorResult<Deno.FsEvent>>> | null = null;
+function createWatchQueue(stop: () => void) {
+    const deferreds: ReturnType<typeof Promise.withResolvers<IteratorResult<Deno.FsEvent>>>[] = [];
     const eventQueue: Deno.FsEvent[] = [];
     let isClosed = false;
+    let failure: { error: unknown } | undefined;
 
-    const iterator: AsyncIterableIterator<Deno.FsEvent> & { close(): void } = {
+    function close() {
+        if (isClosed) return;
+        isClosed = true;
+        eventQueue.length = 0;
+        for (const deferred of deferreds) deferred.resolve({ done: true, value: undefined });
+        deferreds.length = 0;
+        stop();
+    }
+
+    const iterator: Deno.FsWatcher & AsyncIterableIterator<Deno.FsEvent> = {
         async next(): Promise<IteratorResult<Deno.FsEvent>> {
-            if (isClosed) {
-                return { done: true, value: undefined };
+            if (failure) {
+                const { error } = failure;
+                failure = undefined;
+                throw error;
             }
-
-            if (eventQueue.length > 0) {
-                const value = eventQueue.shift();
-                if (value !== undefined) return { done: false, value };
-            }
-
-            deferred = Promise.withResolvers();
+            if (isClosed) return { done: true, value: undefined };
+            const value = eventQueue.shift();
+            if (value !== undefined) return { done: false, value };
+            const deferred = Promise.withResolvers<IteratorResult<Deno.FsEvent>>();
+            deferreds.push(deferred);
             return deferred.promise;
         },
 
         [Symbol.asyncIterator]() {
-            return this as Deno.FsWatcher & AsyncIterableIterator<Deno.FsEvent>;
+            return this;
         },
 
+        close,
+        [Symbol.dispose]: close,
+
         async return(): Promise<IteratorResult<Deno.FsEvent>> {
-            await this.close();
+            close();
             return { done: true, value: undefined };
         },
 
         async throw(error?: unknown): Promise<IteratorResult<Deno.FsEvent>> {
-            deferred?.reject(error);
-            deferred = null;
-            await this.close();
+            for (const deferred of deferreds) deferred.reject(error);
+            deferreds.length = 0;
+            close();
             return { done: true, value: undefined };
         },
-
-        async close() {
-            if (isClosed) return;
-
-            isClosed = true;
-            if (watcher) {
-                watcher.close();
-                watcher = null;
-            }
-
-            deferred?.resolve({ done: true, value: undefined });
-            deferred = null;
-        }
     };
 
+    return {
+        iterator,
+        get closed() { return isClosed; },
+        push(event: Deno.FsEvent) {
+            if (isClosed) return;
+            const deferred = deferreds.shift();
+            if (deferred) deferred.resolve({ done: false, value: event });
+            else eventQueue.push(event);
+        },
+        fail(error: unknown) {
+            if (isClosed) return;
+            const deferred = deferreds.shift();
+            if (deferred) deferred.reject(error);
+            else failure = { error };
+            close();
+        },
+    };
+}
+
+function watchToIterator(path: string): Deno.FsWatcher {
+    let watcher: CModuleFSWatch.FsWatcher | undefined;
+    const queue = createWatchQueue(() => {
+        watcher?.close();
+        watcher = undefined;
+    });
     watcher = fswatch.watch(path, (filename, ev) => {
-        if (isClosed) return;
+        if (queue.closed) return;
         const eventPath = filename
             ? resolveFsPath(isAbsolutePath(filename) ? filename : join(path, filename), os.cwd)
             : resolveFsPath(path, os.cwd);
@@ -307,19 +331,10 @@ function watchToIterator(path: string): AsyncIterableIterator<Deno.FsEvent> & { 
             flag: null
         } as unknown as Deno.FsEvent;
 
-        if (deferred) {
-            deferred.resolve({ done: false, value: event });
-            deferred = null;
-        } else {
-            eventQueue.push(event);
-        }
-    }, false);
-    if (isClosed && watcher) {
-        watcher.close();
-        watcher = null;
-    }
-
-    return iterator;
+        queue.push(event);
+    }, false, error => queue.fail(wrapFSErr(error)));
+    if (queue.closed) watcher.close();
+    return queue.iterator;
 }
 
 Object.assign(Deno, wrapFSns({
@@ -600,24 +615,8 @@ Object.assign(Deno, wrapFSns({
             ignored.some(ignore => isPathWithin(ignore, resolveFsPath(path, os.cwd)));
         const isIgnored = (event: Deno.FsEvent): boolean =>
             event.paths.some(isIgnoredPath);
-        const watchers: Map<string, AsyncIterableIterator<Deno.FsEvent> & { close(): void }> = new Map();
-        let isClosed = false;
-        const eventQueue: Deno.FsEvent[] = [];
-        const deferreds: ReturnType<typeof Promise.withResolvers<IteratorResult<Deno.FsEvent>>>[] = [];
-
-        function pushEvent(event: Deno.FsEvent) {
-            const deferred = deferreds.shift();
-            if (deferred) {
-                deferred.resolve({ done: false, value: event });
-            } else {
-                eventQueue.push(event);
-            }
-        }
-
-        function closeAll() {
-            if (isClosed) return;
-
-            isClosed = true;
+        const watchers = new Map<string, Deno.FsWatcher>();
+        const queue = createWatchQueue(() => {
             for (const [path, watcher] of watchers) {
                 try {
                     watcher.close();
@@ -626,39 +625,35 @@ Object.assign(Deno, wrapFSns({
                 }
             }
             watchers.clear();
-
-            for (const deferred of deferreds.splice(0)) {
-                deferred.resolve({ done: true, value: undefined });
-            }
-        }
+        });
 
         function watchPath(path: string) {
             const watchPath = resolveFsPath(path, os.cwd);
-            if (isClosed || watchers.has(watchPath) || isIgnoredPath(watchPath)) return;
+            if (queue.closed || watchers.has(watchPath) || isIgnoredPath(watchPath)) return;
             const watcher = watchToIterator(watchPath);
+            if (queue.closed) {
+                watcher.close();
+                return;
+            }
             watchers.set(watchPath, watcher);
 
             (async () => {
                 try {
                     for await (const event of watcher) {
-                        if (isClosed) break;
+                        if (queue.closed) break;
                         if (recursive) watchCreatedDirectories(event);
                         if (isIgnored(event)) continue;
-                        pushEvent(event);
+                        queue.push(event);
                     }
                 } catch (error) {
-                    if (!isClosed) {
-                        for (const deferred of deferreds.splice(0)) {
-                            deferred.reject(error);
-                        }
-                    }
+                    queue.fail(error);
                 }
             })();
         }
 
         function watchDirectoryTree(dir: string) {
             const root = resolveFsPath(dir, os.cwd);
-            if (isClosed || isIgnoredPath(root)) return;
+            if (queue.closed || isIgnoredPath(root)) return;
             watchPath(root);
             try {
                 for (const entry of fs.readdir(root, true)) {
@@ -690,56 +685,11 @@ Object.assign(Deno, wrapFSns({
                 else watchPath(root);
             }
         } catch (error) {
-            closeAll();
+            queue.iterator.close();
             throw error;
         }
 
-        async function next(): Promise<IteratorResult<Deno.FsEvent>> {
-            if (isClosed) {
-                return { done: true, value: undefined };
-            }
-            if (eventQueue.length > 0) {
-                const value = eventQueue.shift();
-                if (value !== undefined) return { done: false, value };
-            }
-
-            // wait for new events
-            const deferred = Promise.withResolvers<IteratorResult<Deno.FsEvent>>();
-            deferreds.push(deferred);
-            return deferred.promise;
-        }
-
-        async function throws(error?: unknown): Promise<IteratorResult<Deno.FsEvent>> {
-            for (const deferred of deferreds.splice(0)) {
-                deferred.reject(error);
-            }
-            await iterator.close();
-            return { done: true, value: undefined };
-        }
-
-        const iterator: Deno.FsWatcher & AsyncIterableIterator<Deno.FsEvent> = {
-            next,
-            throw: throws,
-
-            [Symbol.asyncIterator](): AsyncIterableIterator<Deno.FsEvent> {
-                return this as Deno.FsWatcher & AsyncIterableIterator<Deno.FsEvent>;
-            },
-
-            [Symbol.dispose]() {
-                this.close();
-            },
-
-            async return(): Promise<IteratorResult<Deno.FsEvent>> {
-                await this.close();
-                return { done: true, value: undefined };
-            },
-
-            close: async () => {
-                closeAll();
-            }
-        };
-
-        return iterator;
+        return queue.iterator;
     }
 
 }));

@@ -913,7 +913,10 @@ export function addAbortListener(signal: AbortSignal, listener: () => void): { r
     };
 
     if (signal.aborted) queueMicrotask(wrapped);
-    else signal.addEventListener('abort', wrapped, { once: true });
+    else signal.addEventListener('abort', wrapped, {
+        once: true,
+        [Symbol.for('cno.internal.eventTargetResistStopPropagation')]: true,
+    });
 
     return { remove, [Symbol.dispose]: remove };
 }

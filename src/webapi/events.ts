@@ -98,12 +98,14 @@ interface ListenerEntry {
     capture: boolean;
     passive: boolean;
     internal: boolean;
+    resistStopPropagation: boolean;
     signal?: AbortSignal;
     abortHandler?: () => void;
 }
 
 const listenerChangeHook = Symbol.for('cno.internal.eventTargetListenerChange');
 const internalListener = Symbol.for('cno.internal.eventTargetListener');
+const resistStopPropagation = Symbol.for('cno.internal.eventTargetResistStopPropagation');
 
 function notifyListenerChange(target: EventTarget, type: string, bucket: ListenerEntry[]): void {
     const hook = Reflect.get(target, listenerChangeHook);
@@ -155,7 +157,11 @@ export class EventTarget implements globalThis.EventTarget {
         if (bucket.some(e => e.listener === listener && e.capture === capture)) return;
         const internal = (typeof listener === 'function' || typeof listener === 'object')
             && Reflect.get(listener, internalListener) === true;
-        const entry: ListenerEntry = { listener, once: !!opts.once, capture, passive: !!opts.passive, internal, signal: opts.signal };
+        const entry: ListenerEntry = {
+            listener, once: !!opts.once, capture, passive: !!opts.passive, internal,
+            resistStopPropagation: internal || Reflect.get(opts, resistStopPropagation) === true,
+            signal: opts.signal,
+        };
         bucket.push(entry);
         callTrackingHook('__cnoTrackEventTargetListener', target, eventType, listener, options);
         if (!entry.internal) notifyListenerChange(target, eventType, bucket);
@@ -222,7 +228,7 @@ export class EventTarget implements globalThis.EventTarget {
                 // dispatch, while removals (including once) cannot shift the loop.
                 const snapshot = bucket.slice();
                 for (const entry of snapshot) {
-                    if (event.immediatePropagationStopped) break;
+                    if (event.immediatePropagationStopped && !entry.resistStopPropagation) continue;
                     const index = bucket.indexOf(entry);
                     if (index === -1) continue;
                     if (entry.once) {
