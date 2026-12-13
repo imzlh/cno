@@ -252,8 +252,14 @@ export class FileSystemRouter {
         let path = queryAt < 0 ? pathname : pathname.slice(0, queryAt);
         const search = queryAt < 0 ? '' : pathname.slice(queryAt + 1);
         if (!path.startsWith('/')) return null;
-        path = path.replace(/^\/+/, '/').replace(/\/+$/, '') || '/';
-        if (path.endsWith('/index')) path = path.slice(0, -6) || '/';
+        path = path.replace(/^\/+/, '/');
+        if (path.endsWith('/index') || path.endsWith('/index/')) {
+            path = path.endsWith('/') ? path.slice(0, -7) : path.slice(0, -6);
+            path = path.replace(/\/+$/, '');
+            path ||= '/';
+        } else {
+            path = path.replace(/\/+$/, '') || '/';
+        }
         let route = this.#table.exact.get(path);
         let captures: RegExpExecArray | null = null;
         if (!route) {

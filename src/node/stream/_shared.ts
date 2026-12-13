@@ -338,17 +338,39 @@ export function subtractReadableLength(stream: { _readableState: ReadableState; 
 
 function requestReadableData(target: ReadableTarget, size: number): void {
     const state = target._readableState;
-    if (state.destroyed || state.ended || state.reading || state.readingMore || state.sync) return;
+    if (state.destroyed || target.errored || state.ended || state.reading || state.readingMore || state.sync) return;
     state.reading = true;
     state.sync = true;
     try {
         target._read(size);
     } catch (err) {
         state.reading = false;
-        target.emit('error', err);
+        readableErrorOrDestroy(target, err);
     } finally {
         state.sync = false;
     }
+}
+
+function readableErrorOrDestroy(target: ReadableTarget, error: unknown): void {
+    const state = target._readableState;
+    if (!error) {
+        if (state.autoDestroy) target.destroy(null);
+        return;
+    }
+    if (state.destroyed || target.errored) return;
+    const failure = asError(error);
+    target.readable = false;
+    target.readableAborted = true;
+    target.errored = failure;
+    if (state.autoDestroy) {
+        target.destroy(failure);
+        return;
+    }
+    deferTick(() => {
+        if (state.errorEmitted) return;
+        state.errorEmitted = true;
+        target.emit('error', failure);
+    });
 }
 
 function joinReadableChunks(chunks: unknown[], stringMode: boolean): unknown {

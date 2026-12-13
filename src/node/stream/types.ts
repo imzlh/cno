@@ -118,10 +118,14 @@ export type ReadableState = {
 
 export type ReadableTarget = {
     _readableState: ReadableState;
+    readable: boolean;
+    readableAborted: boolean;
+    errored: Error | null;
     readableLength: number;
     readableDidRead: boolean;
     _read(size: number): void;
     _emitReadableEndIfNeeded(): void;
+    destroy(error?: Error | null): unknown;
     emit(event: string, ...args: unknown[]): boolean;
 };
 
