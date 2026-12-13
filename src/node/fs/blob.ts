@@ -1,5 +1,6 @@
 import { decodeBuffer, pathToString, type PathLike } from './utils';
 import { withCode } from '../_internal/errors';
+import { wrapSync } from './errno-fix';
 
 import { nsfs as fs, nsasfs as asfs } from './syspath';
 
@@ -126,11 +127,6 @@ export function openAsBlob(path: PathLike, options: OpenAsBlobOptions = {}): Pro
         throw withCode(new TypeError('The "options.type" property must be of type string.'), 'ERR_INVALID_ARG_TYPE');
     }
     const pathString = pathToString(path);
-    let stat: CModuleFS.Stats;
-    try {
-        stat = fs.stat(pathString);
-    } catch {
-        throw withCode(new TypeError('Unable to open file as blob'), 'ERR_INVALID_ARG_VALUE');
-    }
+    const stat = wrapSync(() => fs.stat(pathString), 'stat', pathString);
     return Promise.resolve(new FileBackedBlob(pathString, snapshot(stat), type));
 }
