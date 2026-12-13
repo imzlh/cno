@@ -95,6 +95,7 @@ export type ReadableState = {
     highWaterMark: number;
     flowing: boolean | null;
     ended: boolean;
+    endScheduled: boolean;
     endEmitted: boolean;
     reading: boolean;
     sync: boolean;
@@ -174,6 +175,7 @@ export interface ReadableConstructor {
 }
 
 export type WritableState = {
+    writable?: boolean;
     objectMode: boolean;
     highWaterMark: number;
     buffer: Array<{ chunk: unknown; encoding: BufferEncoding; callback: (error?: Error | null) => void }>;

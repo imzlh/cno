@@ -7,6 +7,7 @@
  */
 
 import { Stream } from './base';
+import { AbortError } from '../_internal/errors';
 import {
     createReadableState,
     flowReadable,
@@ -16,12 +17,13 @@ import {
     asError,
     createNullWriteError,
     defaultHighWaterMark,
-    deferTick,
+    emitReadableEndIfNeeded,
     flattenPrototype,
     isAsyncIterable,
     isConstructCallTarget,
     isIterable,
-    maybeAutoDestroy,
+    isThenable,
+    isWritableLike,
     pushReadableChunk,
     readReadableData,
     runStreamDestroy,
@@ -30,6 +32,7 @@ import {
 } from './_shared';
 import type {
     Readable as ReadableShape,
+    ReadableBase,
     ReadableConstructor,
     ReadableOptions,
     ReadableWrappedSource,
@@ -96,25 +99,11 @@ Readable.prototype.removeAllListeners = function removeAllListeners(this: Readab
     return this;
 };
 
-Readable.prototype._emitReadableEndIfNeeded = function _emitReadableEndIfNeeded(this: Readable): void {
-    const state = this._readableState;
-    if (!state.ended || state.endEmitted || state.buffer.length > 0) return;
-    state.endEmitted = true;
-    this.readableEnded = true;
-    this.readable = false;
-    /* Node emits 'end' from a nextTick (endReadableNT), never inline. This is
-     * reached from inside read(), so emitting synchronously ran the consumer's
-     * 'end' handler before read() had returned the chunk to its caller — a
-     * 'readable'+read() loop then reported an empty body with no error. */
-    deferTick(() => {
-        this.emit('end');
-        maybeAutoDestroy(this);
-    });
-};
+Readable.prototype._emitReadableEndIfNeeded = emitReadableEndIfNeeded;
 
 Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknown>, options?: ReadableOptions): Readable {
-    const readable = new Readable({ objectMode: true, ...options });
     if (typeof iterable === 'string' || Buffer.isBuffer(iterable)) {
+        const readable = new Readable({ objectMode: true, ...options });
         let ended = false;
         readable._read = () => {
             if (ended) return;
@@ -125,44 +114,29 @@ Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknow
         return readable;
     }
 
-    const iterator = isAsyncIterable(iterable)
-        ? iterable[Symbol.asyncIterator]()
-        : isIterable(iterable)
-            ? iterable[Symbol.iterator]()
-            : undefined;
+    const asyncSource = isAsyncIterable(iterable) ? iterable[Symbol.asyncIterator]() : undefined;
+    const syncSource = !asyncSource && isIterable(iterable) ? iterable[Symbol.iterator]() : undefined;
+    const iterator = asyncSource ?? syncSource;
     if (!iterator || typeof iterator.next !== 'function') {
         throw new TypeError('The "iterable" argument must be an instance of Iterable');
     }
 
-    let reading = false;
-    let ended = false;
-    let iteratorState: 'open' | 'closing' | 'closed' = 'open';
-    let iteratorClosePromise: Promise<void> | undefined;
+    const readable = new Readable({ objectMode: true, highWaterMark: 1, ...options });
+    const state = readable._readableState;
     const originalDestroy = readable._destroy;
-    const closeIterator = (error: Error | null): Promise<void> => {
-        if (iteratorState === 'closed') return Promise.resolve();
-        if (iteratorClosePromise) return iteratorClosePromise;
-        iteratorState = 'closing';
-        iteratorClosePromise = (async () => {
-            try {
-                if (error && typeof iterator.throw === 'function') {
-                    const result = await iterator.throw(error);
-                    await result.value;
-                    if (result.done) return;
-                }
-                if (typeof iterator.return === 'function') {
-                    const result = await iterator.return();
-                    await result.value;
-                }
-            } finally {
-                iteratorState = 'closed';
-            }
-        })();
-        return iteratorClosePromise;
+    const closeIterator = async (error: Error | null) => {
+        if (error && typeof iterator.throw === 'function') {
+            const result = await iterator.throw(error);
+            await result.value;
+            if (result.done) return;
+        }
+        if (typeof iterator.return === 'function') {
+            const result = await iterator.return();
+            await result.value;
+        }
     };
 
     readable._destroy = function destroyFromIterator(error, callback) {
-        ended = true;
         let called = false;
         const finish = (destroyError?: Error | null) => {
             if (called) return;
@@ -192,28 +166,25 @@ Readable.from = function from(iterable: Iterable<unknown> | AsyncIterable<unknow
     };
 
     readable._read = async () => {
-        if (reading || ended) return;
-        reading = true;
+        if (state.readingMore) return;
+        state.readingMore = true;
         try {
-            const { value, done } = await iterator.next();
-            if (done) {
-                ended = true;
-                if (iteratorState === 'open') iteratorState = 'closed';
-                readable.push(null);
-            } else if (readable.destroyed) {
-                ended = true;
-            } else {
-                if (value === null) {
-                    ended = true;
-                    readable.destroy(createNullWriteError());
+            while (!readable.destroyed) {
+                const result = asyncSource ? await asyncSource.next() : syncSource!.next();
+                if (result.done) {
+                    readable.push(null);
                     return;
                 }
-                readable.push(value);
+                let value = result.value;
+                if (syncSource && isThenable(value)) value = await value;
+                if (readable.destroyed) return;
+                if (value === null) throw createNullWriteError();
+                if (!readable.push(value)) return;
             }
-        } catch (err) {
-            readable.destroy(asError(err));
+        } catch (error) {
+            if (!readable.destroyed) readable.destroy(asError(error));
         } finally {
-            reading = false;
+            state.readingMore = false;
         }
     };
 
@@ -298,8 +269,6 @@ Readable.prototype.destroy = function destroy(this: Readable, error?: Error | nu
     this.readableAborted = !this.readableEnded;
     if (error) this.errored = error;
     this.readable = false;
-    state.buffer.length = 0;
-    this.readableLength = 0;
     runStreamDestroy(this, error, [state]);
     return this;
 };
@@ -310,115 +279,72 @@ Object.defineProperty(Readable.prototype, 'closed', {
     configurable: true,
 });
 
-Readable.prototype[Symbol.asyncIterator] = function asyncIterator(this: Readable): AsyncIterableIterator<unknown> {
-    const readable = this;
-    return {
-        [Symbol.asyncIterator]() {
-            return this;
-        },
-        next(): Promise<IteratorResult<unknown>> {
-            const buffered = readable.read();
-            if (buffered !== null) {
-                return Promise.resolve({ done: false, value: buffered });
+async function* iterateReadable(stream: ReadableBase, destroyOnReturn: boolean) {
+    const state = stream._readableState;
+    const writable = isWritableLike(stream);
+    const waitForClose = state.emitClose && (!writable || stream._writableState.writable === false);
+    let closed = stream.closed;
+    let failure: unknown = closed || state.errorEmitted ? stream.errored : null;
+    let wake: (() => void) | undefined;
+    const notify = () => {
+        wake?.();
+        wake = undefined;
+    };
+    const onError = (error: unknown) => {
+        failure = error;
+        notify();
+    };
+    const onClose = () => {
+        closed = true;
+        notify();
+    };
+    stream.on('error', onError);
+    stream.on('end', notify);
+    stream.on('close', onClose);
+    stream.on('readable', notify);
+    try {
+        for (;;) {
+            const chunk = stream.destroyed ? null : stream.read();
+            if (chunk !== null) {
+                yield chunk;
+                continue;
             }
-            if (readable.readableEnded) {
-                return Promise.resolve({ done: true, value: undefined });
-            }
-            // Already torn down: no further event will ever arrive.
-            if (readable.destroyed) {
-                if (readable.errored) {
-                    const error = readable.errored;
-                    // read() can synchronously enter the destroyed state while
-                    // destroy(error) has only queued its 'error' event. The
-                    // iterator already reports that error through its rejected
-                    // next() result, but the deferred event still needs a
-                    // listener. _destroy may await asynchronous cleanup, so
-                    // removing it on the next tick can race the error event.
-                    if (!readable._readableState.errorEmitted) {
-                        const consumeDeferredError = () => {};
-                        readable.once('error', consumeDeferredError);
-                    }
-                    return Promise.reject(error);
+            if (failure) throw failure;
+            if (stream.readableEnded && (closed || !state.autoDestroy || !waitForClose)) {
+                if (destroyOnReturn && state.autoDestroy && writable
+                    && stream.writable && !stream.writableEnded
+                    && ('allowHalfOpen' in stream ? stream.allowHalfOpen !== false : true)) {
+                    stream.destroy(new AbortError());
                 }
-                return Promise.resolve({ done: true, value: undefined });
+                destroyOnReturn = false;
+                return;
             }
-            // Node's createAsyncIterator waits on 'readable' and pulls with read();
-            // it never resumes. Resuming here would switch the stream to flowing mode
-            // and hand the data to any 'data' listener instead of this iterator, so a
-            // concurrent paused-mode reader (got's Request duplex, for one) would starve
-            // and observe a silently empty body.
-            const useDataEvents = readable.readableFlowing === true;
-            return new Promise((resolve, reject) => {
-                const onReadable = () => {
-                    const chunk = readable.read();
-                    if (chunk !== null) {
-                        cleanup();
-                        resolve({ done: false, value: chunk });
-                        return;
-                    }
-                    // A 'readable' with an empty buffer means EOF is imminent; 'end'
-                    // settles it. Anything else is a spurious wakeup -- keep waiting.
-                    if (readable.readableEnded) {
-                        cleanup();
-                        resolve({ done: true, value: undefined });
-                    }
-                };
-                const onData = (chunk: unknown) => {
-                    cleanup();
-                    readable.pause();
-                    resolve({ done: false, value: chunk });
-                };
-                const onEnd = () => {
-                    cleanup();
-                    resolve({ done: true, value: undefined });
-                };
-                const onError = (err: Error) => {
-                    cleanup();
-                    reject(err);
-                };
-                // destroy() with no error emits only 'close'; without this the
-                // promise never settles and the for-await loop hangs forever.
-                const onClose = () => {
-                    cleanup();
-                    if (readable.readableEnded) {
-                        resolve({ done: true, value: undefined });
-                        return;
-                    }
-                    const err = readable.errored;
-                    if (err) {
-                        reject(err);
-                        return;
-                    }
-                    reject(Object.assign(new Error('Premature close'), { code: 'ERR_STREAM_PREMATURE_CLOSE' }));
-                };
-                const cleanup = () => {
-                    readable.off('readable', onReadable);
-                    readable.off('data', onData);
-                    readable.off('end', onEnd);
-                    readable.off('error', onError);
-                    readable.off('close', onClose);
-                };
+            if (closed) {
+                throw Object.assign(new Error('Premature close'), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
+            }
+            await new Promise<void>(resolve => { wake = resolve; });
+        }
+    } catch (error) {
+        destroyOnReturn = !!error && state.autoDestroy;
+        throw error;
+    } finally {
+        stream.off('readable', notify);
+        stream.off('end', notify);
+        stream.off('close', onClose);
+        if (destroyOnReturn && !stream.destroyed) stream.destroy(new AbortError());
+        stream.off('error', onError);
+        const pendingClose = stream.readableEnded && state.autoDestroy && !stream.closed
+            && (!isWritableLike(stream) || stream.writableFinished);
+        if (!state.errorEmitted && (pendingClose || stream.destroyed && stream.errored)) stream.once('error', () => {});
+    }
+}
 
-                if (useDataEvents) {
-                    // The stream was handed to us already flowing; joining the 'data'
-                    // path is the only way to see those chunks.
-                    readable.on('data', onData);
-                } else {
-                    readable.on('readable', onReadable);
-                }
-                readable.on('end', onEnd);
-                readable.on('error', onError);
-                readable.on('close', onClose);
-            });
-        },
-        async return() {
-            // Node destroys the readable when the loop is exited early via
-            // break/return/throw — otherwise the fd or socket handle leaks.
-            readable.pause();
-            readable.destroy();
-            return { done: true, value: undefined };
-        },
-    } as AsyncIterableIterator<unknown>;
+export function createReadableIterator(stream: ReadableBase, destroyOnReturn = true) {
+    return Object.assign(iterateReadable(stream, destroyOnReturn), { stream });
+}
+
+Readable.prototype[Symbol.asyncIterator] = function asyncIterator(this: Readable) {
+    return createReadableIterator(this);
 };
 
 Object.defineProperty(Readable.prototype, 'constructor', {

@@ -60,6 +60,4 @@ installStreamOperators({
     readablePrototype: Readable.prototype,
     duplexPrototype: Duplex.prototype,
     duplexConstructor: Duplex as unknown as { from?: unknown },
-    asyncIteratorFactory: Readable.prototype[Symbol.asyncIterator] as unknown as
-        (this: OperatorStreamLike) => AsyncIterableIterator<unknown>,
 });

@@ -256,7 +256,7 @@ Writable.prototype._doFinal = function _doFinal(this: Writable): void {
     const finish = () => {
         if (state.finished || state.finishScheduled) return;
         state.finishScheduled = true;
-        queueMicrotask(() => {
+        deferTick(() => {
             state.finishScheduled = false;
             if (state.finished) return;
             /* node's needFinish() requires !errored && !destroyed, so a stream

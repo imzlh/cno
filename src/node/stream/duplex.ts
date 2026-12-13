@@ -11,12 +11,11 @@ import {
     setReadableEncoding,
     asError,
     defaultHighWaterMark,
-    deferTick,
+    emitReadableEndIfNeeded,
     flattenPrototype,
     isAsyncIterable,
     isConstructCallTarget,
     isIterable,
-    maybeAutoDestroy,
     pushReadableChunk,
     readReadableData,
     runStreamDestroy,
@@ -57,6 +56,7 @@ export const Duplex: DuplexConstructor = function Duplex(this: Duplex | undefine
         target._readableState.endEmitted = true;
     }
     if (options?.writable === false) {
+        target._writableState.writable = false;
         target.writableEnded = true;
         target.writableFinished = true;
         target._writableState.ended = true;
@@ -133,19 +133,7 @@ Duplex.prototype.removeAllListeners = function removeAllListeners(this: Duplex, 
     return this;
 };
 
-Duplex.prototype._emitReadableEndIfNeeded = function _emitReadableEndIfNeeded(this: Duplex): void {
-    const state = this._readableState;
-    if (!state.ended || state.endEmitted || state.buffer.length > 0) return;
-    state.endEmitted = true;
-    this.readableEnded = true;
-    this.readable = false;
-    // Deferred for the same reason as the Readable copy above.
-    deferTick(() => {
-        this.emit('end');
-        if (!this.allowHalfOpen && !this.writableEnded) queueMicrotask(() => this.end());
-        maybeAutoDestroy(this);
-    });
-};
+Duplex.prototype._emitReadableEndIfNeeded = emitReadableEndIfNeeded;
 
 Duplex.prototype._duplexReadAndResolve = function _duplexReadAndResolve(this: Duplex): void {
     flowReadable(this);

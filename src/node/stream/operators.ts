@@ -2,6 +2,11 @@
 // *input* order while running N callbacks at once. Installed from mod.ts via
 // installStreamOperators() to avoid a circular import.
 
+import { AbortError } from '../_internal/errors';
+import { isThenable } from './_shared';
+import { createReadableIterator } from './readable';
+import type { ReadableBase } from './types';
+
 type AnyFn = (...args: unknown[]) => unknown;
 
 /* Minimal structural view of the streams this module manipulates. Deliberately
@@ -32,7 +37,6 @@ export interface StreamLike {
     _write?(chunk: unknown, encoding: unknown, cb: (err?: Error | null) => void): void;
     _final?(cb: (err?: Error | null) => void): void;
     _destroy?(err: Error | null, cb: (err?: Error | null) => void): void;
-    _readableState?: { autoDestroy?: boolean; destroyed?: boolean; endEmitted?: boolean };
     [Symbol.asyncIterator]?(): AsyncIterableIterator<unknown>;
 }
 
@@ -49,8 +53,6 @@ export interface OperatorDeps {
     duplexPrototype: object;
     /** Constructor that receives the static `from`. */
     duplexConstructor: { from?: unknown };
-    /** cno's own `[Symbol.asyncIterator]`, used as the base for iterator(). */
-    asyncIteratorFactory(this: StreamLike): AsyncIterableIterator<unknown>;
 }
 
 const kEmpty = Symbol('kEmpty');
@@ -94,18 +96,6 @@ class ReduceAwareErrMissingArgs extends TypeError {
     code = 'ERR_MISSING_ARGS';
     constructor() {
         super('Reduce of an empty stream requires an initial value');
-    }
-}
-
-/* Likewise a real class, not an Error with `.name` reassigned: node's is
- * `class AbortError extends Error`, and `err.constructor.name` differs between
- * the two. */
-class AbortError extends Error {
-    code = 'ABORT_ERR';
-    constructor(cause?: unknown) {
-        super('The operation was aborted');
-        this.name = 'AbortError';
-        if (cause !== undefined) this.cause = cause;
     }
 }
 
@@ -425,41 +415,6 @@ async function findOperator(this: StreamLike, fn: AnyFn, options?: OperatorOptio
     return undefined;
 }
 
-/* -------------------------------------------------------------- iterator --- */
-
-/* Do not delegate return() to the base iterator: it always destroys the stream.
- * The generator owns request ordering and termination; each base next() removes
- * its own listeners before yielding. */
-function iteratorOperator(
-    this: StreamLike,
-    deps: OperatorDeps,
-    options?: { destroyOnReturn?: boolean } | null,
-): AsyncIterableIterator<unknown> {
-    if (options !== undefined && options !== null) validateObject(options, 'options');
-    const base = deps.asyncIteratorFactory.call(this);
-    if (options?.destroyOnReturn === false) {
-        const stream = this;
-        return (async function* iterator() {
-            try {
-                while (true) {
-                    const result = await base.next();
-                    if (result.done) return;
-                    yield result.value;
-                }
-            } catch (error) {
-                if (error && stream._readableState?.autoDestroy && !stream.destroyed) {
-                    stream.once?.('error', () => {});
-                    stream.destroy?.(new AbortError());
-                }
-                throw error;
-            } finally {
-                stream.pause?.();
-            }
-        })();
-    }
-    return base;
-}
-
 /* --------------------------------------------------------------- compose --- */
 
 /* `readable.compose(tail)`: pipe this -> tail and expose tail's output. The
@@ -536,12 +491,6 @@ function isIterableValue(value: unknown): boolean {
     return value != null
         && (typeof (value as Iterable<unknown>)[Symbol.iterator] === 'function'
             || typeof (value as AsyncIterable<unknown>)[Symbol.asyncIterator] === 'function');
-}
-
-function isThenable(value: unknown): boolean {
-    return value != null
-        && (typeof value === 'object' || typeof value === 'function')
-        && typeof (value as PromiseLike<unknown>).then === 'function';
 }
 
 /* Feeds an iterable into the readable side of an existing duplex. Mirrors
@@ -650,7 +599,7 @@ export function duplexFrom(deps: OperatorDeps, body: unknown, name = 'body'): St
         }
 
         if (isThenable(value)) {
-            const promise = (value as PromiseLike<unknown>).then(
+            const promise = value.then(
                 (val: unknown) => {
                     if (val != null) throw ERR_INVALID_RETURN_VALUE('nully', name, val);
                 },
@@ -699,7 +648,7 @@ export function duplexFrom(deps: OperatorDeps, body: unknown, name = 'body'): St
 
     if (isThenable(body)) {
         const duplex = deps.makeDuplex({ objectMode: true, writable: false, read() {} });
-        (body as PromiseLike<unknown>).then(
+        body.then(
             (val: unknown) => {
                 if (val != null) duplex.push?.(val);
                 duplex.push?.(null);
@@ -819,11 +768,12 @@ export function installStreamOperators(deps: OperatorDeps): void {
     installSet(promiseReturning, value => value);
 
     installed.iterator = function iterator(
-        this: StreamLike,
-        options?: { destroyOnReturn?: boolean } | null,
+        this: ReadableBase,
+        options?: { destroyOnReturn?: boolean },
     ): AsyncIterableIterator<unknown> {
         if (new.target) throw ERR_ILLEGAL_CONSTRUCTOR();
-        return iteratorOperator.call(this, deps, options);
+        if (options !== undefined) validateObject(options, 'options');
+        return createReadableIterator(this, options?.destroyOnReturn !== false);
     } as AnyFn;
 
     installed.compose = function compose(

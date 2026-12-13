@@ -40,6 +40,11 @@ export function isIterable(value: Iterable<unknown> | AsyncIterable<unknown>): v
         && typeof Reflect.get(value, Symbol.iterator) === 'function';
 }
 
+export function isThenable(value: unknown): value is PromiseLike<unknown> {
+    return value !== null && (typeof value === 'object' || typeof value === 'function')
+        && typeof Reflect.get(value, 'then') === 'function';
+}
+
 export function normalizeChunk(chunk: unknown, objectMode: boolean, encoding: BufferEncoding | undefined, defaultEncoding: BufferEncoding): unknown {
     if (objectMode || chunk === null) return chunk;
     if (typeof chunk === 'string') return Buffer.from(chunk, encoding || defaultEncoding);
@@ -96,6 +101,7 @@ export function runStreamDestroy(
         if (settled) return;
         settled = true;
         const finalError = hookError ?? error ?? null;
+        if (finalError) stream.errored = finalError;
         // Node flips `closed` the moment the _destroy callback fires (so it is
         // synchronous for streams with no hook), but still defers the events.
         for (const state of states) {
@@ -103,7 +109,6 @@ export function runStreamDestroy(
         }
         deferTick(() => {
             if (finalError) {
-                stream.errored = finalError;
                 for (const state of states) {
                     if (state) state.errorEmitted = true;
                 }
@@ -179,9 +184,10 @@ export function createReadableState(options: ReadableOptions | undefined, object
         highWaterMark,
         flowing: null,
         ended: false,
+        endScheduled: false,
         endEmitted: false,
         reading: false,
-        sync: true,
+        sync: false,
         needReadable: false,
         emittedReadable: false,
         readableListening: false,
@@ -231,7 +237,9 @@ export function onReadableListenerAdded(stream: Readable | Duplex, event: string
         // A readable listener parks even an already flowing stream.
         state.flowing = false;
         if (state.buffer.length > 0 || state.ended) scheduleReadableEmit(stream);
-        else invokeReadableRead(stream);
+        else deferTick(() => {
+            if (state.readableListening) stream.read(0);
+        });
     }
 }
 
@@ -239,7 +247,7 @@ export function resumeReadable<T extends Readable | Duplex>(stream: T, drain: ()
     const state = stream._readableState;
     if (state.readableListening && stream.listenerCount('data') === 0) {
         stream.emit('resume');
-        invokeReadableRead(stream);
+        stream.read(0);
         return stream;
     }
     if (!state.flowing) {
@@ -254,15 +262,26 @@ export function resumeReadable<T extends Readable | Duplex>(stream: T, drain: ()
 export function flowReadable(stream: Readable | Duplex): void {
     const state = stream._readableState;
     if (state.destroyed || !state.flowing) return;
-    while (!state.destroyed && state.flowing && state.buffer.length > 0) {
-        const chunk = state.buffer.shift();
-        state.disturbed = true;
-        stream.readableDidRead = true;
-        subtractReadableLength(stream, readableChunkLength(state, chunk));
-        stream.emit('data', chunk);
+    if (!stream.readableLength) stream.read(0);
+    while (state.flowing && !state.destroyed) {
+        if (stream.read() === null) break;
     }
-    if (state.ended) stream._emitReadableEndIfNeeded();
-    else invokeReadableRead(stream);
+}
+
+export function emitReadableEndIfNeeded(this: Readable | Duplex): void {
+    const state = this._readableState;
+    if (!state.ended || state.endScheduled || state.endEmitted || state.buffer.length) return;
+    state.endScheduled = true;
+    deferTick(() => {
+        state.endScheduled = false;
+        if (state.buffer.length || this.errored) return;
+        state.endEmitted = true;
+        this.readableEnded = true;
+        this.readable = false;
+        this.emit('end');
+        if ('allowHalfOpen' in this && !this.allowHalfOpen && !this.writableEnded) deferTick(() => this.end());
+        maybeAutoDestroy(this);
+    });
 }
 
 function bufferFromView(chunk: unknown): Buffer {
@@ -319,13 +338,16 @@ export function subtractReadableLength(stream: { _readableState: ReadableState; 
 
 function requestReadableData(target: ReadableTarget, size: number): void {
     const state = target._readableState;
-    if (state.destroyed || state.ended || state.reading) return;
+    if (state.destroyed || state.ended || state.reading || state.readingMore || state.sync) return;
     state.reading = true;
+    state.sync = true;
     try {
         target._read(size);
     } catch (err) {
         state.reading = false;
         target.emit('error', err);
+    } finally {
+        state.sync = false;
     }
 }
 
@@ -366,23 +388,33 @@ function consumeReadableData(state: ReadableState, size: number): { chunk: unkno
     return { chunk: joinReadableChunks(chunks, typeof chunks[0] === 'string'), consumed };
 }
 
+function readSize(state: ReadableState, available: number, requested?: number): number {
+    if (requested !== undefined && requested <= 0) return 0;
+    if (state.objectMode) return 1;
+    if (requested !== undefined) return requested;
+    return state.flowing && available ? readableChunkLength(state, state.buffer[0]) : available;
+}
+
 export function readReadableData(target: ReadableTarget, n?: number): unknown {
     const state = target._readableState;
     const numeric = n === null ? NaN : Number(n);
     const requested = n === undefined || Number.isNaN(numeric) || !Number.isFinite(numeric)
         ? undefined
         : Math.floor(numeric);
-    requestReadableData(target, Math.max(state.highWaterMark, requested ?? 0));
+    const before = target.readableLength;
+    let size = readSize(state, before, requested);
+    if (!before || before - size < state.highWaterMark) {
+        requestReadableData(target, Math.max(state.highWaterMark, requested ?? 0));
+        if (target.readableLength !== before) size = readSize(state, target.readableLength, requested);
+    }
 
     const available = target.readableLength;
-    if (requested !== undefined && requested <= 0) return null;
     if (available === 0) {
         if (state.ended) target._emitReadableEndIfNeeded();
         else state.needReadable = true;
         return null;
     }
-
-    let size = requested ?? available;
+    if (!size) return null;
     if (size > available) {
         if (!state.ended) {
             state.needReadable = true;
@@ -390,7 +422,6 @@ export function readReadableData(target: ReadableTarget, n?: number): unknown {
         }
         size = available;
     }
-    if (state.objectMode) size = 1;
 
     const { chunk, consumed } = consumeReadableData(state, size);
     state.disturbed = true;
@@ -428,12 +459,6 @@ export function scheduleReadableEmit(target: Readable | Duplex): void {
     });
 }
 
-export function invokeReadableRead(target: { _readableState: ReadableState; _read(size: number): void; emit(event: string, error: unknown): void }): void {
-    const state = target._readableState;
-    if (state.destroyed || (!state.flowing && !state.readableListening) || state.ended || state.reading) return;
-    requestReadableData(target as ReadableTarget, state.highWaterMark);
-}
-
 function emitDataAfterRead(stream: Readable | Duplex, chunk: unknown): void {
     if (stream.listenerCount('data') > 0) stream.emit('data', chunk);
 }
@@ -454,7 +479,7 @@ export function pushReadableChunk<K extends '_readAndResolve' | '_duplexReadAndR
         state.ended = true;
         const trailing = state.decoder?.end();
         if (!trailing) {
-            if (!state.flowing && state.readableListening) stream.emit('readable');
+            if (!state.flowing && state.readableListening) scheduleReadableEmit(stream);
             if (state.flowing) stream._emitReadableEndIfNeeded();
             return false;
         }
@@ -480,17 +505,17 @@ export function pushReadableChunk<K extends '_readAndResolve' | '_duplexReadAndR
         chunk = decoded;
     }
 
-    if (state.flowing && !state.readableListening) {
+    if (state.flowing && !state.sync && !state.readableListening && !stream.readableLength) {
         state.disturbed = true;
         stream.readableDidRead = true;
         stream.emit('data', chunk);
         if (!state.destroyed) scheduleReadableFlow(stream, () => stream[readMethod]());
-        if (readMethod === '_readAndResolve') return ending ? false : stream.readableLength < state.highWaterMark;
     } else {
         state.buffer.push(chunk);
         addReadableLength(stream, chunk);
+        if (state.readableListening) scheduleReadableEmit(stream);
+        if (state.flowing && !state.sync) scheduleReadableFlow(stream, () => stream[readMethod]());
     }
-    if (readMethod === '_readAndResolve' || !state.flowing) scheduleReadableEmit(stream);
     return ending ? false : stream.readableLength < state.highWaterMark;
 }
 
@@ -582,9 +607,7 @@ export function maybeAutoDestroy(stream: Stream): void {
     if (!autoDestroy) return;
     if (readable && !readable.readableEnded) return;
     if (writable && !writable.writableFinished) return;
-    queueMicrotask(() => {
-        if (!stream.destroyed) stream.destroy();
-    });
+    stream.destroy();
 }
 
 function writableChunkLength(state: WritableState, chunk: unknown, encoding: BufferEncoding): number {
