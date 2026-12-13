@@ -21,6 +21,35 @@ function stringValue(value: unknown): string {
     }
 }
 
+class ResolveMessage extends Error {
+    readonly #code: string;
+    readonly #requireStack?: string[];
+
+    constructor(message: string, code: string, requireStack?: string[]) {
+        super(message);
+        this.#code = code;
+        this.#requireStack = requireStack;
+    }
+
+    get name() { return 'ResolveMessage'; }
+    get code() { return this.#code; }
+    get requireStack() { return this.#requireStack; }
+}
+
+function missingResolveError(spec: string, parent: string, esm: boolean): ResolveMessage {
+    if (!esm) {
+        const suffix = parent ? `\nRequire stack:\n- ${parent}` : '';
+        return new ResolveMessage(`Cannot find module '${spec}'${suffix}`, 'MODULE_NOT_FOUND', parent ? [parent] : []);
+    }
+    if (!parent) {
+        const kind = spec.includes('/') || spec === '.' || spec === '..' ? 'module' : 'package';
+        return new ResolveMessage(`Cannot find ${kind} '${spec}' from ''`, 'ERR_MODULE_NOT_FOUND');
+    }
+    const pathLike = !spec || /^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[A-Za-z]:[\\/]|file:\/\/)/.test(spec);
+    const name = pathLike ? spec : /^(?:@[^/]+\/)?[^/]+/.exec(spec)![0];
+    return new ResolveMessage(`Cannot find ${pathLike ? 'module' : 'package'} '${name}' imported from ${parent}`, 'ERR_MODULE_NOT_FOUND');
+}
+
 export const resolveSync = (...args: [specifier?: unknown, from?: unknown, esm?: boolean]): string => {
     const [specifier, from, esm] = args;
     if (args.length === 0) throw invalid('Expected a specifier and a from path');
@@ -38,26 +67,13 @@ export const resolveSync = (...args: [specifier?: unknown, from?: unknown, esm?:
     } catch (cause) {
         const code = (cause as { code?: string })?.code;
         if (code === 'ERR_UNKNOWN_BUILTIN_MODULE' && spec.startsWith('node:')) {
-            const error = new Error(`No such built-in module: ${spec}`) as Error & { code: string };
-            error.name = 'ResolveMessage';
-            error.code = code;
-            throw error;
+            throw new ResolveMessage(`No such built-in module: ${spec}`, code);
         }
-        if (code === 'ERR_INVALID_MODULE_SPECIFIER' && spec === '') {
-            const message = parent === ''
-                ? "Cannot find package '' from ''"
-                : `Cannot find module '' imported from ${parent}`;
-            const error = new Error(message) as Error & { code: string };
-            error.name = 'ResolveMessage';
-            error.code = 'ERR_MODULE_NOT_FOUND';
-            throw error;
+        if (code === 'MODULE_NOT_FOUND' || code === 'ENOENT' || code === 'ERR_MODULE_NOT_FOUND'
+            || code === 'ERR_UNKNOWN_BUILTIN_MODULE' || (code === 'ERR_INVALID_MODULE_SPECIFIER' && !spec)) {
+            throw missingResolveError(spec, parent, esm !== false);
         }
-        if (code !== 'MODULE_NOT_FOUND' && code !== 'ENOENT' && code !== 'ERR_MODULE_NOT_FOUND' && code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw cause;
-        const kind = spec.startsWith('.') || spec.startsWith('/') || !spec ? 'module' : 'package';
-        const error = new Error(`Cannot find ${kind} '${spec}' imported from ${parent}`) as Error & { code: string };
-        error.name = 'ResolveMessage';
-        error.code = 'ERR_MODULE_NOT_FOUND';
-        throw error;
+        throw cause;
     }
 };
 
