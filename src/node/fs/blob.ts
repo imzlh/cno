@@ -1,7 +1,6 @@
 import { decodeBuffer, pathToString, type PathLike } from './utils';
-import { withCode } from '../_internal/errors';
+import { describeReceived, withCode } from '../_internal/errors';
 import { wrapSync } from './errno-fix';
-
 import { nsfs as fs, nsasfs as asfs } from './syspath';
 
 interface OpenAsBlobOptions {
@@ -118,15 +117,19 @@ class FileBackedBlob extends Blob {
     }
 }
 
-export function openAsBlob(path: PathLike, options: OpenAsBlobOptions = {}): Promise<Blob> {
+export function openAsBlobSync(path: PathLike, options: OpenAsBlobOptions = {}): Blob {
     if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-        throw withCode(new TypeError('The "options" argument must be of type object.'), 'ERR_INVALID_ARG_TYPE');
+        throw withCode(new TypeError(`The "options" argument must be of type object. Received ${describeReceived(options)}`), 'ERR_INVALID_ARG_TYPE');
     }
-    const type = options.type || '';
+    const { type = '' } = options;
     if (typeof type !== 'string') {
-        throw withCode(new TypeError('The "options.type" property must be of type string.'), 'ERR_INVALID_ARG_TYPE');
+        throw withCode(new TypeError(`The "options.type" property must be of type string. Received ${describeReceived(type)}`), 'ERR_INVALID_ARG_TYPE');
     }
     const pathString = pathToString(path);
     const stat = wrapSync(() => fs.stat(pathString), 'stat', pathString);
-    return Promise.resolve(new FileBackedBlob(pathString, snapshot(stat), type));
+    return new FileBackedBlob(pathString, snapshot(stat), type);
+}
+
+export function openAsBlob(path: PathLike, options: OpenAsBlobOptions = {}): Promise<Blob> {
+    return Promise.resolve(openAsBlobSync(path, options));
 }
