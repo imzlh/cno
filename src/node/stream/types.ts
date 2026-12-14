@@ -58,10 +58,7 @@ export type StreamReducer = (previous: unknown, value: unknown, options?: { sign
 
 export type NextTickHost = { nextTick?: (callback: () => void, ...args: unknown[]) => void };
 
-export type DestroyStateLike = { destroyed: boolean; emitClose: boolean; closed: boolean; errorEmitted?: boolean };
-export type DestroyHookHost = Stream & {
-    _destroy?(error: Error | null, callback: (error?: Error | null) => void): void;
-};
+export type DestroyStateLike = { destroyed: boolean; emitClose: boolean; closed: boolean };
 
 export type PipeCleanupEntry = { source: Stream; cleanup: (emitUnpipe?: boolean) => void };
 export type PipeTrackedWritable = Writable & { __pipeCleanups?: PipeCleanupEntry[] };
@@ -114,19 +111,6 @@ export type ReadableState = {
     autoDestroy: boolean;
     closed: boolean;
     errorEmitted: boolean;
-};
-
-export type ReadableTarget = {
-    _readableState: ReadableState;
-    readable: boolean;
-    readableAborted: boolean;
-    errored: Error | null;
-    readableLength: number;
-    readableDidRead: boolean;
-    _read(size: number): void;
-    _emitReadableEndIfNeeded(): void;
-    destroy(error?: Error | null): unknown;
-    emit(event: string, ...args: unknown[]): boolean;
 };
 
 export interface ReadableBase extends Stream {
@@ -199,6 +183,7 @@ export type WritableState = {
     afterWriteScheduled: boolean;
     pendingDrain: boolean;
     closed: boolean;
+    errorEmitted: boolean;
     /* Callbacks handed to end(); node settles them with the stream's error when
      * one appears and with null on 'finish', so they cannot be armed on 'finish'
      * alone — a stream that errors never emits it and the callback would park

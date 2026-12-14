@@ -11,14 +11,13 @@ import { deferTick } from '../_internal/defer-tick';
 import { asError } from '../_internal/errors';
 import type {
     BaseStreamState,
-    DestroyHookHost,
     DestroyStateLike,
     Duplex,
     PipeTrackedWritable,
     Readable,
+    ReadableBase,
     ReadableOptions,
     ReadableState,
-    ReadableTarget,
     Stream,
     Writable,
     WritableState,
@@ -79,10 +78,19 @@ export function createInvalidChunkError(chunk: unknown): TypeError & { code: str
     ), { code: 'ERR_INVALID_ARG_TYPE' });
 }
 
-export function createDestroyedError(): Error & { code: string } {
-    return Object.assign(new Error('Cannot call write after a stream was destroyed'), {
+export function createDestroyedError(operation: 'write' | 'end' = 'write'): Error & { code: string } {
+    return Object.assign(new Error(`Cannot call ${operation} after a stream was destroyed`), {
         code: 'ERR_STREAM_DESTROYED',
     });
+}
+
+function emitStreamError(stream: Stream, error: Error): void {
+    const readable = isReadableLike(stream) ? stream._readableState : undefined;
+    const writable = isWritableLike(stream) ? stream._writableState : undefined;
+    if (readable?.errorEmitted || writable?.errorEmitted) return;
+    if (readable) readable.errorEmitted = true;
+    if (writable) writable.errorEmitted = true;
+    stream.emit('error', error);
 }
 
 /* Shared tail of every destroy() override: invoke the user's `_destroy()` hook
@@ -92,44 +100,41 @@ export function runStreamDestroy(
     stream: Stream,
     error: Error | null | undefined,
     states: Array<DestroyStateLike | undefined>,
-    afterEvents?: (error: Error | null) => void,
 ): void {
-    const host = stream as DestroyHookHost;
+    if (error) stream.errored ??= error;
+    if (isWritableLike(stream)) {
+        const state = stream._writableState;
+        stream.writableNeedDrain = false;
+        if (state.buffer.length || state.endCallbacks.length) deferTick(() => afterWrite(stream));
+    }
     let settled = false;
 
     const finish = (hookError?: Error | null) => {
         if (settled) return;
         settled = true;
-        const finalError = hookError ?? error ?? null;
-        if (finalError) stream.errored = finalError;
+        const finalError = hookError ?? null;
+        if (finalError) stream.errored ??= finalError;
         // Node flips `closed` the moment the _destroy callback fires (so it is
         // synchronous for streams with no hook), but still defers the events.
         for (const state of states) {
             if (state) state.closed = true;
         }
         deferTick(() => {
-            if (finalError) {
-                for (const state of states) {
-                    if (state) state.errorEmitted = true;
-                }
-                stream.emit('error', finalError);
-            }
+            if (finalError) emitStreamError(stream, finalError);
             const emitClose = states.some(state => state?.emitClose);
             if (emitClose) stream.emit('close');
-            // node settles a pending end() callback after 'close', not before.
-            if (afterEvents) afterEvents(finalError);
         });
     };
 
-    if (typeof host._destroy === 'function') {
+    if (typeof stream._destroy === 'function') {
         try {
-            host._destroy(error ?? null, finish);
+            stream._destroy(error ?? null, finish);
         } catch (thrown) {
             finish(asError(thrown));
         }
         return;
     }
-    finish(null);
+    finish(error);
 }
 
 // Node normalizes Windows to `win32`; circu.js exposes `windows` and the
@@ -263,7 +268,7 @@ export function flowReadable(stream: Readable | Duplex): void {
     const state = stream._readableState;
     if (state.destroyed || !state.flowing) return;
     if (!stream.readableLength) stream.read(0);
-    while (state.flowing && !state.destroyed) {
+    while (state.flowing && (!state.destroyed || stream.readableLength)) {
         if (stream.read() === null) break;
     }
 }
@@ -336,7 +341,7 @@ export function subtractReadableLength(stream: { _readableState: ReadableState; 
     return stream.readableLength;
 }
 
-function requestReadableData(target: ReadableTarget, size: number): void {
+function requestReadableData(target: ReadableBase, size: number): void {
     const state = target._readableState;
     if (state.destroyed || target.errored || state.ended || state.reading || state.readingMore || state.sync) return;
     state.reading = true;
@@ -351,7 +356,7 @@ function requestReadableData(target: ReadableTarget, size: number): void {
     }
 }
 
-function readableErrorOrDestroy(target: ReadableTarget, error: unknown): void {
+function readableErrorOrDestroy(target: ReadableBase, error: unknown): void {
     const state = target._readableState;
     if (!error) {
         if (state.autoDestroy) target.destroy(null);
@@ -359,18 +364,14 @@ function readableErrorOrDestroy(target: ReadableTarget, error: unknown): void {
     }
     if (state.destroyed || target.errored) return;
     const failure = asError(error);
-    target.readable = false;
-    target.readableAborted = true;
-    target.errored = failure;
     if (state.autoDestroy) {
         target.destroy(failure);
         return;
     }
-    deferTick(() => {
-        if (state.errorEmitted) return;
-        state.errorEmitted = true;
-        target.emit('error', failure);
-    });
+    target.readable = false;
+    target.readableAborted = true;
+    target.errored = failure;
+    emitStreamError(target, failure);
 }
 
 function joinReadableChunks(chunks: unknown[], stringMode: boolean): unknown {
@@ -417,7 +418,7 @@ function readSize(state: ReadableState, available: number, requested?: number): 
     return state.flowing && available ? readableChunkLength(state, state.buffer[0]) : available;
 }
 
-export function readReadableData(target: ReadableTarget, n?: number): unknown {
+export function readReadableData(target: ReadableBase, n?: number): unknown {
     const state = target._readableState;
     const numeric = n === null ? NaN : Number(n);
     const requested = n === undefined || Number.isNaN(numeric) || !Number.isFinite(numeric)
@@ -446,11 +447,13 @@ export function readReadableData(target: ReadableTarget, n?: number): unknown {
     }
 
     const { chunk, consumed } = consumeReadableData(state, size);
-    state.disturbed = true;
-    target.readableDidRead = true;
     subtractReadableLength(target, consumed);
-    emitDataAfterRead(target as Readable | Duplex, chunk);
-    target._emitReadableEndIfNeeded();
+    if (requested !== consumed) target._emitReadableEndIfNeeded();
+    if (!state.errorEmitted) {
+        state.disturbed = true;
+        target.readableDidRead = true;
+        if (target.listenerCount('data') > 0) target.emit('data', chunk);
+    }
     return chunk;
 }
 
@@ -475,14 +478,10 @@ export function scheduleReadableEmit(target: Readable | Duplex): void {
     state.emittedReadable = true;
     deferTick(() => {
         state.emittedReadable = false;
-        if (state.destroyed) return;
+        if (state.destroyed || target.errored) return;
         if (state.buffer.length === 0 && !state.ended) return;
         target.emit('readable');
     });
-}
-
-function emitDataAfterRead(stream: Readable | Duplex, chunk: unknown): void {
-    if (stream.listenerCount('data') > 0) stream.emit('data', chunk);
 }
 
 export function pushReadableChunk<K extends '_readAndResolve' | '_duplexReadAndResolve'>(
@@ -600,19 +599,12 @@ export function unpipeDestinations(source: Readable | Duplex, destination?: Writ
 export function writableErrorOrDestroy(stream: Writable, err: Error): void {
     const state = stream._writableState;
     if (state.destroyed) return;
-    stream.errored = err;
     if (state.autoDestroy) {
         stream.destroy(err);
         return;
     }
-    queueMicrotask(() => {
-        stream.emit('error', err);
-        /* Without a destroy there is no teardown to settle a pending end
-         * callback, so it is settled here — otherwise a _final error under
-         * autoDestroy:false parks a promisified end() forever. On the failed
-         * write path these are already settled, making this a no-op. */
-        settleEndCallbacks(stream, err);
-    });
+    stream.errored ??= err;
+    deferTick(() => emitStreamError(stream, err));
 }
 
 /** Settle every pending end() callback exactly once. */
@@ -648,18 +640,40 @@ export function updateWritableLength(stream: Writable): number {
     return stream.writableLength;
 }
 
+export function afterWrite(stream: Writable): void {
+    const state = stream._writableState;
+    if (state.writing) return;
+    if (state.destroyed || stream.errored) {
+        while (state.buffer.length) {
+            const buffered = state.buffer.splice(0);
+            stream.writableLength = 0;
+            const error = stream.errored ?? createDestroyedError();
+            for (const entry of buffered) entry.callback(error);
+        }
+        if (state.endCallbacks.length) settleEndCallbacks(stream, stream.errored ?? createDestroyedError('end'));
+    } else if (state.ended && !state.buffer.length) {
+        stream._doFinal();
+    }
+}
+
+export function emitDrainIfNeeded(stream: Writable): void {
+    const state = stream._writableState;
+    if (!state.awaitDrain || state.destroyed || state.ended || stream.writableLength) return;
+    state.awaitDrain = 0;
+    stream.writableNeedDrain = false;
+    stream.emit('drain');
+}
+
 export function queueSynchronousWriteCallbacks(stream: Writable, callbacks: Array<() => void>): void {
     const state = stream._writableState;
     state.afterWriteCallbacks.push(...callbacks);
     if (state.afterWriteScheduled) return;
     state.afterWriteScheduled = true;
-    queueMicrotask(() => {
+    deferTick(() => {
         state.afterWriteScheduled = false;
         if (state.pendingDrain) {
             state.pendingDrain = false;
-            state.awaitDrain = 0;
-            stream.writableNeedDrain = false;
-            stream.emit('drain');
+            emitDrainIfNeeded(stream);
         }
         /* Drain to exhaustion: a callback may write again and append more. */
         while (state.afterWriteCallbacks.length > 0) {
@@ -674,6 +688,8 @@ export function queueSynchronousWriteCallbacks(stream: Writable, callbacks: Arra
         if (teardown) {
             state.errorTeardown = null;
             teardown();
+        } else {
+            afterWrite(stream);
         }
     });
 }

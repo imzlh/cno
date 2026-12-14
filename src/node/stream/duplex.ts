@@ -17,7 +17,6 @@ import {
     isConstructCallTarget,
     isIterable,
     pushReadableChunk,
-    readReadableData,
     runStreamDestroy,
     unpipeDestinations,
     unshiftReadableChunk,
@@ -75,14 +74,7 @@ export const Duplex: DuplexConstructor = function Duplex(this: Duplex | undefine
 Object.setPrototypeOf(Duplex, Writable);
 Duplex.prototype = Object.create(Writable.prototype);
 
-Duplex.prototype.read = function read(this: Duplex, n?: number): unknown {
-    /* Gates on `destroyed`, NOT on the public `readable` flag: Node's read()
-     * never consults it, and net's EOF handler clears `socket.readable` right
-     * after push(null) while chunks are still buffered. Refusing those made a
-     * 'readable' + read() consumer see an empty body and no 'end' at all. */
-    if (this._readableState.destroyed) return null;
-    return readReadableData(this, n);
-};
+Duplex.prototype.read = Readable.prototype.read;
 
 Duplex.prototype.setEncoding = function setEncoding(this: Duplex, enc: BufferEncoding): Duplex {
     return setReadableEncoding(this, enc);
@@ -213,9 +205,6 @@ Duplex.prototype.destroy = function destroy(this: Duplex, error?: Error | null):
     const writableState = this._writableState;
     state.destroyed = true;
     writableState.destroyed = true;
-    state.buffer.length = 0;
-    this.readableLength = 0;
-    if (error) this.errored = error;
     runStreamDestroy(this, error, [writableState, state]);
     return this;
 };

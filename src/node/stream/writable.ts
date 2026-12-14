@@ -2,12 +2,12 @@
  * node:stream Writable.
  *
  * The write-queue helpers shared with Duplex live in ./_shared;
- * createAlreadyFinishedError / createEndAfterDestroyError stay here because
- * end() is their only caller.
+ * createAlreadyFinishedError stays here because end() is its only caller.
  */
 
 import { Stream } from './base';
 import {
+    afterWrite,
     asError,
     createDestroyedError,
     createInvalidChunkError,
@@ -15,6 +15,7 @@ import {
     createWriteAfterEndError,
     defaultHighWaterMark,
     deferTick,
+    emitDrainIfNeeded,
     flattenPrototype,
     isConstructCallTarget,
     maybeAutoDestroy,
@@ -68,6 +69,7 @@ export const Writable: WritableConstructor = function Writable(this: Writable | 
         afterWriteScheduled: false,
         pendingDrain: false,
         closed: false,
+        errorEmitted: false,
         endCallbacks: [],
         errorTeardown: null,
     };
@@ -146,19 +148,19 @@ Writable.prototype.write = function write(
         this._writeBuffered();
     }
 
-    const ok = this.writableLength < state.highWaterMark;
+    const ok = this.writableLength === 0 || this.writableLength < state.highWaterMark;
     // 'drain' only fires (in _writeBuffered below) if this is armed — else
     // a paused pipe() source waits forever for a 'drain' that never comes.
-    if (!ok) {
+    if (!ok && !state.destroyed && !state.ended) {
         state.awaitDrain = 1;
         this.writableNeedDrain = true;
     }
-    return ok;
+    return ok && !state.destroyed && !this.errored;
 };
 
 Writable.prototype._writeBuffered = function _writeBuffered(this: Writable): void {
     const state = this._writableState;
-    if (state.writing || state.buffer.length === 0 || state.corked > 0) return;
+    if (state.destroyed || this.errored || state.writing || state.buffer.length === 0 || state.corked > 0) return;
 
     state.writing = true;
     const useWritev = state.buffer.length > 1 && typeof this._writev === 'function';
@@ -175,8 +177,6 @@ Writable.prototype._writeBuffered = function _writeBuffered(this: Writable): voi
         updateWritableLength(this);
 
         if (err) {
-            const buffered = state.buffer.splice(0);
-            updateWritableLength(this);
             this.errored ??= err;
             const streamError = this.errored;
             this.writableAborted = true;
@@ -184,12 +184,9 @@ Writable.prototype._writeBuffered = function _writeBuffered(this: Writable): voi
             /* Order measured against node 24: every write callback, then every
              * end callback, then 'error', then 'close'. The teardown therefore
              * runs after the WHOLE queue drains rather than as a member of it. */
-            const callbacks = [
-                ...entries.map((entry) => () => entry.callback(err)),
-                ...buffered.map((entry) => () => entry.callback(streamError)),
-            ];
+            const callbacks = entries.map((entry) => () => entry.callback(err));
             const teardown = () => {
-                settleEndCallbacks(this, streamError);
+                afterWrite(this);
                 writableErrorOrDestroy(this, streamError);
             };
             if (synchronous) {
@@ -204,35 +201,19 @@ Writable.prototype._writeBuffered = function _writeBuffered(this: Writable): voi
         }
 
         const callbacks = entries.map((entry) => () => entry.callback());
-        if (state.destroyed) {
-            const buffered = state.buffer.splice(0);
-            updateWritableLength(this);
-            const streamError = this.errored ?? createDestroyedError();
-            callbacks.push(
-                ...buffered.map((entry) => () => entry.callback(streamError)),
-                () => settleEndCallbacks(this, streamError),
-            );
-            if (synchronous) queueSynchronousWriteCallbacks(this, callbacks);
-            else for (const callback of callbacks) callback();
-            return;
-        }
         if (synchronous) queueSynchronousWriteCallbacks(this, callbacks);
 
-        if (state.buffer.length > 0) {
+        if (!state.destroyed && state.buffer.length > 0) {
             this._writeBuffered();
-        } else if (state.ended && !state.finished) {
-            this._doFinal();
-        } else if (state.awaitDrain > 0) {
-            if (synchronous) {
-                state.pendingDrain = true;
-            } else {
-                state.awaitDrain = 0;
-                this.writableNeedDrain = false;
-                this.emit('drain');
-            }
+        } else if (state.awaitDrain) {
+            if (synchronous) state.pendingDrain = true;
+            else emitDrainIfNeeded(this);
         }
 
-        if (!synchronous) for (const callback of callbacks) callback();
+        if (!synchronous) {
+            for (const callback of callbacks) callback();
+            afterWrite(this);
+        }
     };
 
     try {
@@ -282,11 +263,7 @@ Writable.prototype._doFinal = function _doFinal(this: Writable): void {
             if (called) return;
             called = true;
             if (err) {
-                /* A _final error is a stream error: node destroys, which emits
-                 * 'error' then 'close' and only THEN settles the end callback
-                 * (measured: error>close>endcb:F). Note this is the opposite
-                 * order from a failed write, where node settles the end callback
-                 * BEFORE 'error' — so the two paths cannot share one helper. */
+                settleEndCallbacks(this, err);
                 writableErrorOrDestroy(this, err);
             } else {
                 finish();
@@ -314,12 +291,6 @@ Writable.prototype.setDefaultEncoding = function setDefaultEncoding(this: Writab
 function createAlreadyFinishedError(): Error & { code: string } {
     return Object.assign(new Error('Cannot call end after a stream was finished'), {
         code: 'ERR_STREAM_ALREADY_FINISHED',
-    });
-}
-
-function createEndAfterDestroyError(): Error & { code: string } {
-    return Object.assign(new Error('Cannot call end after a stream was destroyed'), {
-        code: 'ERR_STREAM_DESTROYED',
     });
 }
 
@@ -361,44 +332,26 @@ Writable.prototype.end = function end(
         this.write(chunk, typeof encoding === 'string' ? encoding : undefined);
     }
 
+    if (state.corked) {
+        state.corked = 1;
+        this.uncork();
+    }
+
     if (!err && !this.errored && !state.ended) {
         state.ended = true;
         this.writableEnded = true;
-
-        // Node hands the end callback an explicit `null` on the success path.
-        // Registering it here (rather than on 'finish') is what lets an error or
-        // a destroy settle it — a stream that fails never emits 'finish', so a
-        // 'finish'-only arm parks the callback forever.
-        if (endCallback) state.endCallbacks.push(endCallback);
-
-        // Node: `.end()` fully uncorks regardless of nesting depth. Without this a
-        // corked stream drops its buffer and never emits 'finish', so finished()
-        // and pipeline() on it hang forever.
-        if (state.corked) {
-            state.corked = 1;
-            this.uncork();
-        }
-
-        /* A destroyed stream never emits 'finish' (node's needFinish() requires
-         * !destroyed), so the callback armed above is deliberately left parked
-         * rather than settled. */
+        this.writableNeedDrain = false;
         if (!state.destroyed && !state.writing && state.buffer.length === 0) {
             this._doFinal();
         }
-
-        return this;
-    }
-
-    if (!err) {
+    } else if (!err) {
         if (state.finished) err = createAlreadyFinishedError();
-        else if (state.destroyed) err = createEndAfterDestroyError();
+        else if (state.destroyed) err = createDestroyedError('end');
     }
 
     if (endCallback) {
-        /* No error and still draining: node waits for 'finish' and reports
-         * success (measured — a second end() over a slow write settles with
-         * null once the first one completes). */
-        if (err) deferTick(() => endCallback(err));
+        const failure = err ?? this.errored;
+        if (failure) deferTick(() => endCallback(failure));
         else state.endCallbacks.push(endCallback);
     }
 
@@ -430,16 +383,7 @@ Writable.prototype.destroy = function destroy(this: Writable, error?: Error | nu
     this.destroyed = true;
     this.writableAborted = !this.writableFinished;
     this.writable = false;
-    if (error) this.errored = error;
-    /* A pending end callback must be settled by the teardown, with the destroy
-     * error when there is one. It used to be armed on 'finish', which a
-     * destroyed stream never emits: node reports error>close>endcb:<err>, while
-     * this reported endcb:null (a false success) or nothing at all. */
-    const hadEndCallbacks = state.endCallbacks.length > 0;
-    const settleError = error ?? createEndAfterDestroyError();
-    runStreamDestroy(this, error, [state], hadEndCallbacks
-        ? () => settleEndCallbacks(this, settleError)
-        : undefined);
+    runStreamDestroy(this, error, [state]);
     return this;
 };
 

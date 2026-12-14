@@ -267,7 +267,6 @@ Readable.prototype.destroy = function destroy(this: Readable, error?: Error | nu
     state.destroyed = true;
     this.destroyed = true;
     this.readableAborted = !this.readableEnded;
-    if (error) this.errored = error;
     this.readable = false;
     runStreamDestroy(this, error, [state]);
     return this;
@@ -296,6 +295,7 @@ async function* iterateReadable(stream: ReadableBase, destroyOnReturn: boolean) 
     };
     const onClose = () => {
         closed = true;
+        failure ??= stream.errored;
         notify();
     };
     stream.on('error', onError);
