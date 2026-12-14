@@ -2,10 +2,13 @@ import { DOMException } from "./events";
 import { errMsg } from "../utils/error";
 import { derivePbkdf2 } from "../utils/pbkdf2";
 import { encodeEcdsaDer } from "../utils/ecdsa";
+import { arrayBufferViewBytes } from "../utils/array-buffer";
 
 const crypto = import.meta.use('crypto');
 const algo = import.meta.use('algorithm');
 const engine = import.meta.use('engine');
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer')!.get!;
+const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer')!.get!;
 
 type BufferSource = ArrayBuffer | ArrayBufferView;
 type HashAlgorithmIdentifier = AlgorithmIdentifier | string;
@@ -126,6 +129,14 @@ interface Pbkdf2Params extends Algorithm {
 
 interface EcdhKeyDeriveParams extends Algorithm {
     public: CryptoKey;
+}
+
+function validateBufferSource(value: unknown): asserts value is BufferSource {
+    if (engine.isArrayBuffer(value)) return;
+    const getBuffer = engine.isDataView(value) ? dataViewBuffer : typedArrayBuffer;
+    if (!ArrayBuffer.isView(value) || !engine.isArrayBuffer(getBuffer.call(value))) {
+        throw new TypeError('Expected a non-shared BufferSource');
+    }
 }
 
 function toArrayBuffer(source: BufferSource): ArrayBuffer {
@@ -334,6 +345,7 @@ const ALGORITHM_USAGES: Record<string, KeyUsage[]> = {
     'RSASSA-PKCS1-V1_5': ['sign', 'verify'],
     'RSA-PSS': ['sign', 'verify'],
     'RSA-OAEP': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'],
+    'ED25519': ['sign', 'verify'],
     'ECDSA': ['sign', 'verify'],
     'ECDH': ['deriveKey', 'deriveBits'],
 };
@@ -481,6 +493,16 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         // the public half of an ECDSA key generated with ['sign'] is empty.
         validateKeyUsages(alg.name, keyUsages, true, 'creating a key');
 
+        if (alg.name === 'ED25519') {
+            if (!keyUsages.includes('sign')) throw new DOMException('Usages cannot be empty when creating a key.', 'SyntaxError');
+            const pair = runOperation(() => crypto.generateEd25519Key(), 'Ed25519 key generation failed');
+            const algorithmObj = { name: 'Ed25519' };
+            return {
+                publicKey: CryptoKeyImpl._create('public', true, algorithmObj, keyUsages.includes('verify') ? ['verify'] : [], pair.publicKey),
+                privateKey: CryptoKeyImpl._create('private', extractable, algorithmObj, ['sign'], pair.privateKey),
+            };
+        }
+
         // RSA algorithms
         if (alg.name === 'RSASSA-PKCS1-V1_5' || alg.name === 'RSA-PSS' || alg.name === 'RSA-OAEP') {
             const params = algorithm as RsaHashedKeyGenParams;
@@ -575,6 +597,12 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         }
 
         const alg = normalizeAlgorithm(algorithm);
+        if (key.algorithm.name.toUpperCase() !== alg.name) throw invalidAccess('Key algorithm does not match the signing algorithm');
+        if (alg.name === 'ED25519') {
+            validateBufferSource(data);
+            if (key.type !== 'private') throw invalidAccess('Ed25519 signing requires a private key');
+            return runOperation(() => crypto.ed25519Sign(keyHandle, data), 'Ed25519 signing failed');
+        }
         const keyImpl = key as CryptoKeyImpl;
         const dataBuffer = toArrayBuffer(data);
 
@@ -634,6 +662,13 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         }
 
         const alg = normalizeAlgorithm(algorithm);
+        if (key.algorithm.name.toUpperCase() !== alg.name) throw invalidAccess('Key algorithm does not match the verification algorithm');
+        if (alg.name === 'ED25519') {
+            validateBufferSource(signature);
+            validateBufferSource(data);
+            if (key.type !== 'public') throw invalidAccess('Ed25519 verification requires a public key');
+            return runOperation(() => crypto.ed25519Verify(keyHandle, data, signature), 'Ed25519 verification failed');
+        }
         const keyImpl = key as CryptoKeyImpl;
         const signatureBuffer = toArrayBuffer(signature);
         const dataBuffer = toArrayBuffer(data);
@@ -870,6 +905,16 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
     ): Promise<CryptoKey> {
         const alg = normalizeAlgorithm(algorithm);
 
+        if (alg.name === 'ED25519') {
+            if (format !== 'raw') throw new DOMException(`Unsupported Ed25519 import format: ${format}`, 'NotSupportedError');
+            validateBufferSource(keyData);
+            validateKeyUsages(alg.name, keyUsages, false);
+            if (keyUsages.includes('sign')) throw new DOMException('Unsupported key usage for Ed25519 public key', 'SyntaxError');
+            const bytes = ArrayBuffer.isView(keyData) ? arrayBufferViewBytes(keyData) : new Uint8Array(keyData);
+            if (bytes.byteLength !== 32) throw new DOMException('Invalid Ed25519 public key length', 'DataError');
+            return CryptoKeyImpl._create('public', extractable, { name: 'Ed25519' }, keyUsages.length ? ['verify'] : [], bytes.slice().buffer);
+        }
+
         if (format === 'raw') {
             const keyBuffer = toArrayBuffer(keyData as BufferSource);
             validateKeyUsages(alg.name, keyUsages, true);
@@ -969,6 +1014,11 @@ class SubtleCrypto implements RuntimeSubtleCrypto {
         }
 
         const keyImpl = key as CryptoKeyImpl;
+
+        if (key.algorithm.name === 'Ed25519') {
+            if (format === 'raw' && key.type === 'public') return keyHandle.slice(0);
+            throw new DOMException(`Unsupported Ed25519 ${key.type} key export format: ${format}`, 'NotSupportedError');
+        }
 
         if (format === 'raw') {
             if (key.type !== 'secret') {
