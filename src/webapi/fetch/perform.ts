@@ -1,14 +1,15 @@
 import { Headers } from "../headers";
 import pkg from "../../../package.json";
 import { getFetchHook, getUserAgentOverride, getExtraHTTPHeaders, getFetchInterceptHook, captureUserNetworkCallFrames, getCurlInitHook, invokeNetworkHookQuietly, type NetworkCallFrame, type InterceptResult } from "../../utils/network-hooks";
-import { acquireHttpClientPool, type HttpClient, type HttpClientLease } from "./http-client";
-import { getRequestClient, Request } from "./request";
+import { acquireHttpClientPool, clientProxy, type HttpClient, type HttpClientLease } from "./http-client";
+import { systemCaBundle } from '../../utils/ca-certs';
+import { getRequestClient, getRequestUploadStream, normalizeRequestMethod, Request } from "./request";
 import { Response, setResponseMetadata } from "./response";
-import { abortCurlQuietly, abortError, attachCurlDebugTrace, buildConnectionInfo, compressionAcceptEncoding, curlMod, engine, getCurlPool, headerPairsToHeaders, isCurlTimeoutError, isNullBodyStatus, maxPendingBodyBytes, parseHeaders, prepareRequestBody, streamHighWaterMark, throwIfAborted, timeoutError, toCurlBody, truncateHookPostData } from "./helpers";
+import { abortCurlQuietly, abortError, attachCurlDebugTrace, buildConnectionInfo, compressionAcceptEncoding, curlMod, engine, getCurlPool, headerPairsToHeaders, isCurlTimeoutError, isNullBodyStatus, markRequestBodyUsed, maxPendingBodyBytes, parseHeaders, prepareRequestBody, streamHighWaterMark, throwIfAborted, timeoutError, toCurlBody, truncateHookPostData } from "./helpers";
 import { isLocalFetchProtocol, loadLocalProtocol } from "./protocols";
+import { assertWorkerPermission } from '../../deno/worker-permissions';
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
-type CurlProxyType = NonNullable<Parameters<CModuleCURL.CURL['setProxy']>[1]>;
 type FetchStreamController = ReadableStreamDefaultController<Uint8Array> & {
     _backpressured?: boolean;
     _onEnqueueCallback?: (() => void) | null;
@@ -16,21 +17,10 @@ type FetchStreamController = ReadableStreamDefaultController<Uint8Array> & {
 };
 type BodyTerminal = { type: 'close' } | { type: 'error'; error: unknown };
 
-const CURL_PROXY_TYPES = new Set<string>(['http', 'https', 'socks4', 'socks4a', 'socks5', 'socks5h']);
 const { version } = pkg as { version: string };
 
 let _fetchIdCounter = 0;
 function newRequestId(): string { return `fetch-${++_fetchIdCounter}`; }
-
-function isCurlProxyType(value: string): value is CurlProxyType {
-    return CURL_PROXY_TYPES.has(value);
-}
-
-function getCurlProxyType(protocol: string): CurlProxyType {
-    const value = protocol.endsWith(':') ? protocol.slice(0, -1) : protocol;
-    if (isCurlProxyType(value)) return value;
-    throw new Error(`Unsupported proxy protocol: ${protocol}`);
-}
 
 function isFollowedRedirect(status: number, headerPairs: Array<[string, string]>): boolean {
     if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) return false;
@@ -64,35 +54,24 @@ function readFinalUrl(curl: CModuleCURL.CURL, fallback: string): string {
     }
 }
 
-function clearCurlProxy(curl: CModuleCURL.CURL): void {
-    curl.setOpt(curlMod.CURLOPT_PROXY, null);
-    curl.setOpt(curlMod.CURLOPT_PROXYTYPE, curlMod.CURLPROXY_HTTP);
-    curl.setOpt(curlMod.CURLOPT_PROXYUSERNAME, null);
-    curl.setOpt(curlMod.CURLOPT_PROXYPASSWORD, null);
-    curl.setOpt(curlMod.CURLOPT_NOPROXY, null);
-}
-
-/** Apply Deno.HttpClient proxy + mTLS settings without touching the filesystem. */
-function applyClientToCurl(curl: CModuleCURL.CURL, client: HttpClient, url: URL): void {
+function applyClientToCurl(curl: CModuleCURL.CURL, client: HttpClient): void {
     const opts = client.options;
     curl.setHTTPVersion(opts.http2 === false ? '1.1' : '2TLS');
-    const proxy = opts.proxy;
-    if (proxy) {
-        clearCurlProxy(curl);
-        const proxyUrl = client.shouldUseProxy(url) ? client.getProxyUrl() : null;
-        if (proxyUrl) {
-            curl.setProxy(proxyUrl.href, getCurlProxyType(proxyUrl.protocol));
-            if (proxy.basicAuth) {
-                curl.setOpt(curlMod.CURLOPT_PROXYUSERNAME, proxy.basicAuth.username);
-                curl.setOpt(curlMod.CURLOPT_PROXYPASSWORD, proxy.basicAuth.password);
-            }
-        }
-    }
+    const proxy = client[clientProxy];
+    // Empty strings disable libcurl's independent environment lookup. Null restores it.
+    curl.setOpt(curlMod.CURLOPT_NOPROXY, '');
+    curl.setOpt(curlMod.CURLOPT_PROXYUSERNAME, proxy?.user ?? null);
+    curl.setOpt(curlMod.CURLOPT_PROXYPASSWORD, proxy?.pass ?? null);
+    if (proxy) curl.setProxy(proxy.url, proxy.type);
+    else curl.setOpt(curlMod.CURLOPT_PROXY, '');
+    if (opts.poolMaxIdlePerHost === 0) curl.setOpt(curlMod.CURLOPT_FORBID_REUSE, 1);
 
     if (opts.caCerts?.length) {
         const option = curlMod.CURLOPT_CAINFO_BLOB;
         if (typeof option !== 'number') throw new Error('custom CA certificates require libcurl with CAINFO_BLOB support');
-        curl.setOpt(option, engine.encodeString(opts.caCerts.join('\n')));
+        const bundle = engine.encodeString(systemCaBundle(opts.caCerts)!);
+        curl.setOpt(option, bundle);
+        if (proxy?.type === 'https') curl.setOpt(curlMod.CURLOPT_PROXY_CAINFO_BLOB, bundle);
     }
     if (opts.cert) {
         const option = curlMod.CURLOPT_SSLCERT_BLOB;
@@ -104,6 +83,56 @@ function applyClientToCurl(curl: CModuleCURL.CURL, client: HttpClient, url: URL)
         if (typeof option !== 'number') throw new Error('client keys require libcurl with SSLKEY_BLOB support');
         curl.setOpt(option, engine.encodeString(opts.key));
     }
+}
+
+function prepareUpload(curl: CModuleCURL.CURL, stream: ReadableStream<Uint8Array>, fail: (error: unknown) => void) {
+    const reader = stream.getReader();
+    let chunk: Uint8Array | null | undefined;
+    let pulling = true;
+    let stopped = false;
+    const stop = (reason?: unknown) => {
+        if (stopped) return;
+        stopped = true;
+        if (chunk !== null) void reader.cancel(reason).catch(() => {});
+        reader.releaseLock();
+        chunk = null;
+    };
+    const pull = async () => {
+        try {
+            while (!stopped) {
+                const { done, value } = await reader.read();
+                if (stopped) return;
+                if (done) chunk = null;
+                else {
+                    if (!(value instanceof Uint8Array)) throw new TypeError('Request body stream chunks must be Uint8Array values');
+                    if (!value.length) continue;
+                    chunk = value;
+                }
+                pulling = false;
+                curl.resumeSend();
+                if (done) stop();
+                return;
+            }
+        } catch (error) {
+            if (stopped) return;
+            stop(error);
+            fail(error);
+        }
+    };
+    const start = () => {
+        curl.setUploadStream(capacity => {
+            if (chunk === undefined && !pulling) {
+                pulling = true;
+                queueMicrotask(pull);
+            }
+            if (chunk == null) return chunk;
+            const result = chunk.length > capacity ? chunk.subarray(0, capacity) : chunk;
+            chunk = chunk.length > capacity ? chunk.subarray(capacity) : undefined;
+            return result;
+        });
+        queueMicrotask(pull);
+    };
+    return { start, stop };
 }
 
 const CURL_INTERNAL_HEADERS = [
@@ -125,6 +154,7 @@ export async function performFetch(request: Request, url: URL): Promise<Response
     throwIfAborted(request.signal);
     const client = getRequestClient(request);
     if (isLocalFetchProtocol(url.protocol)) {
+        if (url.protocol === 'file:') assertWorkerPermission('read');
         client?.assertOpen();
         const localResponse = (await loadLocalProtocol(url, request.url))!;
         const response = new Response(localResponse.body, {
@@ -136,6 +166,7 @@ export async function performFetch(request: Request, url: URL): Promise<Response
         return response;
     }
 
+    assertWorkerPermission('net');
     // Admit the request before body preparation yields to user code.
     const lease = client?.[acquireHttpClientPool]();
     try {
@@ -147,7 +178,10 @@ export async function performFetch(request: Request, url: URL): Promise<Response
 }
 
 async function performCurlFetch(request: Request, url: URL, client?: HttpClient, lease?: HttpClientLease): Promise<Response> {
-    const body = await prepareRequestBody(request);
+    const uploadStream = getRequestUploadStream(request);
+    let body: globalThis.Uint8Array | null = uploadStream ? null : await prepareRequestBody(request);
+    let requestMethod = request.method;
+    if (uploadStream) request[markRequestBodyUsed]();
     throwIfAborted(request.signal);
 
     const curl = new curlMod.CURL(lease?.pool ?? getCurlPool());
@@ -155,7 +189,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
     // A Deno.HttpClient is applied to curl rather than reimplementing HTTP on a raw socket.
     const configureRequestNetwork = (target: URL) => {
         getCurlInitHook()?.(curl, target);
-        if (client) applyClientToCurl(curl, client, target);
+        if (client) applyClientToCurl(curl, client);
     };
     const abortCurl = () => {
         abortCurlQuietly(curl);
@@ -202,9 +236,8 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
             objHeaders[k] = v;
         }
     }
-    curl.setUrl(url.href)
-        .setMethod(request.method)
-        .setHeaders(objHeaders);
+    if (uploadStream && !finalHeaders.has('expect')) objHeaders.expect = '';
+    curl.setUrl(url.href).setHeaders(objHeaders);
     configureRequestNetwork(url);
     curl.setOpt(curlMod.CURLOPT_AUTOREFERER, 1);  // update Referer to the Location URL on each redirect hop
     curl.setAcceptEncoding(acceptEncoding);
@@ -218,17 +251,19 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         curl.setMaxRedirects(20);
     }
 
-    if (body && body.length > 0) {
-        curl.setBody(toCurlBody(body));
-    }
-
     const headersDone = Promise.withResolvers<{ status: number; headers: Array<[string, string]> }>();
+    let upload = uploadStream ? prepareUpload(curl, uploadStream, error => {
+        headersDone.reject(error);
+        errorBody(error);
+        abortCurl();
+    }) : undefined;
     let performStarted = false;
     let cancelInterception: ((reason: unknown) => void) | null = null;
     let abortHandler: (() => void) | null = null;
     if (request.signal) {
         abortHandler = () => {
             const err = abortError(request.signal);
+            upload?.stop(err);
             const cancel = cancelInterception;
             if (cancel) {
                 cancel(err);
@@ -242,6 +277,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
             abortCurl();
         };
         if (request.signal.aborted) {
+            upload?.stop(abortError(request.signal));
             abortCurl();
             throw abortError(request.signal);
         }
@@ -372,8 +408,9 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
     };
 
     // An interceptor can settle the fetch before perform() takes over cleanup.
-    const cleanupBeforePerform = () => {
+    const cleanupBeforePerform = (reason?: unknown) => {
         cancelInterception = null;
+        upload?.stop(reason);
         removeAbortHandler();
         pendingBodyChunks.length = 0;
         pendingBodySize = 0;
@@ -383,7 +420,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         if (!request.signal?.aborted) return;
         const error = abortError(request.signal);
         cancelInterception?.(error);
-        cleanupBeforePerform();
+        cleanupBeforePerform(error);
         throw error;
     };
 
@@ -403,6 +440,15 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         // headersDone should only see the FINAL response.
         if (isRedirectStatus && followingRedirects) {
             try {
+                if (upload) {
+                    if (status !== 303) throw new TypeError('Cannot replay a streaming request body after a redirect');
+                    queueMicrotask(upload.stop);
+                    upload = undefined;
+                }
+                if (status === 303 && requestMethod !== 'GET' && requestMethod !== 'HEAD') {
+                    curl.setOpt(curlMod.CURLOPT_CUSTOMREQUEST, null);
+                    requestMethod = 'GET';
+                }
                 // Deno admits the next hop when headers arrive, before draining this body.
                 client?.assertOpen();
             } catch (error) {
@@ -496,8 +542,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
             if (outcome.type === 'error') throw outcome.error;
             result = outcome.value;
         } catch (error) {
-            cancelInterception = null;
-            cleanupBeforePerform();
+            cleanupBeforePerform(error);
             throw error;
         }
         if (result) {
@@ -511,10 +556,9 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
             }
             if (result.action === 'fail') {
                 throwIfAbortedBeforePerform();
-                cancelInterception = null;
-                removeAbortHandler();
-                abortCurl();
-                throw new TypeError(`Request blocked: ${result.reason}`);
+                const error = new TypeError(`Request blocked: ${result.reason}`);
+                cleanupBeforePerform(error);
+                throw error;
             }
             // action === 'continue': apply modifications to the already-configured curl handle
             try {
@@ -522,11 +566,16 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
                     curl.setUrl(result.url);
                     configureRequestNetwork(new URL(result.url, url));
                 }
-                if (result.method) curl.setMethod(result.method);
+                if (result.method) requestMethod = normalizeRequestMethod(result.method);
                 if (result.headers) curl.setHeaders(result.headers);
-                if (result.postData) curl.setBody(toCurlBody(result.postData));
+                const discardBody = requestMethod === 'GET' || requestMethod === 'HEAD';
+                if (discardBody || result.postData) {
+                    body = discardBody ? null : result.postData!;
+                    upload?.stop();
+                    upload = undefined;
+                }
             } catch (error) {
-                cleanupBeforePerform();
+                cleanupBeforePerform(error);
                 throw error;
             }
         }
@@ -538,7 +587,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
     if (netHook) {
         invokeNetworkHookQuietly(() => {
             netHook.onRequest?.({
-                requestId, url: url.href, method: request.method,
+                requestId, url: url.href, method: requestMethod,
                 headers: objHeaders, postData: truncateHookPostData(body ?? null), callFrames: reqCallFrames, resourceType: 'Fetch', timestamp: reqStartTime
             });
         });
@@ -548,6 +597,13 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
     let performPromise: Promise<unknown>;
     try {
         throwIfAbortedBeforePerform();
+        curl.setMethod(requestMethod);
+        if (upload) upload.start();
+        else if (body?.length) curl.setBody(toCurlBody(body));
+        else if (body || requestMethod === 'POST' || requestMethod === 'PUT') curl.setBody('');
+        if (followingRedirects && requestMethod !== 'POST' && (body || requestMethod === 'PUT')) {
+            curl.setOpt(curlMod.CURLOPT_POSTREDIR, curlMod.CURL_REDIR_POST_301 | curlMod.CURL_REDIR_POST_302);
+        }
         performStarted = true;
         performPromise = curl.perform().then(
             () => {
@@ -561,6 +617,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
             },
             (err: Error) => {
                 const fetchErr = redirectError ?? (isCurlTimeoutError(err) ? timeoutError() : err);
+                upload?.stop(fetchErr);
                 headersDone.reject(fetchErr);
                 errorBody(fetchErr);
                 if (netHook) {
@@ -573,13 +630,14 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         ).finally(() => {
             curlRecvPaused = false;
             try {
+                upload?.stop();
                 removeAbortHandler();
             } finally {
                 lease?.release();
             }
         });
     } catch (error) {
-        cleanupBeforePerform();
+        cleanupBeforePerform(error);
         throw error;
     }
 
@@ -597,7 +655,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
 
         // highWaterMark scaled to available RAM via memory-tier (16 KB – 256 KB).
         // ByteLengthQueuingStrategy counts actual byte sizes of Uint8Array chunks.
-        const bodyStream = isNullBodyStatus(status) || request.method === 'HEAD' ? null : new ReadableStream<Uint8Array>({
+        const bodyStream = isNullBodyStatus(status) || requestMethod === 'HEAD' ? null : new ReadableStream<Uint8Array>({
             start: startBody,
             pull() {
                 flushPendingBodyChunks();
@@ -637,10 +695,18 @@ export async function fetchAsync(input: unknown, init?: RequestInit, initiatorCa
         init,
     );
     request.setInitiatorCallFrames(initiatorCallFrames);
-    throwIfAborted(request.signal);
-    const url = new URL(request.url);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:' && !isLocalFetchProtocol(url.protocol)) throw new TypeError(`Unsupported protocol: ${url.protocol}`);
-    return performFetch(request, url);
+    try {
+        throwIfAborted(request.signal);
+        const url = new URL(request.url);
+        if (url.protocol !== 'http:' && url.protocol !== 'https:' && !isLocalFetchProtocol(url.protocol)) throw new TypeError(`Unsupported protocol: ${url.protocol}`);
+        return await performFetch(request, url);
+    } catch (error) {
+        try {
+            const body = request.body;
+            if (body && !body.locked) void body.cancel(error).catch(() => {});
+        } catch {}
+        throw error;
+    }
 }
 
 export function fetch(input: unknown, init?: RequestInit): Promise<Response> {

@@ -29,6 +29,7 @@ interface RequestState {
     signal: AbortSignal;
     client?: HttpClient;
     bodySource: RequestBodySource;
+    replayableBody: boolean;
     bodyBuffer: Uint8Array | null;
     initiatorCallFrames?: NetworkCallFrame[];
     formDataBoundary?: string;
@@ -38,7 +39,7 @@ function isMethodTokenCode(code: number): boolean {
     return code > 0x20 && code < 0x7f && METHOD_SEPARATORS.indexOf(String.fromCharCode(code)) === -1;
 }
 
-function normalizeRequestMethod(value: unknown): string {
+export function normalizeRequestMethod(value: unknown): string {
     const method = String(value);
     if (method.length === 0) throw new TypeError(`'${method}' is not a valid HTTP method`);
     for (let i = 0; i < method.length; i++) {
@@ -60,6 +61,27 @@ function requestInitMethod(init: RequestInit | undefined, fallback: string): str
 
 function followSignal(source: AbortSignal | null | undefined): AbortSignal {
     return source ? AbortSignal.any([source]) : new AbortController().signal;
+}
+
+function transferBody(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+    const reader = stream.getReader();
+    return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+            try {
+                const { done, value } = await reader.read();
+                if (!done) return controller.enqueue(value);
+                controller.close();
+            } catch (error) {
+                controller.error(error);
+            }
+            reader.releaseLock();
+        },
+        cancel(reason) {
+            const pending = reader.cancel(reason);
+            reader.releaseLock();
+            return pending;
+        },
+    }, { highWaterMark: 0 });
 }
 
 /**
@@ -105,6 +127,14 @@ export class Request implements globalThis.Request {
         if (client != null && !HttpClient.isHttpClient(client)) {
             throw new TypeError("Failed to construct 'Request': Argument 2 `client` must be a Deno.HttpClient");
         }
+        const body = init?.body;
+        const duplex = (init as (RequestInit & { duplex?: unknown }) | undefined)?.duplex;
+        if (duplex !== undefined && duplex !== 'half') {
+            throw new TypeError(`${String(duplex)} is not an accepted duplex value; expected "half"`);
+        }
+        if (duplex === undefined && !isReadableStreamLike(body) && isBodyIterable(body)) {
+            throw new TypeError('RequestInit: duplex option is required when sending a body.');
+        }
         const state: RequestState = {
             url: '',
             method: 'GET',
@@ -121,7 +151,8 @@ export class Request implements globalThis.Request {
             referrerPolicy: '',
             signal: new AbortController().signal,
             client: client === undefined ? base?.[requestState].client : client ?? undefined,
-            bodySource: null,
+            bodySource: body ?? null,
+            replayableBody: body instanceof Blob || body instanceof FormData,
             bodyBuffer: null,
         };
         Object.defineProperty(this, requestState, { value: state });
@@ -131,33 +162,10 @@ export class Request implements globalThis.Request {
             const headers = init?.headers;
             // init.headers fully replaces input.headers per spec
             state.headers = headers !== undefined ? new Headers(headers) : new Headers(input.headers);
-            if ((init?.body === undefined || init?.body === null) && input.body && !input.bodyUsed) {
-                assertBodyStreamUsable(input.body);
-                const inputState = input[requestState];
-                if (inputState.bodyBuffer !== null) {
-                    state.bodyBuffer = inputState.bodyBuffer;
-                    state.bodySource = inputState.bodyBuffer;
-                } else {
-                    const [original, clone] = input.body.tee();
-                    inputState.body = original;
-                    inputState.bodySource = original;
-                    state.bodySource = clone;
-                }
-            } else if ((init?.body === undefined || init?.body === null) && input.bodyUsed) {
-                throw new TypeError('Cannot construct a Request with a Request object that has already been used.');
-            }
         } else {
             state.url = input instanceof URL ? input.href : parseRequestUrl(String(input));
             state.method = requestInitMethod(init, 'GET');
             state.headers = new Headers(init?.headers);
-        }
-        if (init?.body !== undefined && init?.body !== null) state.bodySource = init.body;
-        const explicitDuplex = (init as (RequestInit & { duplex?: unknown }) | undefined)?.duplex;
-        if (explicitDuplex !== undefined && explicitDuplex !== 'half') {
-            throw new TypeError(`${String(explicitDuplex)} is not an accepted duplex value; expected "half"`);
-        }
-        if ((isReadableStreamLike(init?.body) || isBodyIterable(init?.body)) && explicitDuplex !== 'half') {
-            throw new TypeError('RequestInit: duplex option is required when sending a body.');
         }
         state.cache = init?.cache || base?.cache || 'default';
         state.credentials = init?.credentials || base?.credentials || 'same-origin';
@@ -168,17 +176,24 @@ export class Request implements globalThis.Request {
         state.referrer = init?.referrer || base?.referrer || 'about:client';
         state.referrerPolicy = init?.referrerPolicy || base?.referrerPolicy || '';
         state.signal = followSignal(init?.signal ?? base?.signal);
+        const inherited = body == null ? base?.[requestState] : undefined;
+        if ((state.method === 'GET' || state.method === 'HEAD') && (body != null || inherited?.body)) {
+            throw new TypeError(`Request with ${state.method} method cannot have body`);
+        }
+        if (base && inherited?.body) {
+            if (base.bodyUsed) throw new TypeError('Cannot construct a Request with a Request object that has already been used.');
+            base[markRequestBodyUsed]();
+            state.replayableBody = inherited.replayableBody || inherited.bodyBuffer !== null;
+            state.bodySource = state.body = transferBody(inherited.body);
+            return;
+        }
         const inferredType = bodyContentType(state.bodySource);
         if (inferredType && !state.headers.has('content-type')) state.headers.set('content-type', inferredType);
-        if (state.bodyBuffer == null) {
-            const directBody = serializeBody(state.bodySource);
-            if (directBody !== null) state.bodyBuffer = directBody;
-        }
+        state.bodyBuffer = serializeBody(state.bodySource);
         if (state.bodySource instanceof FormData) {
             state.formDataBoundary = ensureFormDataContentType(state.headers);
         }
         state.body = state.bodySource !== null ? this.createBodyStream() : null;
-        if (['GET', 'HEAD'].includes(state.method) && state.body) throw new TypeError(`Request with ${state.method} method cannot have body`);
     }
 
     private createBodyStream(): ReadableStream<Uint8Array> {
@@ -215,8 +230,8 @@ export class Request implements globalThis.Request {
             referrer: this.referrer,
             referrerPolicy: this.referrerPolicy,
             signal: this.signal,
-            duplex: 'half',
-        } as RequestInit & { duplex: 'half' });
+        });
+        cloned[requestState].replayableBody = state.replayableBody;
         cloned[requestState].client = state.client;
         cloned[requestState].initiatorCallFrames = state.initiatorCallFrames;
         return cloned;
@@ -281,4 +296,10 @@ export class Request implements globalThis.Request {
 
 export function getRequestClient(request: Request): HttpClient | undefined {
     return request[requestState].client;
+}
+
+export function getRequestUploadStream(request: Request): ReadableStream<Uint8Array> | null {
+    const { body, bodyBuffer, replayableBody } = request[requestState];
+    if (!body || bodyBuffer || replayableBody) return null;
+    return body;
 }

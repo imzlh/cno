@@ -1,3 +1,5 @@
+import { workerPermissionsDenied } from './worker-permissions';
+
 const permissionToken = Symbol('Deno.permission');
 const permissionNames = new Set(['run', 'read', 'write', 'net', 'env', 'sys', 'ffi', 'import']);
 const sysKinds = new Set([
@@ -72,8 +74,9 @@ function descriptorKey(desc: unknown): string {
 
 class PermissionStatus extends EventTarget implements Deno.PermissionStatus {
     public onchange: ((this: Deno.PermissionStatus, ev: Event) => unknown) | null = null;
-    public state: Deno.PermissionState = 'granted';
-    public partial: boolean = false;
+
+    get state(): Deno.PermissionState { return workerPermissionsDenied ? 'denied' : 'granted'; }
+    get partial(): boolean { return false; }
 
     constructor(token: symbol | undefined = undefined) {
         if (token !== permissionToken) throw new TypeError('Illegal constructor');
@@ -98,10 +101,6 @@ class Permissions implements Deno.Permissions {
         if (token !== permissionToken) throw new TypeError('Illegal constructor');
     }
 
-    /** descriptor → status identity cache. Statuses stay 'granted' forever and
-     *  never emit change events, but callers rely on the same descriptor
-     *  resolving to the same PermissionStatus object; the FIFO bound keeps the
-     *  otherwise unbounded descriptor-key space capped. */
     #statuses = new Map<string, PermissionStatus>();
 
     #status(desc: Deno.PermissionDescriptor): Deno.PermissionStatus {

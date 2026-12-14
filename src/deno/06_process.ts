@@ -9,6 +9,7 @@ import { matchesErrnoCode } from "../utils/errno";
 import { ReadableStream } from "../webapi/streams";
 import { closeStreamQuietly, useWritable } from "./utils/pipe-streams";
 import { errors } from "./01_errors";
+import { assertWorkerPermission } from './worker-permissions';
 
 const os = import.meta.use('os');
 const fs = import.meta.use('fs');
@@ -374,6 +375,7 @@ function nativeSpawnOptions(cwd: string | undefined, options?: Deno.CommandOptio
 }
 
 function spawn(path: string, args: string[], options?: Deno.CommandOptions): CModuleProcess.ChildProcess {
+    assertWorkerPermission('run');
     const cwd = options?.cwd ? commandCwd(options.cwd) : undefined;
     ensureCommandPath(path, cwd);
     const child = proc.spawn([path, ...args], nativeSpawnOptions(cwd, options));
@@ -401,6 +403,7 @@ function wrapSpawnErr(e: unknown, path: string): unknown {
 }
 
 function spawnSync(path: string, args: string[], options?: Deno.CommandOptions): CModuleProcess.SpawnSyncResult {
+    assertWorkerPermission('run');
     const cwd = options?.cwd ? commandCwd(options.cwd) : undefined;
     ensureCommandPath(path, cwd);
     try {

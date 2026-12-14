@@ -7,6 +7,7 @@
 import { HttpResponseParser } from "@cnojs/http/h1";
 import { type ISocket } from "@cnojs/http/socket";
 import { Headers } from "./headers";
+import { clientConnector, HttpClient } from './fetch/http-client';
 import { assert } from "../utils/assert";
 import { buildRequest, connectHttp, readHeaders } from "../utils/http";
 import { arrayBufferBackedBytes, bytesToArrayBuffer, concatChunks, toOwnedBytes, sanitizeSurrogates } from "../utils/bytes";
@@ -20,6 +21,7 @@ const crypto = import.meta.use('crypto');
 const timers = import.meta.use('timers');
 const textMod = import.meta.use('text');
 const failWebSocket = Symbol('cno.failWebSocket');
+export const closeServerWebSocket = Symbol('cno.server.closeWebSocket');
 
 /** RFC 6455 requires invalid UTF-8 to fail the connection with status 1007.
  *  Kept separate from non-fatal decoders: different options must not share. */
@@ -180,6 +182,12 @@ export interface ServerWebSocketMeta {
 export interface ServerWebSocketConnection {
     socket: IWSSocket;
     metadata?: ServerWebSocketMeta;
+}
+
+interface WebSocketOptions {
+    protocols?: string | string[];
+    headers?: HeadersInit;
+    client?: HttpClient;
 }
 
 interface WebSocketFrame { fin: boolean; opcode: OpCode; payload: Uint8Array; }
@@ -383,6 +391,14 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         this.handleConnectionFailure(error);
     }
 
+    [closeServerWebSocket](force: boolean): void {
+        if (force) this.handleClose(WebSocketCloseCode.NO_STATUS, '', true);
+        else {
+            this.initiateClose(WebSocketCloseCode.GOING_AWAY, 'Server shutting down');
+            this.startCloseTimer();
+        }
+    }
+
     private emitOpen(): void {
         const event = new Event('open');
         this.dispatchEvent(event);
@@ -401,17 +417,23 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         }, 0);
     }
 
-    constructor(url: string | URL, protocols?: string | string[]);
+    constructor(url: string | URL, protocols?: string | string[] | WebSocketOptions);
     constructor(connection: Promise<ServerWebSocketConnection>, isServer: true);
-    constructor(urlOrConnection: string | URL | Promise<ServerWebSocketConnection>, protocolsOrIsServer?: string | string[] | true) {
+    constructor(urlOrConnection: string | URL | Promise<ServerWebSocketConnection>, protocolsOrIsServer?: string | string[] | WebSocketOptions | true) {
         super();
         const isServerConnection = protocolsOrIsServer === true && engine.isPromise(urlOrConnection);
         this.isClient = !isServerConnection;
         this.url = isServerConnection ? '' : normalizeClientWebSocketUrl(urlOrConnection as string | URL);
         this.sendQueue = new SendQueue(null, this.isClient, () => this.handleConnectionFailure(new Error('Connection closed')));
         if (!isServerConnection) {
-            this.requestedProtocols = validateProtocols(protocolsOrIsServer);
-            this.connectClient();
+            const options = protocolsOrIsServer && typeof protocolsOrIsServer === 'object' && !(Symbol.iterator in protocolsOrIsServer)
+                ? protocolsOrIsServer : undefined;
+            const client = options?.client;
+            if (client != null && !HttpClient.isHttpClient(client)) {
+                throw new TypeError("Failed to construct 'WebSocket': Argument 2 `client` must be a Deno.HttpClient");
+            }
+            this.requestedProtocols = validateProtocols(options ? options.protocols : protocolsOrIsServer);
+            this.connectClient(client ?? undefined, new Headers(options?.headers));
         } else {
             (urlOrConnection as Promise<ServerWebSocketConnection>).then(({ socket: conn, metadata }) => {
                 if (this._readyState !== WebSocketReadyState.CONNECTING) {
@@ -430,7 +452,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         }
     }
 
-    private async connectClient(): Promise<void> {
+    private async connectClient(client: HttpClient | undefined, headers: Headers): Promise<void> {
         try {
             const url = new URL(this.url);
 
@@ -440,17 +462,18 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
                 this._initiatorCallFrames = captureUserNetworkCallFrames();
             }
 
-            const connection = await connectHttp(url, socket => {
+            const onSocket = (socket: IWSSocket) => {
                 if (this._readyState === WebSocketReadyState.CONNECTING) this.connection = socket;
                 else closeQuietly(socket);
-            });
+            };
+            const connection = client ? await client[clientConnector](url, onSocket) : await connectHttp(url, onSocket);
             if (this._readyState !== WebSocketReadyState.CONNECTING) {
                 closeQuietly(connection.socket);
                 return;
             }
             this.connection = connection.socket;
 
-            await this.sendHandshake(url, connection.requestTarget, connection.proxyAuthorization);
+            await this.sendHandshake(url, headers, connection.requestTarget, connection.proxyAuthorization);
             await this.receiveHandshake();
             if (this._readyState !== WebSocketReadyState.CONNECTING) {
                 closeQuietly(connection.socket);
@@ -466,13 +489,18 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         } catch (err) { this.handleConnectionFailure(toError(err)); }
     }
 
-    private async sendHandshake(url: URL, requestTarget?: string, proxyAuthorization?: string): Promise<void> {
+    private async sendHandshake(url: URL, headers: Headers, requestTarget?: string, proxyAuthorization?: string): Promise<void> {
         assert(this.connection, "Connection is not established");
         this._wsKey = this.generateWebSocketKey();
-        const headers = new Headers({
-            'Upgrade': 'websocket', 'Connection': 'Upgrade',
-            'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': this._wsKey
-        });
+        headers.delete('host');
+        headers.delete('content-length');
+        headers.delete('transfer-encoding');
+        headers.delete('sec-websocket-protocol');
+        headers.delete('sec-websocket-extensions');
+        headers.set('Upgrade', 'websocket');
+        headers.set('Connection', 'Upgrade');
+        headers.set('Sec-WebSocket-Version', '13');
+        headers.set('Sec-WebSocket-Key', this._wsKey);
         if (this.requestedProtocols.length > 0) {
             headers.set('Sec-WebSocket-Protocol', this.requestedProtocols.join(', '));
         }
@@ -842,15 +870,18 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         const payload = new Uint8Array(2 + reasonBytes.length);
         payload[0] = (code >> 8) & 0xFF; payload[1] = code & 0xFF;
         if (reasonBytes.length > 0) payload.set(reasonBytes, 2);
-        this.queueCloseFrame(payload).then(() => {
-            // A timeout means the peer never completed the closing handshake.
-            if (this._readyState === WebSocketReadyState.CLOSING) {
-                this._closeTimer = timers.setTimeout(() => {
-                    this._closeTimer = null;
-                    this.handleConnectionFailure(new Error('WebSocket closing handshake timed out'));
-                }, 1000);
-            }
-        }).catch(() => { this.handleConnectionFailure(new Error('WebSocket close frame could not be sent')); });
+        this.queueCloseFrame(payload).then(
+            () => this.startCloseTimer(),
+            () => this.handleConnectionFailure(new Error('WebSocket close frame could not be sent')),
+        );
+    }
+
+    private startCloseTimer(): void {
+        if (this._readyState !== WebSocketReadyState.CLOSING || this._closeTimer !== null) return;
+        this._closeTimer = timers.setTimeout(() => {
+            this._closeTimer = null;
+            this.handleConnectionFailure(this._failureError ?? new Error('WebSocket closing handshake timed out'));
+        }, 1000);
     }
 
     private queueCloseFrame(payload: Uint8Array): Promise<void> {
@@ -882,10 +913,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             payload[1] = code & 0xff;
             payload.set(reasonBytes, 2);
             const finish = () => this.handleConnectionFailure(failure);
-            this._closeTimer = timers.setTimeout(() => {
-                this._closeTimer = null;
-                finish();
-            }, 1000);
+            this.startCloseTimer();
             // The protocol close code is sent on the wire, but a failed WebSocket
             // connection is exposed to script as the reserved code 1006.
             this.sendFrame(OpCode.CLOSE, payload).then(finish, finish);

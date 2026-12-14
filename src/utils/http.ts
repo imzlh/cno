@@ -31,6 +31,8 @@ export interface TlsOptions {
     rejectUnauthorized?: boolean;
     /** Extra trust roots, PEM. Merged with the platform store, not replacing it. */
     caCerts?: string[];
+    cert?: string;
+    key?: string;
 }
 
 /**
@@ -66,16 +68,15 @@ function isIpLiteral(hostname: string): boolean {
  * chain verification but no name check.
  */
 export function createClientTlsContext(alpn: string[], options?: TlsOptions, servername?: string): CModuleSSL.Context {
-    const effective = options ?? defaultTls;
-    if (effective.rejectUnauthorized === false) {
-        return new ssl.Context({ alpn, mode: 'client' });
-    }
-    const ca = systemCaBundle(effective.caCerts ?? defaultTls.caCerts);
+    const verify = (options?.rejectUnauthorized ?? defaultTls.rejectUnauthorized) !== false;
+    const ca = verify ? systemCaBundle(options?.caCerts ?? defaultTls.caCerts) : undefined;
     return new ssl.Context({
         alpn,
         mode: 'client',
-        verify: true,
-        verifyHostname: !(servername !== undefined && isIpLiteral(servername)),
+        verify,
+        verifyHostname: verify && !(servername !== undefined && isIpLiteral(servername)),
+        cert: options?.cert,
+        key: options?.key,
         ...(ca ? { ca } : {}),
     });
 }

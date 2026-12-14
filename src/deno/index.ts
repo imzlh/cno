@@ -4,6 +4,7 @@ import { toFsPath } from "../utils/path";
 import { wrapFSErr } from "../utils/wrap";
 import { hasErrno } from '../utils/errno';
 import { errors } from "./01_errors";
+import { assertWorkerPermission, workerPermissionsDenied } from './worker-permissions';
 import { defineLazy } from "../utils/lazy-accessor";
 import { getEnv } from "../utils/env";
 import { dispatchLoadEvent, dispatchUnloadEvent } from "../webapi/event-mux-bootstrap";
@@ -132,10 +133,12 @@ function toEnvValue(value: unknown): string {
 }
 
 function setEnv(key: unknown, value: unknown): void {
+    assertWorkerPermission('env');
     os.setenv(toEnvKey(key), toEnvValue(value));
 }
 
 function deleteEnv(key: unknown): void {
+    assertWorkerPermission('env');
     os.unsetenv(toEnvKey(key));
 }
 
@@ -148,6 +151,7 @@ function normalizeSignalName(sig: unknown): string {
 }
 
 function safeGetEnv(env: unknown): string | undefined {
+    assertWorkerPermission('env');
     return getEnv(toEnvKey(env));
 }
 
@@ -430,6 +434,7 @@ Object.defineProperty(globalThis, "Deno", {
             has: (key: string) => safeGetEnv(key) !== undefined,
             delete: deleteEnv,
             toObject() {
+                assertWorkerPermission('env');
                 const env: Record<string, string> = Object.create(null);
                 for (const key of os.envKeys()) try {
                     if (key[0] == '=') continue;    // windows cmd legacy env var
@@ -471,7 +476,7 @@ Object.defineProperty(globalThis, "Deno", {
             return String(mainScriptUrl() ?? '');
         },
         execPath: () => os.exePath,
-        noColor: safeGetEnv("NO_COLOR") ? true : false,
+        noColor: !workerPermissionsDenied && !!getEnv('NO_COLOR'),
         memoryUsage: () => {
             const memory = os.memoryUsage();
             return {

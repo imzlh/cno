@@ -69,6 +69,7 @@ type NativeMessagePipe = CModuleWorker.MessagePipe & {
 type NativeWorkerConstructor = new (userData: unknown, transferList?: unknown[]) => CModuleWorker.Worker;
 type WorkerStdio = PassThrough & NodeJS.ReadableStream;
 type RawWorkerData = {
+    __cts_role?: unknown;
     __node_workerData?: unknown;
     __node_threadId?: unknown;
     __node_threadName?: unknown;
@@ -800,7 +801,7 @@ const rawWorkerData: unknown = wk.workerData;
 const rawWorkerRecord: RawWorkerData = isRecord(rawWorkerData) ? rawWorkerData : {};
 
 function createParentPort(): MessagePort | null {
-    if (!wk.isWorker || !wk.pipe) return null;
+    if (isMainThread || !wk.pipe) return null;
     const pipe = wk.pipe;
     const port = wrapMessagePipe(pipe);
     port.unref();
@@ -812,7 +813,7 @@ function createParentPort(): MessagePort | null {
 }
 
 export const isInternalThread = false;
-export const isMainThread = !wk.isWorker;
+export const isMainThread = !wk.isWorker || rawWorkerRecord.__cts_role === 'web';
 export const parentPort: MessagePort | null = createParentPort();
 export const threadId = Number(rawWorkerRecord.__node_threadId ?? 0);
 export const threadName = typeof rawWorkerRecord.__node_threadName === 'string' ? rawWorkerRecord.__node_threadName : null;

@@ -19,6 +19,7 @@ import {
     handleWorkerBroadcastControl,
 } from './broadcast-channel';
 import { resolveObjectURLBytes } from './object-url';
+import { assertWorkerPermission } from '../deno/worker-permissions';
 import {
     createPipeRefLease,
     type PipeRefLease,
@@ -29,6 +30,7 @@ const crypto = import.meta.use('crypto');
 const os = import.meta.use('os');
 const timers = import.meta.use('timers');
 const error = import.meta.use('error');
+const evbus = import.meta.use('evbus');
 
 const PORT_PLACEHOLDER = '__cno_transferred_message_port__';
 type LocalPortEndpoint = {
@@ -66,7 +68,7 @@ function isRecord(value: unknown): value is RecordLike {
 
 function currentRuntimeConfig(): unknown {
     // Resolved config published by the CLI on its `cno.runtime` channel.
-    return import.meta.use('evbus').get('cno.runtime', 'workerRuntimeConfig');
+    return evbus.get('cno.runtime', 'workerRuntimeConfig');
 }
 
 function workerEntrySpecifier(specifier: string | URL): string {
@@ -82,6 +84,66 @@ function workerEntrySpecifier(specifier: string | URL): string {
     if (!payload) return raw;
     const mime = payload.type || 'application/javascript';
     return `data:${mime};base64,${crypto.base64Encode(payload.bytes)}`;
+}
+
+// User arrays are enveloped by encodeStructuredCloneForPipe before reaching the pipe.
+const BLOB_LOOKUP = '__cno_blob_lookup';
+type BlobPayload = ReturnType<typeof resolveObjectURLBytes>;
+
+function createParentBlobUrls(pipe: CModuleWorker.MessagePipe) {
+    const pending = new Map<string, PromiseWithResolvers<BlobPayload>>();
+    const lease = createPipeRefLease(pipe, false);
+    let closed = false;
+    let generation = 0;
+    const clear = () => {
+        generation++;
+        for (const lookup of pending.values()) lookup.resolve(null);
+        pending.clear();
+        lease.unref();
+    };
+    return {
+        resolve(url: string): Promise<BlobPayload> {
+            if (closed || !/^blob:/i.test(url)) return Promise.resolve(null);
+            const existing = pending.get(url);
+            if (existing) return existing.promise;
+            const lookup = Promise.withResolvers<BlobPayload>();
+            pipe.postMessage([BLOB_LOOKUP, url, generation]);
+            pending.set(url, lookup);
+            lease.ref();
+            return lookup.promise;
+        },
+        receive(frame: unknown): boolean {
+            if (!Array.isArray(frame) || frame[0] !== BLOB_LOOKUP) return false;
+            const [, url, serial, payload] = frame;
+            if (serial !== generation) return true;
+            const lookup = pending.get(url);
+            if (lookup) {
+                pending.delete(url);
+                if (!pending.size) lease.unref();
+                lookup.resolve(payload);
+            }
+            return true;
+        },
+        clear,
+        close(): void {
+            closed = true;
+            clear();
+            lease.release();
+        },
+    };
+}
+
+async function sendBlobUrl(pipe: CModuleWorker.MessagePipe, url: string, generation: number): Promise<void> {
+    try {
+        const payload = resolveObjectURLBytes(url) ?? await parentBlobUrls?.resolve(url);
+        if (payload) {
+            pipe.postMessage([BLOB_LOOKUP, url, generation, payload]);
+            return;
+        }
+    } catch { /* unreadable or uncloneable Blob */ }
+    try {
+        pipe.postMessage([BLOB_LOOKUP, url, generation, null]);
+    } catch { /* worker already closed */ }
 }
 
 function isPromiseRejectionEvent(value: Event): value is PromiseRejectionEvent {
@@ -420,10 +482,14 @@ class Worker extends EventTarget implements globalThis.Worker {
 
     constructor(specifier: string | URL, options?: WorkerOptions) {
         super();
+        assertWorkerPermission('run');
+        const denied = options?.deno?.permissions === 'none';
         this.#worker = new worker.Worker({
-            ...options,
+            name: options?.name,
+            '__cts_role': 'web',
             '__cts_entry': workerEntrySpecifier(specifier),
-            '__cts_runtime_config': currentRuntimeConfig(),
+            '__cts_runtime_config': denied ? undefined : currentRuntimeConfig(),
+            '__cno_denied_permissions': denied,
         });
         this.#setupMessagePipe();
     }
@@ -433,6 +499,10 @@ class Worker extends EventTarget implements globalThis.Worker {
         
         p.onmessage = (rawData: unknown) => {
             if (this.#terminated) return;
+            if (Array.isArray(rawData) && rawData[0] === BLOB_LOOKUP) {
+                if (typeof rawData[1] === 'string' && typeof rawData[2] === 'number') void sendBlobUrl(p, rawData[1], rawData[2]);
+                return;
+            }
             if (handleWorkerBroadcastControl(p, rawData)) return;
             if (handlePortControlMessage(rawData, p)) return;
 
@@ -530,9 +600,7 @@ class Worker extends EventTarget implements globalThis.Worker {
     }
 
     postMessage(message: unknown, transferOrOptions?: Transferable[] | StructuredSerializeOptions): void {
-        if (this.#terminated) {
-            throw new DOMException('Worker is terminated', 'InvalidStateError');
-        }
+        if (this.#terminated) return;
 
         const encoded = encodeMessageForPipe(message, transferOrOptions, this.#worker.messagePipe);
         postEncodedMessage(this.#worker.messagePipe, encoded);
@@ -581,10 +649,16 @@ class Worker extends EventTarget implements globalThis.Worker {
     }
 }
 
+let parentBlobUrls: ReturnType<typeof createParentBlobUrls> | undefined;
 if (worker.isWorker) {
     const pipe = worker.pipe;
     if (!pipe) throw new Error('worker pipe was not created');
     const workerData = isRecord(worker.workerData) ? worker.workerData : undefined;
+    if (workerData?.__cts_role === 'web') {
+        parentBlobUrls = createParentBlobUrls(pipe);
+        evbus.set('cno.runtime', 'parentBlobUrls', parentBlobUrls);
+        pipe.onclose = parentBlobUrls.close;
+    }
     const workerNameValue = workerData?.name;
     const workerName = typeof workerNameValue === 'string' ? workerNameValue : '';
 
@@ -623,6 +697,7 @@ if (worker.isWorker) {
     const detachPipeResources = (notifyPeer = false): CleanupResult => {
         if (pipeResourcesDetached) return { hasError: false, error: undefined };
         pipeResourcesDetached = true;
+        parentBlobUrls?.close();
         return detachWorkerPipeResources(pipe, notifyPeer);
     };
     const setPipeRef = (refed: boolean): void => {
@@ -863,6 +938,7 @@ if (worker.isWorker) {
 
     pipe.onmessage = (rawData: unknown) => {
         if (workerClosing) return;
+        if (parentBlobUrls?.receive(rawData)) return;
         if (handleBroadcastDelivery(rawData)) return;
         if (handlePortControlMessage(rawData, pipe)) return;
         const { data, ports } = decodeMessageFromPipe(rawData, pipe);
@@ -871,6 +947,7 @@ if (worker.isWorker) {
 
     pipe.onmessageerror = (e: unknown) => {
         if (workerClosing) return;
+        if (!isNativePipeFailure(e)) parentBlobUrls?.clear();
         if (isNativePipeFailure(e)) {
             try {
                 detachPipeResources();

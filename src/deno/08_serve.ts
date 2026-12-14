@@ -6,7 +6,7 @@
 import { Server, createServer, type HttpRequest, type HttpResponse } from '@cnojs/http/server';
 import { TcpSocket } from '@cnojs/http/socket';
 import { assert } from '../utils/assert';
-import { createWebSocketFromConnection, type ServerWebSocketMeta, type ServerWebSocketConnection } from "../webapi/websocket";
+import { closeServerWebSocket, createWebSocketFromConnection, type WebSocket, type ServerWebSocketMeta, type ServerWebSocketConnection } from "../webapi/websocket";
 import { Response, getResponseInitiatorCallFrames, setResponseInitiatorCallFrames } from '../webapi/fetch/response';
 import { wrapFSErr, wrapFSns, wrapDenoError } from "../utils/wrap";
 import { errMsg } from "../utils/error";
@@ -24,6 +24,7 @@ const kWebSocket = Symbol('deno.serve.websocket');
 let serveRequestSeq = 0;
 
 interface WebSocketUpgrade {
+    socket: WebSocket;
     resolve(connection: ISocket, metadata: ServerWebSocketMeta): void;
     reject(reason: unknown): void;
 }
@@ -295,7 +296,7 @@ class ResponseAdapter {
         }
     }
 
-    async sendResponse(response: Response): Promise<void> {
+    async sendResponse(response: Response): Promise<WebSocket | void> {
         const upgrade = (response as WebSocketResponse)[kWebSocket];
         const headers2 = new Headers(response.headers);
         const noBodyStatus = isBodylessStatus(response.status);
@@ -331,7 +332,7 @@ class ResponseAdapter {
         }
         if (upgrade) {
             await this.handleWebSocketUpgrade(upgrade, response.status, statusText, headers);
-            return;
+            return upgrade.socket;
         }
         const body = response.body;
         const reader = body?.getReader();
@@ -424,6 +425,7 @@ class DenoHttpServer implements Deno.HttpServer<Deno.Addr> {
     private finishedResolve: () => void;
     private shutdownPromise?: Promise<void>;
     private removeAbortListener?: () => void;
+    private readonly upgradedSockets = new Set<WebSocket>();
     public readonly addr: Deno.Addr;
 
     constructor(server: Server, addr: Deno.Addr) {
@@ -442,20 +444,36 @@ class DenoHttpServer implements Deno.HttpServer<Deno.Addr> {
 
     unref(): void { this.server.unref(); }
 
+    trackUpgrade(socket: WebSocket, response: HttpResponse): void {
+        this.upgradedSockets.add(socket);
+        response.onTerminalClose(() => this.upgradedSockets.delete(socket));
+        if (this.shutdownPromise) socket[closeServerWebSocket](false);
+    }
+
     bindSignal(signal: AbortSignal): void {
         const abort = () => {
-            void this.shutdown().catch(error => reportServeError(error, '', 'shutdown'));
+            void this.stop(true).catch(error => reportServeError(error, '', 'shutdown'));
         };
         signal.addEventListener('abort', abort, { once: true });
         this.removeAbortListener = () => signal.removeEventListener('abort', abort);
         if (signal.aborted) abort();
     }
 
+    private stop(force: boolean): Promise<void> {
+        if (this.shutdownPromise && !force) return this.shutdownPromise;
+        for (const socket of this.upgradedSockets) socket[closeServerWebSocket](force);
+        const drain = force ? this.server.shutdown() : this.server.closeGracefully();
+        return this.shutdownPromise ??= drain.then(async () => {
+            if (this.upgradedSockets.size) await this.server.whenConnectionsClosed();
+            this.removeAbortListener?.();
+            this.removeAbortListener = undefined;
+            this.finishedResolve();
+        });
+    }
+
     @wrapDenoError
     shutdown(): Promise<void> {
-        this.removeAbortListener?.();
-        this.removeAbortListener = undefined;
-        return this.shutdownPromise ??= this.server.closeGracefully().then(() => this.finishedResolve());
+        return this.stop(false);
     }
 
     @wrapDenoError
@@ -523,7 +541,7 @@ function serve(
                     timestamp: requestStartTime,
                 }));
             };
-            const sendResponse = (response: Response) => {
+            const sendResponse = async (response: Response) => {
                 const adapter = new ResponseAdapter(res, req.method, req.httpVersion, requestId, requestUrl, req.headers, requestEntryCallFrames);
                 try {
                     adapter.verify(response);
@@ -532,7 +550,8 @@ function serve(
                     (response as WebSocketResponse)[kWebSocket]?.reject(error);
                     throw error;
                 }
-                return adapter.sendResponse(response);
+                const socket = await adapter.sendResponse(response);
+                if (socket) httpServer.trackUpgrade(socket, res);
             };
             const requestAbort = new AbortController();
             const completion = createServeCompletion();
@@ -559,6 +578,9 @@ function serve(
                     completed: completion.promise,
                 };
 
+                if (req.body && req.httpVersion !== '2.0' && webRequest.headers.get('expect')?.toLowerCase() === '100-continue') {
+                    await res.writeHead(100, 'Continue');
+                }
                 const webResponse = await requestHandler(webRequest, connInfo);
                 requestPostData = webRequestResult.postData();
                 if (!(webResponse instanceof Response)) {
@@ -615,6 +637,7 @@ function serve(
     );
 
     let denoAddr: Deno.Addr;
+    let httpServer: DenoHttpServer;
     try {
         coreServer.listen();
         // The listen address is constant for the listener's lifetime.
@@ -627,7 +650,7 @@ function serve(
                 transport: 'tcp'
             };
         coreServer.acceptLoop();
-        const httpServer = new DenoHttpServer(coreServer, denoAddr);
+        httpServer = new DenoHttpServer(coreServer, denoAddr);
         options.onListen?.(httpServer.addr);
         if (options.signal) httpServer.bindSignal(options.signal);
         return httpServer;
@@ -692,6 +715,7 @@ function upgradeWebSocket(
 
     const ws = createWebSocketFromConnection(connection.promise);
     response[kWebSocket] = {
+        socket: ws,
         resolve(socket, meta) {
             connection.resolve({ socket, metadata: meta });
         },

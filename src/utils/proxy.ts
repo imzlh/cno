@@ -387,7 +387,10 @@ export async function connectViaProxy(url: URL, config: ProxyConfig, tls?: TlsOp
     let socket = await openTcp(normalizeHost(proxy.hostname), proxyPort(config, proxy));
     onSocket?.(socket);
     try {
-        if (config.type === 'https') socket = await startTls(socket, normalizeHost(proxy.hostname), tls);
+        if (config.type === 'https') {
+            const proxyTls = tls && { caCerts: tls.caCerts, rejectUnauthorized: tls.rejectUnauthorized };
+            socket = await startTls(socket, normalizeHost(proxy.hostname), proxyTls);
+        }
         const secureTarget = url.protocol === 'https:' || url.protocol === 'wss:';
         if ((config.type === 'http' || config.type === 'https') && !secureTarget) {
             return {
