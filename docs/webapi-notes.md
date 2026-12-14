@@ -91,15 +91,15 @@ one-line pointer back to the relevant section.
 
 ## `Intl` (`intl.ts`)
 
-- **Time zones.** No IANA tz database is available, so only zones with a
-  constant offset can be honoured: `UTC` and aliases,
-  `Etc/GMT{+0..+12,-0..-14}` (POSIX sign inversion), and offset literals
-  `+HH:MM`, `+HHMM`, `+HH`. Named IANA zones throw `RangeError` instead of
-  formatting in the host zone. Offset literals report back in literal form
-  (`+00:00`), never as `UTC`, because node does.
-- **Host zone.** The host's IANA name is not knowable, so the reported zone name
-  is the host's current offset. `TZ` is preferred only when it names a zone we
-  can honour.
+- **Time zones.** Windows 10 version 1903 and later use the system `icu.dll`
+  through the native `win32` module. Unix and macOS use TZif files under
+  `TZDIR` or `/usr/share/zoneinfo`. `tzdata.zi` supplies names and aliases,
+  with `zone.tab` as a fallback. Beyond the final recorded transition the
+  reader supports POSIX month/week/weekday rules. Without system tzdata,
+  `UTC` and its aliases, `Etc/GMT` offsets and signed offset literals remain
+  available. Display names use numeric offsets for non-UTC zones.
+- **Host zone.** The resolver checks `TZ`, then the Windows default zone or
+  `/etc/localtime`, falling back to the current host offset if needed.
 - **Number rounding.** Rounding runs on the value's shortest round-trip decimal
   string, not `toFixed()` (`(1.005).toFixed(2)` is `"1.00"` but ICU prints
   `"1.01"` for `maximumFractionDigits: 2`).

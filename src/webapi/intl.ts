@@ -1,4 +1,6 @@
-// complete-intl.ts
+import { hostTimeZone, namedTimeZone, systemTimeZones, type TimeZone } from './intl-timezone';
+
+const windows = import.meta.use('win32');
 
 type CurrencyCode = 'USD' | 'EUR' | 'GBP' | 'CNY' | 'JPY' | 'KRW' | 'TWD' | 'HKD';
 type TimeUnit = 'second' | 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
@@ -48,8 +50,6 @@ function canonicalLocales(locales: string | string[], supportedOnly = false): st
 }
 
 // ============ Time zone resolution ============
-// No IANA tz database: only constant-offset zones are honoured, everything else
-// throws RangeError rather than formatting in the host zone.
 
 const UTC_ALIASES = new Set<string>([
     'utc', 'etc/utc', 'uct', 'etc/uct', 'universal', 'etc/universal',
@@ -57,10 +57,6 @@ const UTC_ALIASES = new Set<string>([
     'gmt+0', 'etc/gmt+0', 'gmt-0', 'etc/gmt-0',
     'greenwich', 'etc/greenwich',
 ]);
-
-type ZoneRef =
-    | { kind: 'local' }
-    | { kind: 'fixed'; offsetMinutes: number; name: string };
 
 function pad2(n: number): string {
     return n < 10 ? '0' + n : String(n);
@@ -88,7 +84,7 @@ function parseOffsetLiteral(input: string): number | null {
 }
 
 /** Parse `Etc/GMT+N` / `Etc/GMT-N`. POSIX sign is INVERTED: Etc/GMT+5 is UTC-5. */
-function parseEtcGmt(lower: string): { offsetMinutes: number; name: string } | null {
+function parseEtcGmt(lower: string): TimeZone | null {
     const m = /^(?:etc\/)?gmt([+-])([0-9]{1,2})$/.exec(lower);
     if (!m) return null;
     const n = Number(m[2]);
@@ -96,47 +92,39 @@ function parseEtcGmt(lower: string): { offsetMinutes: number; name: string } | n
     if (m[1] === '+' ? n > 12 : n > 14) return null;
     // sign inversion
     return {
-        offsetMinutes: m[1] === '+' ? -n * 60 : n * 60,
+        offsetSeconds: m[1] === '+' ? -n * 3600 : n * 3600,
         name: 'Etc/GMT' + m[1] + n,
     };
 }
 
-function unsupportedZone(raw: string): never {
-    throw new RangeError(
-        'Invalid time zone specified: ' + raw +
-        " (cno has no IANA tz database; use 'UTC', 'Etc/GMT±N', or a fixed offset like '-05:00')",
-    );
-}
-
-function resolveTimeZone(tz: unknown): ZoneRef {
-    if (tz === undefined) return { kind: 'local' };
+function resolveTimeZone(tz: unknown): TimeZone | undefined {
+    if (tz === undefined) return;
     const raw = String(tz);
     const lower = raw.toLowerCase();
-    if (UTC_ALIASES.has(lower)) return { kind: 'fixed', offsetMinutes: 0, name: 'UTC' };
+    if (UTC_ALIASES.has(lower)) return { offsetSeconds: 0, name: 'UTC' };
 
     const etc = parseEtcGmt(lower);
-    if (etc !== null) return { kind: 'fixed', ...etc };
+    if (etc !== null) return etc;
 
     const lit = parseOffsetLiteral(raw);
     if (lit !== null) {
-        return { kind: 'fixed', offsetMinutes: lit, name: offsetLiteralName(lit) };
+        return { offsetSeconds: lit * 60, name: offsetLiteralName(lit) };
     }
 
-    unsupportedZone(raw);
+    const zone = namedTimeZone(lower);
+    if (!zone) throw new RangeError('Invalid time zone specified: ' + raw);
+    return zone;
 }
 
-/** The host's IANA name is unknowable, so report the current offset instead. */
-function hostZoneName(): string {
+function resolveHostZone(): TimeZone | undefined {
     try {
-        const tz = (globalThis as { process?: { env?: Record<string, string | undefined> } })
-            .process?.env?.TZ;
-        if (tz) {
-            const zone = resolveTimeZone(tz);
-            return zone.kind === 'fixed' ? zone.name : 'UTC';
-        }
-    } catch {
-        /* process may not exist in every realm */
-    }
+        return resolveTimeZone(hostTimeZone());
+    } catch { return; }
+}
+
+function hostZoneName(): string {
+    const zone = resolveHostZone();
+    if (zone) return zone.name;
     const offset = -new Date().getTimezoneOffset();
     return offset === 0 ? 'UTC' : offsetLiteralName(offset);
 }
@@ -152,42 +140,17 @@ interface DateFields {
     millisecond: number;
 }
 
-/**
- * Calendar fields for `zone`. Fixed zones shift the epoch and read UTC getters;
- * the local zone uses the engine's local getters.
- */
-function dateFieldsFor(time: number, zone: ZoneRef): DateFields {
-    if (zone.kind === 'fixed') {
-        const shifted = new Date(time + zone.offsetMinutes * 60000);
-        const y = shifted.getUTCFullYear();
-        if (!Number.isFinite(y)) throw new RangeError('Invalid time value');
-        return {
-            year: y,
-            month: shifted.getUTCMonth() + 1,
-            day: shifted.getUTCDate(),
-            weekday: shifted.getUTCDay(),
-            hour: shifted.getUTCHours(),
-            minute: shifted.getUTCMinutes(),
-            second: shifted.getUTCSeconds(),
-            millisecond: shifted.getUTCMilliseconds(),
-        };
-    }
-    const d = new Date(time);
+function dateFieldsFor(date: Date, local: boolean): DateFields {
     return {
-        year: d.getFullYear(),
-        month: d.getMonth() + 1,
-        day: d.getDate(),
-        weekday: d.getDay(),
-        hour: d.getHours(),
-        minute: d.getMinutes(),
-        second: d.getSeconds(),
-        millisecond: d.getMilliseconds(),
+        year: local ? date.getFullYear() : date.getUTCFullYear(),
+        month: (local ? date.getMonth() : date.getUTCMonth()) + 1,
+        day: local ? date.getDate() : date.getUTCDate(),
+        weekday: local ? date.getDay() : date.getUTCDay(),
+        hour: local ? date.getHours() : date.getUTCHours(),
+        minute: local ? date.getMinutes() : date.getUTCMinutes(),
+        second: local ? date.getSeconds() : date.getUTCSeconds(),
+        millisecond: date.getUTCMilliseconds(),
     };
-}
-
-/** Offset actually in effect for `zone` at `time`, in minutes east of UTC. */
-function zoneOffsetAt(time: number, zone: ZoneRef): number {
-    return zone.kind === 'fixed' ? zone.offsetMinutes : -new Date(time).getTimezoneOffset();
 }
 
 // ============ Root collation (no CLDR needed) ============
@@ -704,19 +667,22 @@ class NumberFormat implements Intl.NumberFormat {
 // ============ DateTimeFormat support ============
 
 /** Render a zone offset in node's `timeZoneName` shapes (see webapi-notes.md). */
-function zoneDisplayName(offsetMinutes: number, style: string, utcLong: string): string {
+function zoneDisplayName(offsetSeconds: number, style: string, utcLong: string): string {
     const wide = style === 'long' || style === 'longOffset' || style === 'longGeneric';
-    if (offsetMinutes === 0) {
+    if (offsetSeconds === 0) {
         if (style === 'short' || style === 'shortGeneric') return 'UTC';
         if (style === 'long' || style === 'longGeneric') return utcLong;
         return style === 'longOffset' ? 'GMT+00:00' : 'GMT+0';
     }
-    const sign = offsetMinutes < 0 ? '-' : '+';
-    const abs = Math.abs(offsetMinutes);
-    const h = Math.floor(abs / 60);
-    const m = abs % 60;
-    if (wide) return 'GMT' + sign + pad2(h) + ':' + pad2(m);
-    return 'GMT' + sign + String(h) + (m === 0 ? '' : ':' + pad2(m));
+    const sign = offsetSeconds < 0 ? '-' : '+';
+    const absolute = Math.abs(offsetSeconds);
+    const hours = Math.floor(absolute / 3600);
+    const minutes = Math.floor(absolute / 60) % 60;
+    const seconds = absolute % 60;
+    let name = 'GMT' + sign + (wide ? pad2(hours) : hours);
+    if (wide || minutes || seconds) name += ':' + pad2(minutes);
+    if (seconds) name += ':' + pad2(seconds);
+    return name;
 }
 
 /** hour12 beats hourCycle when both are present (OBSERVED node). */
@@ -807,7 +773,7 @@ class DateTimeFormat implements Intl.DateTimeFormat {
     private options: Intl.DateTimeFormatOptions;
     private data: typeof localeData.zh | typeof localeData.en;
     private isZh: boolean;
-    private zone: ZoneRef;
+    private zone: TimeZone | undefined;
     private comp: DTFComponents;
     private cycle: string;
     private boundFormat: ((date?: Date | number) => string) | undefined;
@@ -822,9 +788,8 @@ class DateTimeFormat implements Intl.DateTimeFormat {
         const lang = this.locale.startsWith('zh') ? 'zh' : 'en';
         this.data = localeData[lang];
         this.isZh = lang === 'zh';
-        // Throws RangeError for named IANA zones and unparseable strings, at
-        // construction time, which is where node throws too.
-        this.zone = resolveTimeZone(this.options.timeZone);
+        const timeZone = this.options.timeZone;
+        this.zone = timeZone === undefined && windows ? resolveHostZone() : resolveTimeZone(timeZone);
         this.comp = expandComponents(this.options, this.isZh);
         // en defaults to a 12-hour clock, zh to a 24-hour one (OBSERVED).
         this.cycle = resolveHourCycle(this.options, this.isZh ? 'h23' : 'h12');
@@ -987,7 +952,11 @@ class DateTimeFormat implements Intl.DateTimeFormat {
     }
 
     private buildParts(time: number): Intl.DateTimeFormatPart[] {
-        const f = dateFieldsFor(time, this.zone);
+        const offset = this.zone?.offsetSeconds;
+        const seconds = typeof offset === 'function' ? offset(time) : offset;
+        const date = new Date(time + (seconds ?? 0) * 1000);
+        const f = dateFieldsFor(date, seconds === undefined);
+        if (!Number.isFinite(f.year)) throw new RangeError('Invalid time value');
         const c = this.comp;
         const dateSide = this.dateParts(f);
         const timeSide = this.timeParts(f);
@@ -996,7 +965,7 @@ class DateTimeFormat implements Intl.DateTimeFormat {
         const tzSide: Intl.DateTimeFormatPart[] = c.timeZoneName ? [{
             type: 'timeZoneName',
             value: zoneDisplayName(
-                zoneOffsetAt(time, this.zone),
+                seconds ?? -date.getTimezoneOffset() * 60,
                 c.timeZoneName,
                 this.data.utcLong,
             ),
@@ -1048,10 +1017,7 @@ class DateTimeFormat implements Intl.DateTimeFormat {
             locale: this.locale,
             calendar: 'gregory',
             numberingSystem: 'latn',
-            // The zone actually in use. For the host zone cno reports the current
-            // offset (it cannot know the IANA name); the value round-trips through
-            // resolveTimeZone(), so feeding it back to the constructor agrees.
-            timeZone: this.zone.kind === 'fixed' ? this.zone.name : hostZoneName(),
+            timeZone: this.zone?.name ?? hostZoneName(),
         };
         if (c.hour !== undefined) {
             out.hourCycle = this.cycle;
@@ -1437,15 +1403,12 @@ function asCallable<T>(Cls: T, name: string): T {
     return wrapper as unknown as T;
 }
 
-/** Time zones this implementation can honour exactly. Node lists 418 IANA names; cno
- * ships no tzdata, so reporting only what actually works keeps feature detection
- * meaningful. Offset literals are accepted too but are not enumerable. */
 function honouredTimeZones(): string[] {
     const out = ['UTC'];
     for (let n = 14; n >= 1; n--) out.push('Etc/GMT-' + n);
     out.push('Etc/GMT');
     for (let n = 1; n <= 12; n++) out.push('Etc/GMT+' + n);
-    return out;
+    return out.concat(systemTimeZones()).sort();
 }
 
 // ============ Main Intl Object ============
