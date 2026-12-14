@@ -5,12 +5,17 @@ import {
     sanitizeSurrogates,
     toOwnedBytes,
 } from '../utils/bytes';
-import { wrapSync } from '../node/fs/errno-fix';
+import { matchesErrnoCode } from '../utils/errno';
+import { isWindows } from '../utils/platform';
+import { toAsyncFsErrnoException, toSyncErrnoException, wrapSync } from '../node/fs/errno-fix';
 
 const engine = import.meta.use('engine');
 const fs = import.meta.use('fs');
+const streams = import.meta.use('streams');
 
 const FILE_SINK_BUFFER_SIZE = 4096;
+
+enum SinkState { Open, Ended, Drained }
 
 const arrayBufferIsView = ArrayBuffer.isView;
 
@@ -31,52 +36,22 @@ function chunkBytes(chunk: unknown): Uint8Array<ArrayBuffer> {
 }
 
 interface SinkTarget {
-    /** Returns the descriptor to write to, opening it on first use. */
-    open(): number;
-    /** Writes at the sink's current logical offset. */
-    write(fd: number, bytes: Uint8Array): number;
-    /** Releases the descriptor; must tolerate being called once only. */
-    close(fd: number): void;
-}
-
-function pathTarget(path: string): SinkTarget {
-    let position = 0;
-    return {
-        // Bun's FileSink overwrites from byte zero without truncating a longer
-        // existing file and does not require read permission.
-        open() {
-            return wrapSync(() => fs.open(path, fs.OPEN_WRONLY | fs.OPEN_CREAT | fs.OPEN_NONBLOCK, 0o664), 'open', path);
-        },
-        write(fd, bytes) {
-            const written = wrapSync(() => fs.pwrite(fd, bytes, position), 'write', path);
-            position += written;
-            return written;
-        },
-        close: fd => fs.close(fd),
-    };
-}
-
-function fdTarget(fd: number): SinkTarget {
-    return {
-        open: () => fd,
-        write: (targetFd, bytes) => wrapSync(() => fs.write(targetFd, bytes), 'write'),
-        close: () => {
-            // stdio descriptors are process-owned and never closed here.
-        },
-    };
-}
-
-interface AbandonedSink {
-    target: SinkTarget;
     fd: number;
+    path?: string;
+    pipe?: CModuleStreams.Pipe;
+}
+
+function closeTarget({ fd, pipe }: SinkTarget): void {
+    pipe?.close();
+    if (!pipe || fd <= 2) fs.close(fd);
 }
 
 // A sink dropped without end() releases its descriptor at GC time, mirroring
 // Bun's Drop: nothing is flushed, the fd is just closed.
 const sinkFinalizer = typeof FinalizationRegistry === 'function'
-    ? new FinalizationRegistry((abandoned: AbandonedSink) => {
+    ? new FinalizationRegistry((target: SinkTarget) => {
         try {
-            abandoned.target.close(abandoned.fd);
+            closeTarget(target);
         } catch {
             // The descriptor may already be closed or invalidated.
         }
@@ -97,16 +72,15 @@ class FileSinkImpl {
     readonly #target: SinkTarget;
     readonly #buffer = new Uint8Array(FILE_SINK_BUFFER_SIZE);
     #buffered = 0;
-    #bufferOffset = 0;
-    #pending: Uint8Array<ArrayBuffer> | undefined;
-    #pendingOffset = 0;
-    #fd: number | undefined;
-    #ended = false;
+    #position = 0;
+    #queued: Uint8Array<ArrayBuffer>[] = [];
+    #draining?: Promise<number>;
+    #state = SinkState.Open;
 
-    constructor(target: SinkTarget, open = false) {
+    constructor(target: SinkTarget) {
         this.#target = target;
         fileSinkBrands.add(this);
-        if (open) this.#fd = this.#openTracked();
+        if (target.path !== undefined) sinkFinalizer?.register(this, target, this);
     }
 
     start(options?: { highWaterMark?: number } | null): void {
@@ -116,98 +90,124 @@ class FileSinkImpl {
         void options;
     }
 
-    write(chunk: string | ArrayBufferView | ArrayBuffer | SharedArrayBuffer): number | true {
+    write(chunk: string | ArrayBufferView | ArrayBuffer | SharedArrayBuffer): number | Promise<number> | true {
         assertFileSink(this);
         // Native Bun validates the chunk before consulting the closed state.
         const bytes = chunkBytes(chunk);
-        if (this.#ended) return true;
-        let flushed = 0;
-        if (this.#pending || this.#bufferOffset > 0) flushed = this.#flushBuffered();
+        if (this.#state !== SinkState.Open) return true;
+        const flushed = this.#draining ?? (this.#queued.length ? this.#flushBuffered() : 0);
+        if (typeof flushed !== 'number') {
+            if (bytes.byteLength) this.#queued.push(bytes);
+            return flushed;
+        }
         if (bytes.byteLength === 0) return flushed;
         if (this.#buffered + bytes.byteLength < FILE_SINK_BUFFER_SIZE) {
             this.#buffer.set(bytes, this.#buffered);
             this.#buffered += bytes.byteLength;
+            if (this.#target.pipe) this.#position += bytes.byteLength;
             return flushed + bytes.byteLength;
         }
-        this.#pending = bytes;
-        return flushed + this.#flushBuffered();
+        const result = this.#flushBuffered(bytes);
+        return typeof result === 'number' ? flushed + result : result;
     }
 
-    flush(_wait?: boolean): number | true {
+    flush(_wait?: boolean): number | Promise<number> | true | undefined {
         assertFileSink(this);
-        if (this.#ended) return true;
-        return this.#flushBuffered();
+        if (this.#draining) return this.#draining;
+        if (this.#state === SinkState.Drained) return undefined;
+        return this.#state === SinkState.Ended ? true : this.#flushBuffered();
     }
 
-    #flushBuffered(): number {
-        if (this.#buffered === 0 && !this.#pending) return 0;
-        const fd = this.#fd ?? (this.#fd = this.#openTracked());
-        let flushed = 0;
-        // Retain offsets across failed writes so a retry never replays bytes.
-        while (this.#bufferOffset < this.#buffered) {
-            const written = this.#target.write(fd, this.#buffer.subarray(this.#bufferOffset, this.#buffered));
-            if (written <= 0) throw new Error('FileSink write made no progress');
-            this.#bufferOffset += written;
-            flushed += written;
-        }
-        this.#bufferOffset = 0;
-        this.#buffered = 0;
-        const pending = this.#pending;
-        if (pending) {
-            while (this.#pendingOffset < pending.byteLength) {
-                const written = this.#target.write(fd, pending.subarray(this.#pendingOffset));
-                if (written <= 0) throw new Error('FileSink write made no progress');
-                this.#pendingOffset += written;
-                flushed += written;
-            }
-            this.#pending = undefined;
-            this.#pendingOffset = 0;
-        }
-        return flushed;
-    }
-
-    #openTracked(): number {
-        const fd = this.#target.open();
-        sinkFinalizer?.register(this, { target: this.#target, fd }, this);
-        return fd;
-    }
-
-    end(...args: [error?: Error | null]): number {
-        assertFileSink(this);
-        if (this.#ended) return 0;
-        void args;
-        let flushed = 0;
+    #writeSync(bytes: Uint8Array<ArrayBuffer>): number {
+        const { fd, path, pipe } = this.#target;
+        if (path === undefined) return wrapSync(() => fs.write(fd, bytes), 'write');
+        if (!pipe) return wrapSync(() => fs.pwrite(fd, bytes, this.#position), 'write', path);
         try {
-            // Bun currently flushes pending file data even when an error value
-            // is supplied; the optional argument is metadata for pipe sinks.
-            flushed = this.#flushBuffered();
-        } finally {
-            // The fd must close on every path: end() is the only close.
-            this.#ended = true;
-            sinkFinalizer?.unregister(this);
-            const fd = this.#fd;
-            this.#fd = undefined;
-            this.#pending = undefined;
-            this.#pendingOffset = 0;
+            return pipe.writeSync(bytes);
+        } catch (error) {
+            if (matchesErrnoCode(error, 'EAGAIN')) return 0;
+            this.#queued.length = 0;
+            throw toSyncErrnoException(error, 'write');
+        }
+    }
+
+    #flushBuffered(chunk?: Uint8Array<ArrayBuffer>): number | Promise<number> {
+        const { pipe } = this.#target;
+        const buffered = this.#buffered;
+        if (buffered) {
+            this.#queued.push(this.#buffer.subarray(0, buffered));
             this.#buffered = 0;
-            this.#bufferOffset = 0;
-            if (fd !== undefined) {
-                try {
-                    this.#target.close(fd);
-                } catch {
-                    // A closed or invalidated descriptor cannot be closed twice.
-                }
+        }
+        if (chunk) this.#queued.push(chunk);
+        let flushed = 0;
+        while (this.#queued.length) {
+            const bytes = this.#queued[0];
+            const written = this.#writeSync(bytes);
+            this.#position += written;
+            flushed += written;
+            if (written === bytes.byteLength) {
+                this.#queued.shift();
+                continue;
             }
+            if (written > 0) this.#queued[0] = bytes.subarray(written);
+            if (pipe) {
+                const pending = pipe.write(this.#queued[0]);
+                this.#queued.shift();
+                return this.#draining = this.#drainPipe(pipe, pending, flushed - buffered);
+            }
+            if (written <= 0) throw new Error('FileSink write made no progress');
         }
         return flushed;
+    }
+
+    async #drainPipe(pipe: CModuleStreams.Pipe, pending: Promise<number>, flushed: number): Promise<number> {
+        try {
+            let drained = await pending;
+            while (this.#queued.length) {
+                const batch = this.#queued;
+                this.#queued = [];
+                for (const bytes of batch) drained += await pipe.write(bytes);
+            }
+            if (this.#state === SinkState.Ended) this.#position += drained;
+            return flushed + drained;
+        } catch (error) {
+            this.#state = SinkState.Ended;
+            throw toAsyncFsErrnoException(error, 'write');
+        } finally {
+            this.#draining = undefined;
+            if (this.#state === SinkState.Ended) {
+                this.#state = SinkState.Drained;
+                this.#close();
+            }
+        }
+    }
+
+    end(...args: [error?: Error | null]): number | Promise<number> {
+        assertFileSink(this);
+        if (this.#state === SinkState.Drained) return this.#position;
+        if (this.#state === SinkState.Ended) return this.#draining ?? 0;
+        this.#state = SinkState.Ended;
+        void args;
+        try {
+            return this.#draining ?? this.#flushBuffered();
+        } finally {
+            if (!this.#draining) this.#close();
+        }
+    }
+
+    #close(): void {
+        this.#queued.length = 0;
+        if (this.#target.path === undefined) return;
+        sinkFinalizer?.unregister(this);
+        closeTarget(this.#target);
     }
 
     ref(): void {
-        // Plain files and stdio descriptors are not event-loop resources.
+        if (fileSinkBrands.has(this)) this.#target.pipe?.ref();
     }
 
     unref(): void {
-        // Plain files and stdio descriptors are not event-loop resources.
+        if (fileSinkBrands.has(this)) this.#target.pipe?.unref();
     }
 }
 
@@ -248,12 +248,24 @@ export type FileSink = FileSinkImpl;
 export function filePathSink(path: string): FileSink {
     // Bun.file(path).writer() creates a missing file immediately, before the
     // first write or flush, while preserving an existing file's contents.
-    return new FileSinkImpl(pathTarget(path), true);
+    const fd = wrapSync(() => fs.open(path, fs.OPEN_WRONLY | fs.OPEN_CREAT | fs.OPEN_NONBLOCK, 0o664), 'open', path);
+    let pipe: CModuleStreams.Pipe | undefined;
+    try {
+        if (!isWindows && fs.fstat(fd).isFIFO) {
+            pipe = new streams.Pipe();
+            pipe.open(fd);
+        }
+    } catch (error) {
+        pipe?.close();
+        fs.close(fd);
+        throw toSyncErrnoException(error, 'open', path);
+    }
+    return new FileSinkImpl({ fd, path, pipe });
 }
 
 /** A sink over an already-owned descriptor; closing is the caller's job. */
 export function fileDescriptorSink(fd: number): FileSink {
-    return new FileSinkImpl(fdTarget(fd));
+    return new FileSinkImpl({ fd });
 }
 
 export { chunkBytes as sinkChunkBytes };
