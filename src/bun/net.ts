@@ -307,6 +307,13 @@ function convertChunk(chunk: Uint8Array, binaryType: BinaryType): ArrayBuffer | 
     }
 }
 
+enum WriteState {
+    Open,
+    Draining,
+    ShuttingDown,
+    Closed,
+}
+
 class BunSocketImpl implements BunSocket {
     #data: unknown;
     #boundListener: BunSocketListener | undefined;
@@ -315,10 +322,9 @@ class BunSocketImpl implements BunSocket {
     #binaryType: BinaryType;
     readonly #transport: HostEndpoint['transport'];
     readonly #allowHalfOpen: boolean;
-    #writeEnded = false;
-    #writeClosed = false;
+    #writeState = WriteState.Open;
+    #readEnded = false;
     #closed = false;
-    #closeWhenDrained = false;
     #pendingWrites = 0;
     #writeWriter: WritableStreamDefaultWriter<Uint8Array> | undefined;
     #tls = false;
@@ -389,7 +395,7 @@ class BunSocketImpl implements BunSocket {
 
     get readyState(): -2 | -1 | 0 | 1 | 2 {
         if (this.#closed) return -1;
-        if (this.#writeEnded) return -2;
+        if (this.#writeState !== WriteState.Open) return -2;
         return this.#conn ? 1 : 0;
     }
 
@@ -414,7 +420,7 @@ class BunSocketImpl implements BunSocket {
     }
 
     write(data: BunSocketData, byteOffset?: number, byteLength?: number): number {
-        if (!this.#conn || this.#closed || this.#writeEnded) return -1;
+        if (!this.#conn || this.#writeState !== WriteState.Open) return -1;
         const bytes = writeBytes(data, byteOffset, byteLength);
         this.#pendingWrites++;
         try {
@@ -422,9 +428,9 @@ class BunSocketImpl implements BunSocket {
             this.#writeWriter.write(bytes).then(
                 () => {
                     this.#pendingWrites--;
-                    if (this.#pendingWrites === 0) {
-                        if (this.#closeWhenDrained) this.#finishClose();
-                        else if (this.#writeEnded) this.#closeWriteSideWhenDrained();
+                    if (this.#pendingWrites === 0 && !this.#closed) {
+                        if (this.#readEnded && !this.#allowHalfOpen) this.#finishClose();
+                        else if (this.#writeState === WriteState.Draining) this.#closeWriteSideWhenDrained();
                         else this.#invoke('drain');
                     }
                 },
@@ -443,9 +449,8 @@ class BunSocketImpl implements BunSocket {
     }
 
     end(data?: BunSocketData, byteOffset?: number, byteLength?: number): number {
-        if (!this.#conn || this.#closed || this.#writeEnded) return -1;
+        if (!this.#conn || this.#writeState !== WriteState.Open) return -1;
         const written = data === undefined ? 0 : this.write(data, byteOffset, byteLength);
-        this.#writeEnded = true;
         this.#closeWriteSideWhenDrained();
         return written;
     }
@@ -464,8 +469,6 @@ class BunSocketImpl implements BunSocket {
             this.#terminateAbruptly();
             return;
         }
-        if (!this.#conn || this.#writeEnded || this.#closed) return;
-        this.#writeEnded = true;
         this.#closeWriteSideWhenDrained();
     }
 
@@ -537,9 +540,16 @@ class BunSocketImpl implements BunSocket {
      * through the conn's shutdown instead.
      */
     #closeWriteSideWhenDrained(): void {
-        if (!this.#conn || this.#writeClosed || this.#closed || this.#pendingWrites > 0) return;
-        this.#writeClosed = true;
-        void this.#conn.closeWrite().catch(error => {
+        if (!this.#conn || this.#writeState >= WriteState.ShuttingDown) return;
+        if (this.#pendingWrites > 0) {
+            this.#writeState = WriteState.Draining;
+            return;
+        }
+        this.#writeState = WriteState.ShuttingDown;
+        void this.#conn.closeWrite().then(() => {
+            this.#writeState = WriteState.Closed;
+            if (this.#readEnded) this.#finishClose();
+        }, error => {
             // A half-close that fails leaves the connection unusable.
             if (!this.#closed) this.#fail(asError(error));
         });
@@ -556,12 +566,16 @@ class BunSocketImpl implements BunSocket {
             // A local cancel (shutdown(true)/terminate) ends the loop too; the
             // end event is reserved for the peer's FIN.
             if (this.#closed) return;
+            this.#readEnded = true;
             this.#invoke('end');
-            if (this.#closed || this.#allowHalfOpen) return;
+            if (this.#closed) return;
+            if (this.#allowHalfOpen) {
+                if (this.#writeState === WriteState.Closed) this.#finishClose();
+                return;
+            }
             // Pending writes still drain on the graceful read-EOF close; only
             // failure paths abort them.
-            if (this.#pendingWrites > 0) this.#closeWhenDrained = true;
-            else this.#finishClose();
+            if (this.#pendingWrites === 0) this.#finishClose();
         } catch (error) {
             if (this.#closed) return;
             this.#fail(asError(error));
@@ -586,7 +600,7 @@ class BunSocketImpl implements BunSocket {
     /** Event handlers observe the closed state; teardown follows delivery. */
     #markClosed(): void {
         this.#closed = true;
-        this.#writeEnded = true;
+        this.#writeState = WriteState.Closed;
     }
 
     #teardown(): void {
