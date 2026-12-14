@@ -3,6 +3,7 @@
  */
 
 import { errorCode, matchesErrnoCode } from '../../utils/errno';
+import { AbortError } from '../_internal/errors';
 import { type IPCSerialization } from '../ipc_channel';
 import { clearTimeout, setTimeout } from '../timers';
 import { buildShellInvocation } from './_shared';
@@ -100,20 +101,15 @@ export function spawn(command: string, argsOrOptions?: string[] | SpawnOptions, 
     let process: CModuleProcess.ChildProcess | undefined;
     let abortPending = signal?.aborted ?? false;
     let abortDelivered = false;
-    let closed = false;
     let subscribed = false;
     const onAbort = () => {
-        if (closed || abortDelivered) return;
+        if (!signal || abortDelivered) return;
         if (!process) {
             abortPending = true;
             return;
         }
         abortDelivered = true;
-        child.kill(killSignal);
-        child.emit('error', Object.assign(new Error('The operation was aborted'), {
-            name: 'AbortError',
-            code: 'ABORT_ERR',
-        }));
+        if (child.kill(killSignal)) child.emit('error', new AbortError(Reflect.get(signal.receiver, 'reason')));
     };
     const removeAbortListener = () => {
         if (!activeSignal || !subscribed) return;
@@ -175,13 +171,8 @@ export function spawn(command: string, argsOrOptions?: string[] | SpawnOptions, 
         child._setupIPC(process.ipc, opts.serialization === 'advanced' ? 'advanced' : 'json');
     }
 
-    if (signal) {
-        child.once('close', () => {
-            closed = true;
-            removeAbortListener();
-        });
-        if (abortPending) queueMicrotask(onAbort);
-    }
+    if (subscribed) child.once('exit', removeAbortListener);
+    if (abortPending) queueMicrotask(onAbort);
 
     if (timeout !== undefined && timeout > 0) {
         const timer = setTimeout(() => {
