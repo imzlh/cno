@@ -134,6 +134,7 @@ interface HttpsConnectionState {
     draining: boolean;
     responses: Set<ServerResponseImpl>;
     incoming?: IncomingMessageImpl;
+    pendingResponse?: ServerResponseImpl;
 }
 
 export interface ServerConstructor {
@@ -245,9 +246,8 @@ function dispatchHttpsServerRequest(
 }
 
 function maybeCloseHttpsConnection(state: HttpsConnectionState): void {
-    if (state.draining && !state.incoming && state.responses.size === 0) {
-        try { state.socket.destroy(); } catch { /* already closed */ }
-    }
+    if (state.responses.size || (state.incoming && !state.pendingResponse)) return;
+    state.socket.destroy();
 }
 
 function handleHttpsServerConnection(self: Server, tlsSocket: TLSSocket): void {
@@ -256,14 +256,11 @@ function handleHttpsServerConnection(self: Server, tlsSocket: TLSSocket): void {
     const state: HttpsConnectionState = { socket: tlsSocket, draining: false, responses: new Set() };
     self._httpsConnections.set(tlsSocket, state);
     let idle = false;
-    let pendingResponse: ServerResponseImpl | undefined;
     const finishExchange = () => {
+        if (state.draining) return maybeCloseHttpsConnection(state);
         if (state.incoming || state.responses.size || tlsSocket.destroyed) return;
-        if (state.draining) tlsSocket.destroy();
-        else {
-            idle = true;
-            setServerIdleTimeout(self, tlsSocket);
-        }
+        idle = true;
+        setServerIdleTimeout(self, tlsSocket);
     };
     const onTimeout = () => {
         dispatchServerTimeout(self, tlsSocket, state.incoming, state.responses.values().next().value);
@@ -282,15 +279,15 @@ function handleHttpsServerConnection(self: Server, tlsSocket: TLSSocket): void {
         createIncoming: () => {
             const { incoming, response } = createServerRequestObjects(tlsSocket, self.keepAliveTimeout);
             state.incoming = incoming;
-            pendingResponse = response;
+            state.pendingResponse = response;
             return incoming;
         },
         protocol: 'https:',
         requestIdPrefix: 'https-serve',
         onRequest: (incoming, meta) => {
-            const response = pendingResponse;
+            const response = state.pendingResponse;
             if (!response) return;
-            pendingResponse = undefined;
+            state.pendingResponse = undefined;
             state.responses.add(response);
 
             const { promise: responseTurnDone, resolve: releaseResponseTurn } = Promise.withResolvers<void>();
@@ -336,7 +333,7 @@ function handleHttpsServerConnection(self: Server, tlsSocket: TLSSocket): void {
         state.responses.clear();
         if (state.incoming) abortIncompleteRequest(state.incoming);
         state.incoming = undefined;
-        pendingResponse = undefined;
+        state.pendingResponse = undefined;
     });
 }
 
