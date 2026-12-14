@@ -278,7 +278,12 @@ function compileSnapshotTarget(
     body: ReadableStream | null,
     disposers: Array<() => void>,
 ): BunServeHandler {
-    if (body === null) return () => new Response(null, init);
+    init.headers.delete('transfer-encoding');
+    if (body === null) {
+        if (init.status === 204 || init.status === 304) init.headers.delete('content-length');
+        else init.headers.set('content-length', '0');
+        return () => new Response(null, init);
+    }
 
     const reader = body.getReader();
     const reservation = new SnapshotReservation();
@@ -296,6 +301,7 @@ function compileSnapshotTarget(
             reservation.releaseAll();
             return;
         }
+        init.headers.set('content-length', String(result.byteLength));
         bytes = result;
     }).finally(() => {
         release();
