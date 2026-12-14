@@ -735,7 +735,8 @@ export function parseArgs(options: {
                         readOption(chName, `-${ch}`, i, arg.slice(k + 1));
                         break;
                     } else {
-                        readOption(chName, `-${ch}`, i, undefined);
+                        const consumed = readOption(chName, `-${ch}`, i, undefined);
+                        if (consumed) i += consumed;
                     }
                 }
                 continue;
