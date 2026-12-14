@@ -78,7 +78,7 @@ export function createInvalidChunkError(chunk: unknown): TypeError & { code: str
     ), { code: 'ERR_INVALID_ARG_TYPE' });
 }
 
-export function createDestroyedError(operation: 'write' | 'end' = 'write'): Error & { code: string } {
+export function createDestroyedError(operation: 'write' | 'end' | 'pipe' = 'write'): Error & { code: string } {
     return Object.assign(new Error(`Cannot call ${operation} after a stream was destroyed`), {
         code: 'ERR_STREAM_DESTROYED',
     });
@@ -123,6 +123,12 @@ export function runStreamDestroy(
             if (finalError) emitStreamError(stream, finalError);
             const emitClose = states.some(state => state?.emitClose);
             if (emitClose) stream.emit('close');
+            else for (const state of states) {
+                if (!state?.silentCloseListeners) continue;
+                const listeners = state.silentCloseListeners;
+                state.silentCloseListeners = undefined;
+                for (const listener of listeners) listener();
+            }
         });
     };
 
@@ -207,6 +213,7 @@ export function createReadableState(options: ReadableOptions | undefined, object
         autoDestroy: options?.autoDestroy ?? true,
         closed: false,
         errorEmitted: false,
+        iteratorCancellation: null,
     };
 }
 

@@ -8,6 +8,7 @@
 
 import { EventEmitter } from '../events';
 import {
+    asError,
     baseStreamState,
     baseStreamStates,
     flattenPrototype,
@@ -23,6 +24,8 @@ import type {
     StreamConstructor,
     Writable,
 } from './types';
+
+export const kPipeError = Symbol('pipeError');
 
 export interface Stream extends StreamShape {}
 
@@ -46,7 +49,17 @@ Stream.prototype.pipe = function pipe<T extends Writable>(this: Stream, destinat
     this._pipedDestinations.push(destination);
 
     const onData = (chunk: unknown) => {
-        if (!destination.write(chunk)) {
+        let accepted: boolean;
+        try {
+            accepted = destination.write(chunk);
+        } catch (error) {
+            const onError = options?.[kPipeError];
+            if (!onError) throw error;
+            onError(asError(error));
+            cleanup(true);
+            return;
+        }
+        if (!accepted) {
             drained = false;
             src.pause?.();
         }

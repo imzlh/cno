@@ -32,6 +32,16 @@ const extractSizeAlgorithm = <T>(strategy: QueuingStrategy<T> | undefined): (chu
     return size;
 };
 
+type ClosedCallback = { resolve: () => void; reject: (reason?: unknown) => void };
+
+function registerClosedCallback(callbacks: ClosedCallback[], entry: ClosedCallback): () => void {
+    callbacks.push(entry);
+    return () => {
+        const index = callbacks.indexOf(entry);
+        if (index >= 0) callbacks.splice(index, 1);
+    };
+}
+
 // ReadableStream State Machine
 class ReadableStreamController<R = unknown> implements globalThis.ReadableStreamDefaultController<R> {
     #state: 'readable' | 'closed' | 'errored' = 'readable';
@@ -50,7 +60,7 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         resolve: (result: ReadableStreamReadResult<R>) => void;
         reject: (reason?: unknown) => void;
     }> = [];
-    #closedCallbacks: Array<{ resolve: () => void; reject: (reason?: unknown) => void }> = [];
+    #closedCallbacks: ClosedCallback[] = [];
     #backpressureBuffer: Array<{ chunk: R; size: number }> = [];
     #backpressureBufferSize = 0;
     #maxBackpressureSize: number;
@@ -338,13 +348,13 @@ class ReadableStreamController<R = unknown> implements globalThis.ReadableStream
         this.#pendingReads = [];
     }
 
-    _addClosedCallback(resolve: () => void, reject: (reason?: unknown) => void) {
+    _addClosedCallback(resolve: () => void, reject: (reason?: unknown) => void): (() => void) | undefined {
         if (this.#state === 'closed') {
             resolve();
         } else if (this.#state === 'errored') {
             queueMicrotask(() => reject(this.#storedError));
         } else {
-            this.#closedCallbacks.push({ resolve, reject });
+            return registerClosedCallback(this.#closedCallbacks, { resolve, reject });
         }
     }
 
@@ -774,7 +784,7 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
     #queueSize = 0;
     #storedError: unknown = undefined;
     #abortController = new AbortController();
-    #closedCallbacks: Array<{ resolve: () => void; reject: (reason?: unknown) => void }> = [];
+    #closedCallbacks: ClosedCallback[] = [];
     #readyCallbacks: Array<{ resolve: () => void; reject: (reason?: unknown) => void }> = [];
     #startPromise: Promise<void>;
     #started = false;
@@ -995,13 +1005,13 @@ class WritableStreamController<W = unknown> implements globalThis.WritableStream
         this.#onError = callback;
     }
 
-    _addClosedCallback(resolve: () => void, reject: (reason?: unknown) => void): void {
+    _addClosedCallback(resolve: () => void, reject: (reason?: unknown) => void): (() => void) | undefined {
         if (this.#state === 'closed') {
             resolve();
         } else if (this.#state === 'errored') {
             queueMicrotask(() => reject(this.#storedError));
         } else {
-            this.#closedCallbacks.push({ resolve, reject });
+            return registerClosedCallback(this.#closedCallbacks, { resolve, reject });
         }
     }
 

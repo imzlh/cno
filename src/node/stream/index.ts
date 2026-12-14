@@ -2,6 +2,8 @@ export * from './mod';
 export * as promises from './promises';
 
 import { Stream } from './mod';
+import { runPipeline, watchFinished, type CompletionOptions, type StreamCallback } from './lifecycle';
+import { describeReceived, withCode } from '../_internal/errors';
 import * as stream from './mod';
 import * as streamPromises from './promises';
 import * as streamWeb from './web';
@@ -24,57 +26,27 @@ Object.assign(stream.Duplex, {
     toWeb: streamWeb.duplexToWeb,
 });
 
-type StreamCallback = (error?: Error | null) => void;
-type StreamPipelineArgs =
-    | [...streams: unknown[], callback: StreamCallback]
-    | unknown[];
-type PipelineOptionsLike = { signal?: AbortSignal };
-type FinishedOptions = { error?: boolean; readable?: boolean; writable?: boolean; signal?: AbortSignal };
-
-function assertCallback(name: string, callback: unknown): asserts callback is StreamCallback {
+function assertCallback(callback: unknown): asserts callback is StreamCallback {
     if (typeof callback !== 'function') {
-        throw new TypeError(`The "${name}" argument must be of type function`);
+        throw withCode(new TypeError(`The "callback" argument must be of type function. Received ${describeReceived(callback)}`), 'ERR_INVALID_ARG_TYPE');
     }
 }
 
-function isPipelineOptions(value: unknown): value is PipelineOptionsLike {
-    return !!value && typeof value === 'object' && 'signal' in value;
-}
-
-function lastPipelineStream(args: unknown[]): unknown {
-    for (let i = args.length - 1; i >= 0; i--) {
-        if (!isPipelineOptions(args[i])) return args[i];
-    }
-    return undefined;
-}
-
-export function pipeline(...args: StreamPipelineArgs): unknown {
+export function pipeline(...args: unknown[]): Stream {
     const callback = args.pop();
-    assertCallback('callback', callback);
-    const streams = args as Parameters<typeof streamPromises.pipeline>;
-    const promise = streamPromises.pipeline(...streams);
-    const returnValue = lastPipelineStream(args);
-    promise.then(
-        () => callback(null),
-        (error: Error) => callback(error),
-    );
-    return returnValue;
+    assertCallback(callback);
+    return runPipeline(args, callback);
 }
 
 export function finished(
     streamInstance: Stream | globalThis.ReadableStream | globalThis.WritableStream,
-    options?: FinishedOptions | StreamCallback,
+    options?: CompletionOptions | StreamCallback,
     callback?: StreamCallback
-): Stream | globalThis.ReadableStream | globalThis.WritableStream {
+): () => void {
     const cb = typeof options === 'function' ? options : callback;
     const opts = typeof options === 'function' ? undefined : options;
-    assertCallback('callback', cb);
-    const promise = streamPromises.finished(streamInstance, opts);
-    promise.then(
-        () => cb(null),
-        (error: Error) => cb(error),
-    );
-    return streamInstance;
+    assertCallback(cb);
+    return watchFinished(streamInstance, opts, cb);
 }
 
 export const web = streamWeb;

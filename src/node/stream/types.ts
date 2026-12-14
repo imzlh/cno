@@ -4,6 +4,7 @@
 
 import type { EventEmitter } from '../events';
 import type { StringDecoder } from '../string_decoder';
+import type { kPipeError } from './base';
 
 export interface StreamOptions {
     highWaterMark?: number;
@@ -43,6 +44,7 @@ export interface TransformOptions extends DuplexOptions {
 
 export interface PipeOptions {
     end?: boolean;
+    [kPipeError]?: (error: Error) => void;
 }
 
 /* Shared shapes for the iterator helpers. node passes the callback a second
@@ -58,7 +60,12 @@ export type StreamReducer = (previous: unknown, value: unknown, options?: { sign
 
 export type NextTickHost = { nextTick?: (callback: () => void, ...args: unknown[]) => void };
 
-export type DestroyStateLike = { destroyed: boolean; emitClose: boolean; closed: boolean };
+export type DestroyStateLike = {
+    destroyed: boolean;
+    emitClose: boolean;
+    closed: boolean;
+    silentCloseListeners?: Set<() => void>;
+};
 
 export type PipeCleanupEntry = { source: Stream; cleanup: (emitUnpipe?: boolean) => void };
 export type PipeTrackedWritable = Writable & { __pipeCleanups?: PipeCleanupEntry[] };
@@ -86,7 +93,7 @@ export interface StreamConstructor {
  * gives plain Stream instances somewhere to record emitClose/closed. */
 export type BaseStreamState = DestroyStateLike;
 
-export type ReadableState = {
+export type ReadableState = DestroyStateLike & {
     buffer: unknown[];
     objectMode: boolean;
     highWaterMark: number;
@@ -100,17 +107,15 @@ export type ReadableState = {
     emittedReadable: boolean;
     readableListening: boolean;
     resumeScheduled: boolean;
-    destroyed: boolean;
     defaultEncoding: BufferEncoding;
     awaitDrain: number;
     readingMore: boolean;
     decoder: StringDecoder | null;
     encoding: BufferEncoding | null;
     disturbed: boolean;
-    emitClose: boolean;
     autoDestroy: boolean;
-    closed: boolean;
     errorEmitted: boolean;
+    iteratorCancellation: Error | null;
 };
 
 export interface ReadableBase extends Stream {
@@ -162,7 +167,7 @@ export interface ReadableConstructor {
     from(iterable: Iterable<unknown> | AsyncIterable<unknown>, options?: ReadableOptions): Readable;
 }
 
-export type WritableState = {
+export type WritableState = DestroyStateLike & {
     writable?: boolean;
     objectMode: boolean;
     highWaterMark: number;
@@ -175,14 +180,11 @@ export type WritableState = {
     finalCalled: boolean;
     decodeStrings: boolean;
     defaultEncoding: BufferEncoding;
-    destroyed: boolean;
     awaitDrain: number;
-    emitClose: boolean;
     autoDestroy: boolean;
     afterWriteCallbacks: Array<() => void>;
     afterWriteScheduled: boolean;
     pendingDrain: boolean;
-    closed: boolean;
     errorEmitted: boolean;
     /* Callbacks handed to end(); node settles them with the stream's error when
      * one appears and with null on 'finish', so they cannot be armed on 'finish'

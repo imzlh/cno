@@ -40,6 +40,12 @@ import type {
     Writable,
 } from './types';
 
+function cancelIterator(stream: ReadableBase): void {
+    const error = new AbortError();
+    stream._readableState.iteratorCancellation = error;
+    stream.destroy(error);
+}
+
 export interface Readable extends ReadableShape {}
 
 export const Readable: ReadableConstructor = function Readable(this: Readable | undefined, options?: ReadableOptions) {
@@ -301,6 +307,7 @@ async function* iterateReadable(stream: ReadableBase, destroyOnReturn: boolean) 
     stream.on('error', onError);
     stream.on('end', notify);
     stream.on('close', onClose);
+    if (!state.emitClose && !closed) (state.silentCloseListeners ??= new Set()).add(onClose);
     stream.on('readable', notify);
     try {
         for (;;) {
@@ -314,7 +321,7 @@ async function* iterateReadable(stream: ReadableBase, destroyOnReturn: boolean) 
                 if (destroyOnReturn && state.autoDestroy && writable
                     && stream.writable && !stream.writableEnded
                     && ('allowHalfOpen' in stream ? stream.allowHalfOpen !== false : true)) {
-                    stream.destroy(new AbortError());
+                    cancelIterator(stream);
                 }
                 destroyOnReturn = false;
                 return;
@@ -331,7 +338,8 @@ async function* iterateReadable(stream: ReadableBase, destroyOnReturn: boolean) 
         stream.off('readable', notify);
         stream.off('end', notify);
         stream.off('close', onClose);
-        if (destroyOnReturn && !stream.destroyed) stream.destroy(new AbortError());
+        state.silentCloseListeners?.delete(onClose);
+        if (destroyOnReturn && !stream.destroyed) cancelIterator(stream);
         stream.off('error', onError);
         const pendingClose = stream.readableEnded && state.autoDestroy && !stream.closed
             && (!isWritableLike(stream) || stream.writableFinished);
