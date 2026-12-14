@@ -901,6 +901,12 @@ function writeBorrowedBytes(fd: number, bytes: Uint8Array<ArrayBuffer>): number 
     return written;
 }
 
+async function cancelWriteInput(reader: ReadableStreamDefaultReader, error: unknown): Promise<void> {
+    try {
+        await reader.cancel(error);
+    } catch {}
+}
+
 async function writeDirectStream(destination: number | StdioFile, stream: ReadableStream): Promise<number> {
     const reader = stream.getReader();
     let written = 0;
@@ -914,7 +920,7 @@ async function writeDirectStream(destination: number | StdioFile, stream: Readab
         }
         return written;
     } catch (error) {
-        await reader.cancel(error).catch(() => {});
+        void cancelWriteInput(reader, error);
         throw error;
     } finally {
         reader.releaseLock();
@@ -961,7 +967,7 @@ async function writeStream(
         }
         return written;
     } catch (error) {
-        await reader.cancel(error).catch(() => {});
+        void cancelWriteInput(reader, error);
         throw error;
     } finally {
         reader.releaseLock();
