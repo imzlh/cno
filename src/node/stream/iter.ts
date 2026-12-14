@@ -446,7 +446,6 @@ export function toReadableSync(source: SyncSource, options: { highWaterMark?: nu
 
 export function toWritable(writer: PartialWriter): InstanceType<typeof Writable> {
     return new Writable({
-        highWaterMark: Number.MAX_SAFE_INTEGER,
         write(chunk, _encoding, callback): void {
             Promise.resolve(writer.write(chunk as Uint8Array)).then(() => callback(), callback);
         },
