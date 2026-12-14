@@ -34,6 +34,7 @@ export interface ClientRequestOptions extends Pick<TcpNetConnectOpts,
     'lookup' | 'family' | 'hints' | 'localAddress' | 'localPort'
     | 'autoSelectFamily' | 'autoSelectFamilyAttemptTimeout'> {
     auth?: string | null;
+    defaultPort?: number | string;
     headers?: OutgoingHttpHeaders | readonly string[];
     host?: string | null;
     hostname?: string | null;
@@ -54,19 +55,32 @@ export interface ClientRequestOptions extends Pick<TcpNetConnectOpts,
     ciphers?: string;
 }
 
-export function applyClientHeaders(
-    request: Pick<ClientRequestState, 'setHeader'>,
-    headers: ClientRequestOptions['headers'],
-): void {
-    if (!headers) return;
+function applyClientHeaders(request: ClientRequestState, defaultPort: number | string): void {
+    const { headers, auth, path, port, setHost, setDefaultHeaders } = request._options;
     if (Array.isArray(headers)) {
-        for (let i = 0; i < headers.length; i += 2) {
-            request.setHeader(headers[i], headers[i + 1]);
+        for (let index = 0; index < headers.length; index += 2) {
+            request.setHeader(headers[index], headers[index + 1]);
         }
         return;
     }
-    for (const [key, value] of Object.entries(headers)) {
-        if (value !== undefined) request.setHeader(key, value);
+    if (headers) {
+        for (const [key, value] of Object.entries(headers)) {
+            if (value !== undefined) request.setHeader(key, value);
+        }
+    }
+    const includeHost = setHost === undefined ? setDefaultHeaders !== false : setHost;
+    if (includeHost && !request.hasHeader('host')) {
+        let host = request.host;
+        if (request.method === 'CONNECT' && path) {
+            host = request.path;
+        } else {
+            if (!host.startsWith('[') && isIPv6Literal(host)) host = `[${host}]`;
+            if (port && Number(port) !== defaultPort) host += `:${port}`;
+        }
+        request.setHeader('Host', host);
+    }
+    if (auth && !request.hasHeader('authorization')) {
+        request.setHeader('Authorization', `Basic ${Buffer.from(auth).toString('base64')}`);
     }
 }
 
@@ -127,7 +141,7 @@ export interface ClientRequestState<TTransport extends ClientTransport = ClientT
 
 export function initializeClientRequest<
     TOptions extends ClientRequestOptions,
-    TAgent,
+    TAgent extends boolean | { defaultPort?: number },
     TRequest extends ClientRequestState & {
         _options: TOptions;
         agent: TAgent;
@@ -154,7 +168,8 @@ export function initializeClientRequest<
     request.protocol = protocol(options);
     request.agent = resolveAgent(options);
 
-    applyClientHeaders(request, options.headers);
+    const defaultPort = options.defaultPort || (typeof request.agent === 'object' && request.agent.defaultPort);
+    applyClientHeaders(request, defaultPort || (request.protocol === 'https:' ? 443 : 80));
     applyRequestCommonOptions(request);
     request.shouldKeepAlive = agentKeepsAlive(request.agent);
 
@@ -167,7 +182,6 @@ export function initializeClientRequest<
 }
 
 export interface ClientHooks<TRequest extends ClientRequestState = ClientRequestState> {
-    defaultPort: number;
     requestIdPrefix: string;
     waitForSecureConnect?: boolean;
     createIncomingMessage(socket: TRequest['socket']): IncomingMessageTarget;
@@ -360,14 +374,19 @@ export function normalizeRequestOptions<T extends ClientRequestOptions>(options:
 
 export function mergeUrlOptions<T extends ClientRequestOptions>(url: string | URL, options?: T): T {
     const parsed = typeof url === 'string' ? new URL(url) : url;
-    return normalizeRequestOptions({
+    const merged = {
         protocol: parsed.protocol,
         hostname: parsed.hostname,
-        port: parsed.port,
+        port: parsed.port || undefined,
         path: parsed.pathname + parsed.search,
         auth: parsed.username || parsed.password ? `${parsed.username}:${parsed.password}` : undefined,
-        ...(options || {}),
-    } as T);
+        ...options,
+    } as T;
+    if (parsed.protocol === 'http:' && typeof merged.method === 'string' && merged.method.toUpperCase() === 'CONNECT'
+        && options && !Object.hasOwn(options, 'path') && merged.path?.startsWith('/')) {
+        merged.path = merged.path.slice(1) || '/';
+    }
+    return normalizeRequestOptions(merged);
 }
 
 export function normalizeClientRequestArgs<T extends ClientRequestOptions, TResponse>(
@@ -397,7 +416,7 @@ export function encodeRequestChunk(chunk: unknown, encoding?: BufferEncoding): U
 }
 
 function resolvePort(port: number | string | null | undefined, fallback: number): number {
-    return typeof port === 'string' ? parseInt(port) : port || fallback;
+    return port ? Number(port) : fallback;
 }
 
 function isIPv6Literal(host: string): boolean {
@@ -590,18 +609,6 @@ function waitForSecureConnectIfNeeded(transport: ClientTransport, hooks: ClientH
     });
 }
 
-function applyConnectedRequestOptions<TRequest extends ClientRequestState>(request: TRequest, hooks: ClientHooks<TRequest>): void {
-    const port = resolvePort(request._options.port, hooks.defaultPort);
-    const setHost = request._options.setHost !== false;
-
-    if (setHost && !request.hasHeader('host')) {
-        request.setHeader('Host', port === 80 || port === 443 ? request.host : `${request.host}:${port}`);
-    }
-    if (request._options.auth && !request.hasHeader('authorization')) {
-        request.setHeader('Authorization', `Basic ${btoa(request._options.auth)}`);
-    }
-}
-
 export function connectRequest<TRequest extends ClientRequestState>(request: TRequest, hooks: ClientHooks<TRequest>): Promise<void> {
     if (request._connectPromise) return request._connectPromise;
     request._connectPromise = (async () => {
@@ -615,7 +622,6 @@ export function connectRequest<TRequest extends ClientRequestState>(request: TRe
 
         assignRequestTransport(request, transport);
         request.emit('socket', request.socket);
-        applyConnectedRequestOptions(request, hooks);
     })();
     return request._connectPromise;
 }
@@ -624,7 +630,6 @@ export function connectRequestWithAgent<TRequest extends ClientRequestState>(req
     if (request._connectPromise) return request._connectPromise;
     request._connectPromise = (async () => {
         request._requestId = request._requestId || nextNodeRequestId(hooks.requestIdPrefix);
-        applyConnectedRequestOptions(request, hooks);
         const agentOptions = {
             ...request._options,
             // Use the effective host for the Agent pool identity. URL requests
@@ -706,7 +711,7 @@ export async function sendRequestLine<TRequest extends ClientRequestState>(reque
 export function formatClientRequestHeader<TRequest extends ClientRequestState>(request: TRequest): string {
     // Node injects Connection on the wire without exposing it via getHeader().
     let extra = '';
-    if (!request.hasHeader('connection')) {
+    if (request._options.setDefaultHeaders !== false && !request.hasHeader('connection')) {
         const agent = (request as TRequest & { agent?: unknown; shouldKeepAlive?: boolean }).agent;
         const keepAlive = !!(
             agent &&

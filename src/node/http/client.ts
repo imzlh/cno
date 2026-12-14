@@ -31,7 +31,6 @@ export interface ClientRequestArgs extends ClientRequestOptions {
     _defaultAgent?: Agent;
     agent?: Agent | boolean;
     createConnection?: (options: ClientRequestArgs, oncreate: (err: Error | null, socket: Socket) => void) => Socket | null;
-    defaultPort?: number | string;
     insecureHTTPParser?: boolean;
     maxHeaderSize?: number;
     uniqueHeaders?: Array<string | string[]>;
@@ -74,7 +73,6 @@ export interface ClientRequestImplConstructor {
 }
 
 const HTTP_CLIENT_HOOKS: ClientHooks<ClientRequestImpl> = {
-    defaultPort: 80,
     requestIdPrefix: 'http-fetch',
     createIncomingMessage: (socket) => new IncomingMessageImpl(socket),
     connect: (request) => connectPlainTransport(request, 80),

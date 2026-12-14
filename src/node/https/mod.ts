@@ -587,7 +587,6 @@ interface HttpsClientRequestConstructor {
 }
 
 const HTTPS_CLIENT_HOOKS: ClientHooks<HttpsClientRequest> = {
-    defaultPort: 443,
     requestIdPrefix: 'https-fetch',
     waitForSecureConnect: true,
     createIncomingMessage: (socket) => new IncomingMessageImpl(socket),
