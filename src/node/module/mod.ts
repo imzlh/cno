@@ -3,14 +3,16 @@
  * Connected to cts via cts.internal bridge (no direct cts imports)
  */
 
-import { fileURLToPath } from '../url';
+import { fileURLToPath, pathToFileURL } from '../url';
 import path from '../path';
 import { getCtsBridge, registerNodeModuleInterop } from '../_internal/cts-bridge';
+import { withCode } from '../_internal/errors';
 import type { ModuleHooks, ModuleLoaderBridge, NodeModuleInterop } from '../_internal/module-loader';
 import { getEnv } from '../../utils/env';
 
 const os = import.meta.use('os');
 const fs = import.meta.use('fs');
+const engine = import.meta.use('engine');
 const evbus = import.meta.use('evbus');
 
 const { basename, dirname, isAbsolute: isAbsolutePath, join, resolve: resolvePath } = path;
@@ -408,27 +410,85 @@ export function findSourceMap(_path: string, _error?: Error): SourceMap | undefi
     return undefined;
 }
 
-/**
- * Walk up from a file URL/absolute path to the nearest package.json.
- * Node requires a file: URL when the first argument is not a bare specifier.
- */
-export function findPackageJSON(specifier: string | URL, base?: string | URL): string | undefined {
-    const anchor = base ?? specifier;
-    let start: string;
-    if (anchor instanceof URL || (typeof anchor === 'string' && anchor.startsWith('file:'))) {
-        start = fileURLToPath(anchor);
-    } else {
-        throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
+function nearestPackageJSON(directory: string): string | undefined {
+    while (basename(directory) !== 'node_modules') {
+        const candidate = join(directory, 'package.json');
+        if (fs.exists(candidate) && fs.stat(candidate).isFile) return candidate;
+        const parent = dirname(directory);
+        if (parent === directory) break;
+        directory = parent;
+    }
+    return undefined;
+}
+
+function packageRootJSON(request: string, parent: URL): string {
+    if (parent.protocol !== 'file:') throw withCode(new TypeError('Invalid URL'), 'ERR_INVALID_URL');
+    const filename = fileURLToPath(parent);
+    const match = /^(?:@[^/]+\/)?[^/]+/.exec(request);
+    const name = match?.[0];
+    if (!name || name.startsWith('.') || (name.startsWith('@') && !name.includes('/')) || /[%\\]/.test(name)) {
+        throw withCode(new TypeError(`Invalid module "${request}" is not a valid package name imported from ${filename}`),
+            'ERR_INVALID_MODULE_SPECIFIER');
     }
 
-    let dir = dirname(start);
-    while (true) {
-        const candidate = join(dir, 'package.json');
-        if (fs.exists(candidate)) return candidate;
-        const up = dirname(dir);
-        if (up === dir) return undefined;
-        dir = up;
+    const directory = filename.endsWith(path.sep) ? filename : dirname(filename);
+    const scope = nearestPackageJSON(directory);
+    if (scope) {
+        const text = engine.decodeString(fs.readFile(scope));
+        let config: { name?: unknown; exports?: unknown };
+        try {
+            config = JSON.parse(text.replace(/^\uFEFF/, ''));
+        } catch {
+            throw withCode(new Error(`Invalid package config ${scope}.`), 'ERR_INVALID_PACKAGE_CONFIG');
+        }
+        if (config?.name === name && config.exports != null) return scope;
     }
+    for (const searchPath of _nodeModulePaths(directory)) {
+        const root = join(searchPath, name);
+        if (fs.exists(root) && fs.stat(root).isDirectory) return join(root, 'package.json');
+    }
+    throw withCode(new Error(`Cannot find package '${name}' imported from ${filename}`), 'ERR_MODULE_NOT_FOUND');
+}
+
+export function findPackageJSON(specifier: string | URL, base: string | URL = 'data:'): string | undefined {
+    if (arguments.length === 0) throw withCode(new TypeError('The "specifier" argument must be specified'), 'ERR_MISSING_ARGS');
+    if (typeof specifier === 'symbol') {
+        throw withCode(new TypeError('The "specifier" argument must be of type string'), 'ERR_INVALID_ARG_TYPE');
+    }
+    if (typeof base !== 'string' && !(base instanceof URL)) {
+        throw withCode(new TypeError('The "base" argument must be of type string'), 'ERR_INVALID_ARG_TYPE');
+    }
+    const parent = base instanceof URL ? base : isAbsolutePath(base) ? pathToFileURL(base) : new URL(base);
+    const request = `${specifier}`;
+    const hasScheme = /^[a-z][a-z\d+.-]*:/i.test(request);
+    if (request && !hasScheme && !/^\.{0,2}(?:\/|$)/.test(request)) {
+        return packageRootJSON(request, parent);
+    }
+
+    let target: URL;
+    try {
+        target = hasScheme ? new URL(request) : new URL(request, parent);
+    } catch (error) {
+        if (hasScheme) throw error;
+        throw withCode(new TypeError(`Failed to resolve module specifier "${request}" from "${parent.href}"`),
+            'ERR_UNSUPPORTED_RESOLVE_REQUEST');
+    }
+    if (target.protocol !== 'file:') {
+        throw withCode(new TypeError('The URL must be of scheme file'), 'ERR_INVALID_URL_SCHEME');
+    }
+    if (/%2f|%5c/i.test(target.pathname)) {
+        throw withCode(new TypeError(`Invalid module "${target.pathname}" must not include encoded separators`),
+            'ERR_INVALID_MODULE_SPECIFIER');
+    }
+    const filename = fileURLToPath(target);
+    if (filename.endsWith(path.sep)) return nearestPackageJSON(filename);
+    if (!fs.exists(filename)) {
+        const from = parent.protocol === 'file:' ? fileURLToPath(parent) : parent.href;
+        throw Object.assign(new Error(`Cannot find module '${filename}' imported from ${from}`), {
+            code: 'ERR_MODULE_NOT_FOUND', url: target.href,
+        });
+    }
+    return nearestPackageJSON(dirname(fs.stat(filename).isDirectory ? filename : fs.realpath(filename)));
 }
 
 export const globalPaths: string[] = [];
