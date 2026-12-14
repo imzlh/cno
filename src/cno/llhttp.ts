@@ -14,6 +14,7 @@ const METHODS: CNO.HttpMethod[] = [
 const CRLF = new Uint8Array([0x0D, 0x0A]);
 
 type HttpStreamMessage = CNO.HttpRequestMessage | CNO.HttpResponseMessage;
+type ParserMode = typeof http.REQUEST | typeof http.RESPONSE;
 
 // View over the parser's buffer, never a copy: the parser reuses it between events.
 function toByteView(buf: CModuleHTTP.BufferSource): Uint8Array {
@@ -23,9 +24,9 @@ function toByteView(buf: CModuleHTTP.BufferSource): Uint8Array {
 const decode = (buf: CModuleHTTP.BufferSource, off: number, len: number): string =>
     engine.decodeString(toByteView(buf).subarray(off, off + len));
 
-function mapState(raw: CModuleHTTP.ParserState, parserType: 0 | 1): CNO.HttpParserState {
+function mapState(raw: CModuleHTTP.ParserState): CNO.HttpParserState {
     return {
-        type: parserType === 0 ? 'request' : 'response',
+        type: raw.type === http.REQUEST ? 'request' : 'response',
         httpMajor: raw.httpMajor,
         httpMinor: raw.httpMinor,
         statusCode: raw.status,
@@ -41,36 +42,26 @@ const encode = engine.encodeString;
 
 class LLHttpParser implements CNO.HttpParser {
     #parser: CModuleHTTP.Parser;
-    #type: 0 | 1;
-    #events: CNO.HttpParserEvents;
 
-    constructor(type: 0 | 1, events: CNO.HttpParserEvents) {
-        this.#type = type;
-        this.#events = events;
-        this.#parser = new http.Parser(type);
-        this.#wire();
-    }
-
-    #wire(): void {
-        const p = this.#parser;
-        const e = this.#events;
+    constructor(type: ParserMode, events: CNO.HttpParserEvents) {
+        const parser = this.#parser = new http.Parser(type);
         // llhttp hands out slices of its own buffer: text events get decoded,
         // body events get an owned copy (the buffer is reused after the event).
         const text = (key: 'onUrl' | 'onStatus' | 'onHeaderField' | 'onHeaderValue') => {
-            const handler = e[key];
-            if (handler) p[key] = (buf, off, len) => { handler(decode(buf, off, len)); };
+            const handler = events[key];
+            parser[key] = handler ? (buf, off, len) => { handler(decode(buf, off, len)); } : ignoreData;
         };
         text('onUrl');
         text('onStatus');
         text('onHeaderField');
         text('onHeaderValue');
 
-        const { onHeadersComplete, onBody, onMessageComplete, onChunkHeader, onChunkComplete } = e;
-        if (onHeadersComplete) p.onHeadersComplete = () => { onHeadersComplete(mapState(p.state, this.#type)); };
-        if (onBody) p.onBody = (buf, off, len) => { onBody(toByteView(buf).slice(off, off + len)); };
-        if (onMessageComplete) p.onMessageComplete = () => { onMessageComplete(); };
-        if (onChunkHeader) p.onChunkHeader = () => { onChunkHeader(0); }; // llhttp gives no chunk length
-        if (onChunkComplete) p.onChunkComplete = () => { onChunkComplete(); };
+        const { onHeadersComplete, onBody, onMessageComplete, onChunkHeader, onChunkComplete } = events;
+        if (onHeadersComplete) parser.onHeadersComplete = () => { onHeadersComplete(mapState(parser.state)); };
+        parser.onBody = onBody ? (buf, off, len) => { onBody(toByteView(buf).slice(off, off + len)); } : ignoreData;
+        if (onMessageComplete) parser.onMessageComplete = () => { onMessageComplete(); };
+        if (onChunkHeader) parser.onChunkHeader = () => { onChunkHeader(0); }; // llhttp gives no chunk length
+        if (onChunkComplete) parser.onChunkComplete = () => { onChunkComplete(); };
     }
 
     execute(data: Uint8Array | ArrayBuffer): CNO.HttpParserResult {
@@ -88,16 +79,15 @@ class LLHttpParser implements CNO.HttpParser {
     resume(): void { this.#parser.resume(); }
 
     reset(type?: 'request' | 'response'): void {
-        const t = type === 'response' ? 1 : 0;
-        this.#type = t as 0 | 1;
-        this.#parser.reset(t);
-        this.#wire();
+        this.#parser.reset(type === undefined ? undefined : type === 'response' ? http.RESPONSE : http.REQUEST);
     }
 
     get state(): CNO.HttpParserState {
-        return mapState(this.#parser.state, this.#type);
+        return mapState(this.#parser.state);
     }
 }
+
+function ignoreData(): void {}
 
 function createRequestParser(events: CNO.HttpParserEvents): CNO.HttpParser {
     return new LLHttpParser(http.REQUEST, events);
@@ -111,7 +101,7 @@ function createResponseParser(events: CNO.HttpParserEvents): CNO.HttpParser {
 
 class StreamingParser<T extends HttpStreamMessage> implements CNO.StreamingHttpParser {
     #parser: CModuleHTTP.Parser;
-    #type: 0 | 1;
+    #type: ParserMode;
     #onMessage: (msg: T) => void;
     #onError?: (err: Error) => void;
 
@@ -131,7 +121,7 @@ class StreamingParser<T extends HttpStreamMessage> implements CNO.StreamingHttpP
     #bodyStream: ReadableStream<Uint8Array> | null = null;
     #expectContinue = false;
 
-    constructor(type: 0 | 1, onMessage: (msg: T) => void, onError?: (err: Error) => void) {
+    constructor(type: ParserMode, onMessage: (msg: T) => void, onError?: (err: Error) => void) {
         this.#type = type;
         this.#onMessage = onMessage;
         this.#onError = onError;
@@ -235,13 +225,10 @@ class StreamingParser<T extends HttpStreamMessage> implements CNO.StreamingHttpP
                 };
             }
 
-            this.#onMessage(msg as T);
-
-            // Reset for next message on keep-alive
-            if (this.#keepAlive) {
-                this.#resetAccum();
-                this.#parser.reset(this.#type);
-                this.#wire();
+            try {
+                this.#onMessage(msg as T);
+            } finally {
+                if (this.#keepAlive) this.#resetAccum();
             }
         };
     }
@@ -280,8 +267,7 @@ class StreamingParser<T extends HttpStreamMessage> implements CNO.StreamingHttpP
 
     reset(): void {
         this.#resetAccum();
-        this.#parser.reset(this.#type);
-        this.#wire();
+        this.#parser.reset();
     }
 
     get expectContinue(): boolean { return this.#expectContinue; }
@@ -298,16 +284,16 @@ function createResponseStreamParser(onMessage: (msg: CNO.HttpResponseMessage) =>
 // One-shot parse
 
 function parseRequest(data: Uint8Array | ArrayBuffer): CNO.HttpRequestMessage {
-    return parseMessage(data, 0);
+    return parseMessage(data, http.REQUEST);
 }
 
 function parseResponse(data: Uint8Array | ArrayBuffer): CNO.HttpResponseMessage {
-    return parseMessage(data, 1);
+    return parseMessage(data, http.RESPONSE);
 }
 
-function parseMessage(data: Uint8Array | ArrayBuffer, type: 0): CNO.HttpRequestMessage;
-function parseMessage(data: Uint8Array | ArrayBuffer, type: 1): CNO.HttpResponseMessage;
-function parseMessage(data: Uint8Array | ArrayBuffer, type: 0 | 1): HttpStreamMessage {
+function parseMessage(data: Uint8Array | ArrayBuffer, type: typeof http.REQUEST): CNO.HttpRequestMessage;
+function parseMessage(data: Uint8Array | ArrayBuffer, type: typeof http.RESPONSE): CNO.HttpResponseMessage;
+function parseMessage(data: Uint8Array | ArrayBuffer, type: ParserMode): HttpStreamMessage {
     const buf = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
     let method: CNO.HttpMethod = 'GET';
     let url = '';
@@ -321,8 +307,8 @@ function parseMessage(data: Uint8Array | ArrayBuffer, type: 0 | 1): HttpStreamMe
     let httpMinor = 1;
     const bodyChunks: Uint8Array[] = [];
 
-    const parser = new http.Parser(type === 0 ? http.REQUEST : http.RESPONSE);
-    if (type === 0) {
+    const parser = new http.Parser(type);
+    if (type === http.REQUEST) {
         parser.onUrl = (buffer, offset, length) => { url += decode(buffer, offset, length); };
     } else {
         parser.onStatus = (buffer, offset, length) => { statusText += decode(buffer, offset, length); };
@@ -342,7 +328,7 @@ function parseMessage(data: Uint8Array | ArrayBuffer, type: 0 | 1): HttpStreamMe
             headerField = ''; headerValue = null;
         }
         const state = parser.state;
-        if (type === 0) {
+        if (type === http.REQUEST) {
             method = METHODS[state.method] ?? 'GET';
             upgrade = state.upgrade;
         } else {
@@ -351,12 +337,12 @@ function parseMessage(data: Uint8Array | ArrayBuffer, type: 0 | 1): HttpStreamMe
         keepAlive = state.keepAlive;
         httpMajor = state.httpMajor;
         httpMinor = state.httpMinor;
-        if (type === 1 && !statusText) statusText = http.strstatus(statusCode);
+        if (type === http.RESPONSE && !statusText) statusText = http.strstatus(statusCode);
     };
     parser.onBody = (b, off, len) => { bodyChunks.push(toByteView(b).slice(off, off + len)); };
 
     const result = parser.execute(buf);
-    if (result.errno !== 0 && (type === 1 || result.name !== 'HPE_PAUSED_UPGRADE')) {
+    if (result.errno !== 0 && (type === http.RESPONSE || result.name !== 'HPE_PAUSED_UPGRADE')) {
         throw new Error(`HTTP parse error: ${result.reason ?? result.name}`);
     }
     parser.finish();
@@ -365,7 +351,7 @@ function parseMessage(data: Uint8Array | ArrayBuffer, type: 0 | 1): HttpStreamMe
         ? new ReadableStream({ start(c) { for (const ch of bodyChunks) c.enqueue(ch); c.close(); } })
         : null;
 
-    if (type === 0) {
+    if (type === http.REQUEST) {
         return { method, url, httpVersion: `${httpMajor}.${httpMinor}`, headers, body, upgrade, keepAlive };
     }
     return { statusCode, statusText, httpVersion: `${httpMajor}.${httpMinor}`, headers, body, keepAlive };
