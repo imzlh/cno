@@ -120,6 +120,12 @@ function assertByteSource(buf: unknown): void {
     throw err;
 }
 
+function holdPendingTail(decoder: StringDecoder, bytes: Uint8Array, length: number): Uint8Array {
+    const end = bytes.byteLength - length;
+    decoder._pending = new Uint8Array(bytes.subarray(end));
+    return bytes.subarray(0, end);
+}
+
 StringDecoder.prototype.write = function write(this: StringDecoder, buf: Buffer | ByteView): string {
     if (typeof buf === 'string') return buf;
     assertByteSource(buf);
@@ -132,10 +138,7 @@ StringDecoder.prototype.write = function write(this: StringDecoder, buf: Buffer 
 
     if (this.encoding === 'base64' || this.encoding === 'base64url') {
         const remainder = bytes.byteLength % 3;
-        if (remainder > 0) {
-            this._pending = bytes.subarray(bytes.byteLength - remainder);
-            bytes = bytes.subarray(0, bytes.byteLength - remainder);
-        }
+        if (remainder > 0) bytes = holdPendingTail(this, bytes, remainder);
         return bytes.byteLength === 0 ? '' : base64Encode(bytes, this.encoding === 'base64url');
     }
 
@@ -148,10 +151,7 @@ StringDecoder.prototype.write = function write(this: StringDecoder, buf: Buffer 
             const lastUnit = lo === undefined || hi === undefined ? 0 : lo | (hi << 8);
             if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) pendingBytes += 2;
         }
-        if (pendingBytes > 0) {
-            this._pending = bytes.subarray(bytes.byteLength - pendingBytes);
-            bytes = bytes.subarray(0, bytes.byteLength - pendingBytes);
-        }
+        if (pendingBytes > 0) bytes = holdPendingTail(this, bytes, pendingBytes);
         return decodeUtf16le(bytes);
     }
 
@@ -163,10 +163,7 @@ StringDecoder.prototype.write = function write(this: StringDecoder, buf: Buffer 
 
     if (this.encoding === 'utf8') {
         const trailing = utf8PendingTail(bytes);
-        if (trailing > 0) {
-            this._pending = bytes.subarray(bytes.byteLength - trailing);
-            bytes = bytes.subarray(0, bytes.byteLength - trailing);
-        }
+        if (trailing > 0) bytes = holdPendingTail(this, bytes, trailing);
         // Malformed bytes need WHATWG replacement.
         return bytes.byteLength === 0 ? '' : utf8DecodeReplace(bytes);
     }
