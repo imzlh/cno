@@ -235,6 +235,14 @@ class WebSocketConnection<T> implements BunServerWebSocket<T> {
     }
 }
 
+async function discardUpgradeResponse(result: unknown, reason?: unknown): Promise<void> {
+    try {
+        if (!(result instanceof Response)) return;
+        const body = result.body;
+        if (body && !body.locked) await body.cancel(reason);
+    } catch {}
+}
+
 export class BunWebSocketServer<T = unknown> {
     readonly #requests = new WeakMap<Request, { response?: Response }>();
     readonly #sockets = new Set<WebSocketConnection<T>>();
@@ -258,18 +266,19 @@ export class BunWebSocketServer<T = unknown> {
         this.#requests.set(request, state);
         try {
             const result = await dispatch();
-            if (state.response) return state.response;
+            if (state.response) {
+                if (result) void discardUpgradeResponse(result);
+                return state.response;
+            }
             if (!(result instanceof Response)) throw new TypeError('Bun.serve: handler must return a Response or upgrade the request.');
             return result;
         } catch (error) {
             if (!state.response) throw error;
             try {
-                const reported = reportError(error);
-                if (reported && typeof (reported as PromiseLike<unknown>).then === 'function') {
-                    void Promise.resolve(reported).catch(failure => {
-                        queueMicrotask(() => { throw failure; });
-                    });
-                }
+                void Promise.resolve(reportError(error)).then(
+                    result => discardUpgradeResponse(result, error),
+                    failure => { queueMicrotask(() => { throw failure; }); },
+                );
             } catch (failure) {
                 queueMicrotask(() => { throw failure; });
             }
