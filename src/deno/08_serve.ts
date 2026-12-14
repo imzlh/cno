@@ -126,11 +126,16 @@ function isBodylessStatus(status: number): boolean {
     return (status >= 100 && status < 200) || status === 204 || status === 205 || status === 304;
 }
 
-async function cancelReaderQuietly(reader: ReadableStreamDefaultReader<Uint8Array>, reason: unknown): Promise<void> {
+async function cancelBodyQuietly(source: Response | ReadableStreamDefaultReader<Uint8Array>, reason: unknown): Promise<void> {
     try {
-        await reader.cancel(reason);
+        if (source instanceof Response) {
+            const body = source.body;
+            if (body && !body.locked) await body.cancel(reason);
+        } else {
+            await source.cancel(reason);
+        }
     } catch {
-        // Downstream is already failing; keep the original write error.
+        // Preserve the original response failure.
     }
 }
 
@@ -334,7 +339,7 @@ class ResponseAdapter {
         let cancellation: Promise<void> | undefined;
         const cancelBody = (reason: unknown) => {
             if (!reader) return Promise.resolve();
-            return cancellation ??= cancelReaderQuietly(reader, reason);
+            return cancellation ??= cancelBodyQuietly(reader, reason);
         };
         // A proxy may be awaiting an idle upstream read when the client leaves.
         // Cancel that read immediately instead of waiting for another body write.
@@ -523,6 +528,7 @@ function serve(
                 try {
                     adapter.verify(response);
                 } catch (error) {
+                    void cancelBodyQuietly(response, error);
                     (response as WebSocketResponse)[kWebSocket]?.reject(error);
                     throw error;
                 }
