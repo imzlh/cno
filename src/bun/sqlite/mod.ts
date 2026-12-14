@@ -364,6 +364,11 @@ export interface StatementOptions {
 
 type StatementConstructor<T> = new (...args: any[]) => T;
 
+interface UncachedQuery {
+    statement: WeakRef<Statement>;
+    native: WeakRef<Sqlite3Stmt>;
+}
+
 /** A Bun prepared statement backed by circu.js' native SQLite statement. */
 export class Statement<ReturnType = unknown> {
     #database: Database;
@@ -394,7 +399,7 @@ export class Statement<ReturnType = unknown> {
         this.#sourceSQL = sourceSQL;
         this.#closeWithDatabase = closeWithDatabase;
         this.#safeIntegerMode = database.safeIntegers;
-        database._registerStatement(this);
+        database._registerStatement(this, statement);
     }
 
     get isFinalized(): boolean {
@@ -575,8 +580,11 @@ export class Database {
 
     private nativeHandle: Sqlite3Handle | null;
     private closed = false;
-    private readonly statements = new Set<Statement>();
+    private readonly statements = new Map<Statement, Sqlite3Stmt>();
     private readonly queryCache = new Map<string, Statement>();
+    private readonly uncachedQueries = new Set<UncachedQuery>();
+    private readonly uncachedRefs = new WeakMap<Statement, UncachedQuery>();
+    private queryFinalizer?: FinalizationRegistry<UncachedQuery>;
     private transactionSerial = 0;
 
     constructor(filename?: string, options?: number | DatabaseOptions) {
@@ -650,6 +658,8 @@ export class Database {
         if (sql.length <= 64 * 1024 && Database.MAX_QUERY_CACHE_SIZE > 0) {
             this.queryCache.set(sql, statement);
             this.evictQueryCache();
+        } else {
+            this.trackUncachedQuery(statement);
         }
         return statement;
     }
@@ -693,7 +703,22 @@ export class Database {
             firstError = error;
         }
 
-        for (const statement of [...this.statements]) {
+        this.queryFinalizer = undefined;
+        const outstanding = [...this.statements.keys()];
+        for (const ref of this.uncachedQueries) {
+            const statement = ref.statement.deref();
+            if (statement) {
+                outstanding.push(statement);
+            } else {
+                this.uncachedQueries.delete(ref);
+                try {
+                    nativeCall(() => ref.native.deref()?.finalize());
+                } catch (error) {
+                    firstError ??= error;
+                }
+            }
+        }
+        for (const statement of outstanding) {
             if (throwOnError || statement._closesWithDatabase()) {
                 try {
                     statement._finalizeFromDatabase();
@@ -819,14 +844,20 @@ export class Database {
     }
 
     /** @internal */
-    _registerStatement(statement: Statement): void {
-        this.statements.add(statement);
+    _registerStatement(statement: Statement, handle: Sqlite3Stmt): void {
+        this.statements.set(statement, handle);
     }
 
     /** @internal */
     _statementFinalized(statement: Statement, closeWithDatabase: boolean): void {
-        this.statements.delete(statement);
-        if (closeWithDatabase) {
+        if (!this.statements.delete(statement)) {
+            const ref = this.uncachedRefs.get(statement);
+            if (ref) {
+                this.uncachedRefs.delete(statement);
+                this.uncachedQueries.delete(ref);
+                this.queryFinalizer?.unregister(ref);
+            }
+        } else if (closeWithDatabase) {
             for (const [sql, cached] of this.queryCache) {
                 if (cached === statement) this.queryCache.delete(sql);
             }
@@ -880,22 +911,31 @@ export class Database {
         }
     }
 
+    private trackUncachedQuery(statement: Statement): void {
+        const handle = this.statements.get(statement)!;
+        const ref = { statement: new WeakRef(statement), native: new WeakRef(handle) };
+        this.queryFinalizer ??= new FinalizationRegistry(this.uncachedQueries.delete.bind(this.uncachedQueries));
+        this.queryFinalizer.register(handle, ref, ref);
+        this.uncachedRefs.set(statement, ref);
+        this.uncachedQueries.add(ref);
+        this.statements.delete(statement);
+    }
+
     private evictQueryCache(): void {
         const limit = Number.isInteger(Database.MAX_QUERY_CACHE_SIZE) && Database.MAX_QUERY_CACHE_SIZE >= 0
             ? Database.MAX_QUERY_CACHE_SIZE
             : DEFAULT_QUERY_CACHE_SIZE;
         while (this.queryCache.size > limit) {
-            const oldest = this.queryCache.keys().next().value as string | undefined;
-            if (oldest === undefined) return;
-            this.queryCache.delete(oldest);
-            // Eviction drops the cache's reference, but the statement remains
-            // live if user code retained it. Database.close() still owns every
-            // query statement through the outstanding-statement set.
+            const oldest = this.queryCache.entries().next();
+            if (oldest.done) return;
+            const [sql, statement] = oldest.value;
+            this.queryCache.delete(sql);
+            this.trackUncachedQuery(statement);
         }
     }
 
     private closeNativeIfReady(): void {
-        if (!this.closed || this.statements.size !== 0 || !this.nativeHandle) return;
+        if (!this.closed || this.statements.size !== 0 || this.uncachedQueries.size !== 0 || !this.nativeHandle) return;
         const handle = this.nativeHandle;
         nativeCall(() => handle.close());
         this.nativeHandle = null;
