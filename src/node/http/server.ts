@@ -1,10 +1,14 @@
 import { Readable, Writable } from '../stream';
 import { createWriteAfterEndError } from '../stream/_shared';
+import type { EventEmitter } from '../events';
 import { Socket, Server as NetServer, AddressInfo, type HttpOwnedTransport } from '../net';
+import { refreshSocketTimeout } from '../net/socket';
 import { normalizeTcpHost } from '../net/_shared';
 import { closeQuietly } from '../_internal/close';
 import { deferTick } from '../_internal/defer-tick';
-import { encoderForEncoding } from '../_internal/server-response-adapter';
+import { validateAbortSignal, validateNumber } from '../util/dgram-validate';
+import { withCode } from '../_internal/errors';
+import type { H1ServerConnection } from '@cnojs/http/h1';
 import type { HttpRequest, HttpResponse, Server as HttpServer } from '@cnojs/http/server';
 import {
     buildNodeServerUrl,
@@ -19,6 +23,7 @@ import { isTransportDisconnectError, normalizeErrnoError } from '../_internal/er
 import { arrayBufferBackedBytes, viewToUint8Array } from '../_internal/buffer';
 import {
     createHeadersSentError,
+    encoderForEncoding,
     ServerResponseAdapter,
     type ResponseAdapterServeHook,
 } from '../_internal/server-response-adapter';
@@ -79,17 +84,48 @@ export function createAttachedSocket(
 
 export function createServerRequestObjects(
     socket: MessageSocket | null,
-    timeout?: number,
-    timeoutCallback?: () => void,
+    keepAliveTimeout: number,
 ): { incoming: IncomingMessageImpl; response: ServerResponseImpl } {
     const incoming = new IncomingMessageImpl(socket);
-    if (timeout !== undefined) incoming.setTimeout(timeout, timeoutCallback);
-
     const response = new ServerResponseImpl();
     response.req = incoming;
+    response._keepAliveTimeout = keepAliveTimeout;
     if (socket) response.assignSocket(socket);
 
     return { incoming, response };
+}
+
+type KeepAliveSettings = Pick<Server, 'keepAliveTimeout' | 'keepAliveTimeoutBuffer'>;
+
+export function initKeepAlive(server: KeepAliveSettings, options: Partial<KeepAliveSettings>): void {
+    const { keepAliveTimeout = 5000, keepAliveTimeoutBuffer = 1000 } = options;
+    for (const [name, value] of Object.entries({ keepAliveTimeout, keepAliveTimeoutBuffer })) {
+        validateNumber(value, name);
+        if (!Number.isSafeInteger(value) || value < 0) {
+            const range = Number.isInteger(value) ? `>= 0 && <= ${Number.MAX_SAFE_INTEGER}` : 'an integer';
+            throw withCode(new RangeError(`The value of "${name}" is out of range. It must be ${range}. Received ${value}`), 'ERR_OUT_OF_RANGE');
+        }
+    }
+    server.keepAliveTimeout = keepAliveTimeout;
+    server.keepAliveTimeoutBuffer = keepAliveTimeoutBuffer;
+}
+
+export function setServerIdleTimeout(server: KeepAliveSettings & { timeout: number }, socket: MessageSocket): void {
+    const { keepAliveTimeout, keepAliveTimeoutBuffer } = server;
+    const buffer = Number.isFinite(keepAliveTimeoutBuffer) && keepAliveTimeoutBuffer >= 0 ? keepAliveTimeoutBuffer : 1000;
+    socket.setTimeout(Number.isFinite(keepAliveTimeout) && keepAliveTimeout > 0 ? keepAliveTimeout + buffer : server.timeout);
+}
+
+export function dispatchServerTimeout(
+    server: EventEmitter,
+    socket: MessageSocket,
+    request?: IncomingMessage | null,
+    response?: ServerResponseImpl,
+): void {
+    const requestHandled = request && !request.complete && request.emit('timeout', socket);
+    const responseHandled = response?.socket === socket && response.emit('timeout', socket);
+    const serverHandled = server.emit('timeout', socket);
+    if (!requestHandled && !responseHandled && !serverHandled) socket.destroy();
 }
 
 export function applyCoreServerRequest(incoming: IncomingMessageImpl, request: Pick<HttpRequest, 'method' | 'url' | 'httpVersion' | 'headers'>): void {
@@ -153,7 +189,8 @@ Object.defineProperty(IncomingMessageImpl.prototype, 'connection', {
 });
 
 IncomingMessageImpl.prototype.setTimeout = function setTimeout(this: IncomingMessageImpl, msecs: number, callback?: () => void): IncomingMessageImpl {
-    this.socket?.setTimeout(msecs, callback);
+    if (callback) this.on('timeout', callback);
+    this.socket?.setTimeout(msecs);
     return this;
 };
 
@@ -224,8 +261,9 @@ Object.defineProperty(OutgoingMessageImpl.prototype, 'connection', {
 });
 
 OutgoingMessageImpl.prototype.setTimeout = function setTimeout(this: OutgoingMessageImpl, msecs: number, callback?: () => void): OutgoingMessageImpl {
-    if (this.socket) this.socket.setTimeout(msecs, callback);
-    else if (callback) this.once('socket', () => this.socket?.setTimeout(msecs, callback));
+    if (callback) this.on('timeout', callback);
+    if (this.socket) this.socket.setTimeout(msecs);
+    else this.once('socket', (socket: MessageSocket) => socket.setTimeout(msecs));
     return this;
 };
 
@@ -363,6 +401,7 @@ flattenPrototype(OutgoingMessageImpl.prototype);
 
 export interface ServerResponseImpl extends OutgoingMessageImpl, ServerResponse {
     req: IncomingMessage | null;
+    _keepAliveTimeout?: number;
     _ended: boolean;
     _socketCloseListener: (() => void) | null;
     assignSocket(socket: ServerSocketLike): void;
@@ -609,6 +648,7 @@ interface NormalizedServerListenArgs {
     port?: number;
     host: string;
     listener?: () => void;
+    signal?: AbortSignal;
 }
 
 function normalizeServerListenArgs(
@@ -622,6 +662,7 @@ function normalizeServerListenArgs(
             port: arg1.port,
             host: arg1.host ?? '0.0.0.0',
             listener: typeof arg2 === 'function' ? arg2 : undefined,
+            signal: arg1.signal,
         };
     }
 
@@ -633,26 +674,29 @@ function normalizeServerListenArgs(
     return { port, host, listener };
 }
 
+interface HttpConnectionState {
+    socket: Socket;
+    connection: H1ServerConnection;
+    response?: ServerResponseImpl;
+}
+
 export class ServerImpl extends NetServer implements Server {
     maxHeadersCount: number | null = null;
     maxRequestsPerSocket: number | null = null;
     timeout: number = 0;
     headersTimeout: number = 60000;
-    keepAliveTimeout: number = 5000;
-    keepAliveTimeoutBuffer: number = 1000;
+    keepAliveTimeout!: number;
+    keepAliveTimeoutBuffer!: number;
     requestTimeout: number = 300000;
     listening: boolean = false;
 
     private _httpServer: HttpServer | null = null;
     private _options: ServerOptions;
     private _requestListener: RequestListener;
-    private _httpConnections: Set<Socket> = new Set();
-    private _httpActiveSockets: Set<Socket> = new Set();
-    private _httpUpgradedSockets: Set<Socket> = new Set();
-    /** One Node facade per native TCP (keep-alive reuses it). */
-    private _httpSocketByTcp = new WeakMap<object, Socket>();
+    private _httpConnections = new Map<HttpRequest['connection']['transport'], HttpConnectionState>();
     private _httpDraining = new Set<HttpServer>();
     private _httpRefed = true;
+    private _removeListenAbort?: () => void;
 
     constructor(options: ServerOptions | RequestListener, requestListener?: RequestListener) {
         super();
@@ -665,7 +709,7 @@ export class ServerImpl extends NetServer implements Server {
         }
         if (this._options.requestTimeout !== undefined) this.requestTimeout = this._options.requestTimeout;
         if (this._options.headersTimeout !== undefined) this.headersTimeout = this._options.headersTimeout;
-        if (this._options.keepAliveTimeout !== undefined) this.keepAliveTimeout = this._options.keepAliveTimeout;
+        initKeepAlive(this, this._options);
         if (this._options.maxRequestsPerSocket !== undefined) this.maxRequestsPerSocket = this._options.maxRequestsPerSocket;
     }
 
@@ -685,47 +729,55 @@ export class ServerImpl extends NetServer implements Server {
     }
 
     closeIdleConnections(): void {
-        // Keep the listener open; only sockets with no active HTTP handler are idle.
-        for (const socket of [...this._httpConnections]) {
-            if (!this._httpUpgradedSockets.has(socket) && !this._httpActiveSockets.has(socket)) {
-                socket.destroy();
-            }
+        for (const { connection, socket } of this._httpConnections.values()) {
+            if (connection.isIdle) socket.destroy();
         }
     }
 
-    private trackHttpSocket(socket: Socket): void {
-        if (this._httpConnections.has(socket)) return;
-        this._httpConnections.add(socket);
-        socket.once('close', () => {
-            this._httpConnections.delete(socket);
-            this._httpUpgradedSockets.delete(socket);
-            this._httpActiveSockets.delete(socket);
-        });
-    }
-
-    /** Facade for a core-owned TCP; reused across keep-alive requests on the same handle. */
-    private socketForCoreRequest(tcp: CModuleStreams.TCP, connection: HttpRequest['connection'], res: HttpResponse): Socket {
-        const existing = this._httpSocketByTcp.get(tcp);
-        if (existing && !existing.destroyed) return existing;
-
-        const owned: HttpOwnedTransport = {
-            close: () => {
-                closeQuietly(connection);
+    private attachHttpSocket(connection: H1ServerConnection, tcp: CModuleStreams.TCP): void {
+        const owned: HttpOwnedTransport = { close: () => connection.close() };
+        const socket = createAttachedSocket(tcp, owned);
+        const state: HttpConnectionState = { socket, connection };
+        let idle = false;
+        const onTimeout = () => {
+            const { response } = state;
+            dispatchServerTimeout(this, socket, response?.req, response);
+        };
+        this._httpConnections.set(tcp, state);
+        socket.on('timeout', onTimeout);
+        connection.observer = {
+            onActivity: () => {
+                if (idle) {
+                    idle = false;
+                    socket.setTimeout(this.timeout);
+                } else {
+                    refreshSocketTimeout(socket);
+                }
+            },
+            onIdle: () => {
+                idle = true;
+                state.response = undefined;
+                setServerIdleTimeout(this, socket);
+            },
+            onUpgrade: () => {
+                state.response = undefined;
+                socket.removeListener('timeout', onTimeout);
+                if (socket.timeout) socket.setTimeout(0);
             },
         };
-        const socket = createAttachedSocket(tcp, owned);
-        res.onTerminalClose(() => {
+        connection.onTerminalClose(() => {
+            this._httpConnections.delete(tcp);
+            state.response = undefined;
+            socket.removeListener('timeout', onTimeout);
             if (socket._httpOwned !== owned) return;
             socket._httpOwned = null;
             socket.destroy();
         });
-        this._httpSocketByTcp.set(tcp, socket);
-        this.trackHttpSocket(socket);
-        // Once per new connection (not per keep-alive request), standing in for net.Server's publish.
+        if (this.timeout > 0) socket.setTimeout(this.timeout);
+        this.emit('connection', socket);
         if (onNetServerSocket.hasSubscribers) {
             onNetServerSocket.publish({ socket });
         }
-        return socket;
     }
 
     private async _handleNativeRequest(
@@ -740,13 +792,10 @@ export class ServerImpl extends NetServer implements Server {
         const requestCallFrames = listenEntryCallFrames ?? captureNodeNetworkCallFrames();
         const requestHeaders = headerEntriesToRecord(req.headers);
         const requestUrl = buildNodeServerUrl('http:', req.url, requestHeaders, host);
-        const transport = req.connection.transport;
-        // Core owns wire I/O; the Node facade closes the connection, not an old response.
-        const nodeSocket = 'setNoDelay' in transport
-            ? this.socketForCoreRequest(transport, req.connection, res)
-            : null;
-        if (nodeSocket) this._httpActiveSockets.add(nodeSocket);
-        const { incoming, response } = createServerRequestObjects(nodeSocket);
+        const state = this._httpConnections.get(req.connection.transport);
+        const nodeSocket = state?.socket ?? null;
+        const { incoming, response } = createServerRequestObjects(nodeSocket, this.keepAliveTimeout);
+        if (state) state.response = response;
         applyCoreServerRequest(incoming, req);
         // After applyCoreServerRequest, or subscribers would see a blank request.
         if (onServerResponseCreated.hasSubscribers) {
@@ -755,28 +804,19 @@ export class ServerImpl extends NetServer implements Server {
         if (incoming.method === 'CONNECT') {
             if (this.listenerCount('connect') <= 0) {
                 res.close();
-                if (nodeSocket) this._httpActiveSockets.delete(nodeSocket);
                 return;
             }
             let connectSocket: Socket | null = null;
             try {
                 connectSocket = Socket.fromUpgradeHandle(res.upgrade());
-                if (nodeSocket) this._httpUpgradedSockets.add(nodeSocket);
                 this.emit('connect', incoming, connectSocket, new Uint8Array(0));
             } catch (err) {
-            // Ownership moved to the Node socket once upgrade() succeeded.
-            if (connectSocket && !connectSocket.destroyed) connectSocket.destroy();
+                if (connectSocket && !connectSocket.destroyed) connectSocket.destroy();
                 this.emit('error', err);
             }
-            if (nodeSocket) this._httpActiveSockets.delete(nodeSocket);
             return;
         }
-        const upgradeResult = emitNodeServerUpgrade(this, res, incoming);
-        if (upgradeResult.handled) {
-            if (upgradeResult.upgraded && nodeSocket) this._httpUpgradedSockets.add(nodeSocket);
-            if (nodeSocket) this._httpActiveSockets.delete(nodeSocket);
-            return;
-        }
+        if (emitNodeServerUpgrade(this, res, incoming).handled) return;
 
         pumpIncomingRequestBody(
             incoming,
@@ -807,29 +847,23 @@ export class ServerImpl extends NetServer implements Server {
             });
         }
 
-        try {
-            await dispatchServerRequest({
-                listener: this._requestListener,
-                incoming,
-                response,
-                adapter,
-                serveHook,
-                requestId,
-                timestamp: requestStartTime,
-                url: requestUrl,
-                method: req.method,
-                headers: requestHeaders,
-                postData: undefined,
-                callFrames: requestCallFrames,
-                // Peer abort is not a server fault; never promote it to server 'error'.
-                onError: (err) => {
-                    if (isTransportDisconnectError(err)) return;
-                    this.emit('error', err);
-                },
-            });
-        } finally {
-            if (nodeSocket) this._httpActiveSockets.delete(nodeSocket);
-        }
+        await dispatchServerRequest({
+            listener: this._requestListener,
+            incoming,
+            response,
+            adapter,
+            serveHook,
+            requestId,
+            timestamp: requestStartTime,
+            url: requestUrl,
+            method: req.method,
+            headers: requestHeaders,
+            postData: undefined,
+            callFrames: requestCallFrames,
+            onError: (err) => {
+                if (!isTransportDisconnectError(err)) this.emit('error', err);
+            },
+        });
     }
 
     private _handleNativeRequestError(err: Error, tcpSock: { socket?: unknown } | undefined): void {
@@ -863,7 +897,7 @@ export class ServerImpl extends NetServer implements Server {
         return createHttpServer(handler, {
             port: port ?? 0,
             hostname,
-            keepAliveTimeout: this.keepAliveTimeout,
+            keepAliveTimeout: 0,
             maxRequestsPerConnection: (
                 this.maxRequestsPerSocket != null && this.maxRequestsPerSocket > 0
                     ? this.maxRequestsPerSocket
@@ -891,7 +925,9 @@ export class ServerImpl extends NetServer implements Server {
         }
         // Capture call frames HERE — the user's code is on the stack.
         const listenEntryCallFrames = captureNodeNetworkCallFrames();
-        const { port, host: rawHost, listener } = normalizeServerListenArgs(arg1, arg2, arg3, arg4);
+        const { port, host: rawHost, listener, signal } = normalizeServerListenArgs(arg1, arg2, arg3, arg4);
+        validateAbortSignal(signal, 'options.signal');
+        const preAborted = signal?.aborted;
         const host = normalizeTcpHost(rawHost);
 
         const handler = async (req: HttpRequest, res: HttpResponse) => {
@@ -899,12 +935,40 @@ export class ServerImpl extends NetServer implements Server {
         };
 
         const core = this._createNativeServer(host, port, handler);
+        core.onH1Connection = (connection, transport) => {
+            if ('setNoDelay' in transport) this.attachHttpSocket(connection, transport);
+        };
         core.onRequestError = (err: Error, tcpSock) => this._handleNativeRequestError(err, tcpSock);
         core.listen();
         if (!this._httpRefed) core.unref();
         this._httpServer = core;
         this._listening = true;
         this.listening = true;
+        if (preAborted) {
+            deferTick(() => {
+                if (this._httpServer === core) this.close();
+            });
+            return this;
+        }
+        if (signal) {
+            const onAbort = () => {
+                if (this._httpServer === core) this.close();
+            };
+            this._removeListenAbort = () => signal.removeEventListener('abort', onAbort);
+            try {
+                signal.addEventListener('abort', onAbort, { once: true });
+            } catch (error) {
+                if (this._httpServer === core) {
+                    this._httpServer = null;
+                    this._listening = this.listening = false;
+                    this._removeListenAbort = undefined;
+                    void core.closeGracefully();
+                    signal.removeEventListener('abort', onAbort);
+                }
+                throw error;
+            }
+            if (this._httpServer !== core) return this;
+        }
         core.acceptLoop().catch((err: unknown) => {
             if (this._httpServer === core) this.emit('error', err);
         });
@@ -921,6 +985,11 @@ export class ServerImpl extends NetServer implements Server {
         if (!this._httpServer && this._httpDraining.size === 0) {
             queueMicrotask(() => this.emit('close'));
         }
+    }
+
+    private releaseDrainingServer(core: HttpServer): void {
+        this._httpDraining.delete(core);
+        this.emitCloseIfDrained();
     }
 
     close(callback?: (err?: Error) => void): this {
@@ -942,17 +1011,16 @@ export class ServerImpl extends NetServer implements Server {
         this._httpServer = null;
         this._listening = false;
         this.listening = false;
+        const removeAbort = this._removeListenAbort;
+        this._removeListenAbort = undefined;
         this._httpDraining.add(core);
         void core.closeGracefully();
         if (core.connectionCount === 0) {
-            this._httpDraining.delete(core);
-            this.emitCloseIfDrained();
+            this.releaseDrainingServer(core);
         } else {
-            void core.whenConnectionsClosed().then(() => {
-                this._httpDraining.delete(core);
-                this.emitCloseIfDrained();
-            });
+            void core.whenConnectionsClosed().then(() => this.releaseDrainingServer(core));
         }
+        removeAbort?.();
         return this;
     }
 

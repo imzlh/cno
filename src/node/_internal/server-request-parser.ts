@@ -1,13 +1,8 @@
-const engine = import.meta.use('engine');
-const http = import.meta.use('http');
-const algorithm = import.meta.use('algorithm');
-
 import { LLHTTP_METHODS } from '../http/constants';
 import {
     appendIncomingHeader,
     type IncomingRequestTarget,
 } from './server-request-stream';
-
 import {
     buildNodeServerUrl,
     captureNodeNetworkCallFrames,
@@ -15,6 +10,10 @@ import {
     normalizeHeaderRecord,
     viewParserBuffer,
 } from './network-debug';
+
+const engine = import.meta.use('engine');
+const http = import.meta.use('http');
+const algorithm = import.meta.use('algorithm');
 
 type Uint8Array = globalThis.Uint8Array<ArrayBuffer>;
 
@@ -58,8 +57,10 @@ export function createServerRequestParser<TIncoming extends IncomingRequestTarge
         currentHeaderPart = null;
     };
 
+    parser.onMessageBegin = () => { getIncoming(); };
     parser.onUrl = (buf, off, len) => {
-        getIncoming().url = decode(buf, off, len);
+        const current = getIncoming();
+        current.url = (current.url ?? '') + decode(buf, off, len);
     };
     parser.onHeaderField = (buf, off, len) => {
         if (currentHeaderPart === 'value') flushHeader();

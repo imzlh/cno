@@ -1,6 +1,3 @@
-const text = import.meta.use('text');
-const engine = import.meta.use('engine');
-
 import {
     nodeTs,
     normalizeHeaderRecord,
@@ -10,7 +7,10 @@ import { isTransportDisconnectError } from './errno';
 import { createWriteAfterEndError } from '../stream/_shared';
 import type { OutgoingHttpHeaders } from '../http/types';
 import { STATUS_CODES } from '../http/constants';
-import { connectionTokens } from '@cnojs/http/h1-frame';
+import { connectionTokens, shouldCloseAfterResponse } from '@cnojs/http/h1-frame';
+
+const text = import.meta.use('text');
+const engine = import.meta.use('engine');
 
 // Body chunks may legitimately be backed by a SharedArrayBuffer (a user can
 // pass such a view to res.write); verified to write correctly, so the alias
@@ -45,6 +45,8 @@ export function encoderForEncoding(encoding?: string): (value: string) => Return
 }
 
 export interface ResponseAdapterTarget {
+    req?: { headers?: Record<string, unknown>; httpVersion?: string } | null;
+    _keepAliveTimeout?: number;
     statusCode: number;
     statusMessage: string;
     sendDate: boolean;
@@ -262,7 +264,7 @@ export class ServerResponseAdapter<TResponse extends ResponseAdapterTarget> {
             this.response.setHeader('Date', new Date().toUTCString());
         }
 
-        const req = (this.response as { req?: { headers?: Record<string, unknown>; httpVersion?: string } }).req;
+        const req = this.response.req;
         const requestVersion = String(req?.httpVersion ?? '1.1');
         const http10 = requestVersion === '1.0' || requestVersion === '0.9';
         let hasLength = this.response.hasHeader('content-length');
@@ -288,17 +290,20 @@ export class ServerResponseAdapter<TResponse extends ResponseAdapterTarget> {
             this.response.setHeader('Transfer-Encoding', 'chunked');
         }
 
-        // Node: Keep-Alive: timeout=5 when the connection will stay open.
-        const resConn = String(this.response.getHeader?.('connection') ?? '').toLowerCase();
-        const reqConn = String(req?.headers?.['connection'] ?? '').toLowerCase();
+        const resConn = String(this.response.getHeader?.('connection') ?? '');
+        const reqConn = String(req?.headers?.['connection'] ?? '');
         // HTTP/1.0 has no chunked framing. An unframed response must close the
         // connection even when the peer asks for keep-alive, or the peer has no
         // reliable end-of-body marker and waits forever.
         const closing = connectionTokens(resConn).includes('close')
-            || connectionTokens(reqConn).includes('close')
+            || shouldCloseAfterResponse(requestVersion, reqConn)
             || (http10 && !hasLength && !hasTransferEncoding);
-        if (!closing && this.response.shouldKeepAlive !== false && !this.response.hasHeader('keep-alive')) {
-            this.response.setHeader('Keep-Alive', 'timeout=5');
+        const timeout = this.response._keepAliveTimeout ?? 0;
+        if (closing || this.response.shouldKeepAlive === false) {
+            this.response.shouldKeepAlive = false;
+            this.response.setHeader('Connection', 'close');
+        } else if (timeout > 0 && Number.isFinite(timeout) && !this.response.hasHeader('keep-alive')) {
+            this.response.setHeader('Keep-Alive', `timeout=${Math.floor(timeout / 1000)}`);
         }
 
         this.declaredContentLength = null;

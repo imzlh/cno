@@ -30,8 +30,11 @@ import {
 } from '../_internal/http-client';
 import {
     createServerRequestObjects,
+    dispatchServerTimeout,
     IncomingMessageImpl,
+    initKeepAlive,
     OutgoingMessageImpl,
+    setServerIdleTimeout,
     ServerResponseImpl,
     METHODS as HTTP_METHODS,
     STATUS_CODES,
@@ -51,6 +54,7 @@ import { normalizeErrnoError } from '../_internal/errno';
 import { arrayBufferBackedBytes } from '../_internal/buffer';
 import { dispatchServerRequest } from '../_internal/server-request-runtime';
 import { createServerRequestParser, type ParsedServerRequest } from '../_internal/server-request-parser';
+import { abortIncompleteRequest } from '../_internal/server-request-stream';
 import {
     onServerRequestStart,
     onServerResponseCreated,
@@ -87,6 +91,8 @@ export interface HttpsServerOptions extends TlsServerOptions {
     allowHalfOpen?: boolean;
     requestCert?: boolean;
     rejectUnauthorized?: boolean;
+    keepAliveTimeout?: number;
+    keepAliveTimeoutBuffer?: number;
 }
 
 type HttpsRequestListener = (req: IncomingMessageImpl, res: ServerResponseImpl) => void;
@@ -101,9 +107,10 @@ type ServerListenArgs =
 export interface Server extends EventEmitter {
     _tlsServer: TlsServer;
     _requestListener: HttpsRequestListener | null;
-    _timeout: number;
-    _timeoutCallback: ((socket: TLSSocket) => void) | null;
-    _httpsConnections: Set<HttpsConnectionState>;
+    timeout: number;
+    keepAliveTimeout: number;
+    keepAliveTimeoutBuffer: number;
+    _httpsConnections: Map<TLSSocket, HttpsConnectionState>;
 
     listen(port?: number, hostname?: string, backlog?: number, listeningListener?: () => void): this;
     listen(port?: number, hostname?: string, listeningListener?: () => void): this;
@@ -124,8 +131,9 @@ export interface Server extends EventEmitter {
 
 interface HttpsConnectionState {
     socket: TLSSocket;
-    activeRequests: number;
     draining: boolean;
+    responses: Set<ServerResponseImpl>;
+    incoming?: IncomingMessageImpl;
 }
 
 export interface ServerConstructor {
@@ -184,7 +192,7 @@ function dispatchHttpsServerRequest(
                     if (res.chunkedEncoding) {
                         await writeTlsChunk(tlsSocket, encodeChunkedTrailer());
                     }
-                    if (closeAfterResponse) {
+                    if (!res.shouldKeepAlive) {
                         await endTlsSocket(tlsSocket);
                     }
                 } finally {
@@ -205,16 +213,8 @@ function dispatchHttpsServerRequest(
         requestUrl,
         suppressBody,
     );
-    if (closeAfterResponse && !response.hasHeader('connection')) {
-        response.setHeader('Connection', 'close');
-    } else if (!closeAfterResponse) {
-        if (!response.hasHeader('connection')) {
-            response.setHeader('Connection', 'keep-alive');
-        }
-        // Match node:http Keep-Alive: timeout=<sec> (default 5s).
-        if (!response.hasHeader('keep-alive')) {
-            response.setHeader('Keep-Alive', 'timeout=5');
-        }
+    if (!response.hasHeader('connection')) {
+        response.setHeader('Connection', closeAfterResponse ? 'close' : 'keep-alive');
     }
     // dispatchServerRequest never rejects disconnects; only surface real faults.
     if (onServerRequestStart.hasSubscribers) {
@@ -245,7 +245,7 @@ function dispatchHttpsServerRequest(
 }
 
 function maybeCloseHttpsConnection(state: HttpsConnectionState): void {
-    if (state.draining && state.activeRequests === 0) {
+    if (state.draining && !state.incoming && state.responses.size === 0) {
         try { state.socket.destroy(); } catch { /* already closed */ }
     }
 }
@@ -253,31 +253,45 @@ function maybeCloseHttpsConnection(state: HttpsConnectionState): void {
 function handleHttpsServerConnection(self: Server, tlsSocket: TLSSocket): void {
     if (!self._requestListener) return;
 
-    const state: HttpsConnectionState = { socket: tlsSocket, activeRequests: 0, draining: false };
-    self._httpsConnections.add(state);
-    tlsSocket.once('close', () => self._httpsConnections.delete(state));
+    const state: HttpsConnectionState = { socket: tlsSocket, draining: false, responses: new Set() };
+    self._httpsConnections.set(tlsSocket, state);
+    let idle = false;
+    let pendingResponse: ServerResponseImpl | undefined;
+    const finishExchange = () => {
+        if (state.incoming || state.responses.size || tlsSocket.destroyed) return;
+        if (state.draining) tlsSocket.destroy();
+        else {
+            idle = true;
+            setServerIdleTimeout(self, tlsSocket);
+        }
+    };
+    const onTimeout = () => {
+        dispatchServerTimeout(self, tlsSocket, state.incoming, state.responses.values().next().value);
+    };
+    function onFinish(this: ServerResponseImpl) {
+        state.responses.delete(this);
+        finishExchange();
+    }
+    tlsSocket.on('timeout', onTimeout);
+    if (self.timeout) tlsSocket.setTimeout(self.timeout);
 
     const serveHook = getNodeServeHook();
-    const responses = new WeakMap<IncomingMessageImpl, ServerResponseImpl>();
     let responseTurn = Promise.resolve();
 
     const parser = createServerRequestParser({
         createIncoming: () => {
-            const timeoutCallback = self._timeoutCallback;
-            const { incoming, response } = createServerRequestObjects(
-                tlsSocket,
-                self._timeout,
-                timeoutCallback ? () => timeoutCallback(tlsSocket) : undefined,
-            );
-            responses.set(incoming, response);
+            const { incoming, response } = createServerRequestObjects(tlsSocket, self.keepAliveTimeout);
+            state.incoming = incoming;
+            pendingResponse = response;
             return incoming;
         },
         protocol: 'https:',
         requestIdPrefix: 'https-serve',
         onRequest: (incoming, meta) => {
-            const response = responses.get(incoming);
-            responses.delete(incoming);
+            const response = pendingResponse;
             if (!response) return;
+            pendingResponse = undefined;
+            state.responses.add(response);
 
             const { promise: responseTurnDone, resolve: releaseResponseTurn } = Promise.withResolvers<void>();
             const currentResponseTurn = responseTurn;
@@ -290,14 +304,11 @@ function handleHttpsServerConnection(self: Server, tlsSocket: TLSSocket): void {
                 onServerResponseCreated.publish({ request: incoming, response });
             }
 
-            state.activeRequests++;
+            response.once('finish', onFinish);
             void dispatchHttpsServerRequest(
                 self, tlsSocket, incoming, response, serveHook, meta,
                 currentResponseTurn, releaseResponseTurn,
-            ).finally(() => {
-                state.activeRequests--;
-                maybeCloseHttpsConnection(state);
-            });
+            );
         },
         onParseError: (err) => {
             self.emit('clientError', err, tlsSocket);
@@ -305,8 +316,27 @@ function handleHttpsServerConnection(self: Server, tlsSocket: TLSSocket): void {
         },
     });
 
-    tlsSocket.on('data', (chunk: Uint8Array) => {
+    const onData = (chunk: Uint8Array) => {
+        if (idle) {
+            idle = false;
+            tlsSocket.setTimeout(self.timeout);
+        }
         parser.feed(arrayBufferBackedBytes(chunk));
+        if (state.incoming?.complete) {
+            state.incoming = undefined;
+            finishExchange();
+        }
+    };
+    tlsSocket.on('data', onData);
+    tlsSocket.once('close', () => {
+        tlsSocket.removeListener('timeout', onTimeout);
+        tlsSocket.removeListener('data', onData);
+        self._httpsConnections.delete(tlsSocket);
+        for (const response of state.responses) response.removeListener('finish', onFinish);
+        state.responses.clear();
+        if (state.incoming) abortIncompleteRequest(state.incoming);
+        state.incoming = undefined;
+        pendingResponse = undefined;
     });
 }
 
@@ -319,9 +349,9 @@ function initServer(
 
     const options = typeof optionsOrListener === 'function' ? {} : optionsOrListener || {};
     self._requestListener = typeof optionsOrListener === 'function' ? optionsOrListener : requestListener || null;
-    self._timeout = 0;
-    self._timeoutCallback = null;
-    self._httpsConnections = new Set();
+    self.timeout = 0;
+    initKeepAlive(self, options);
+    self._httpsConnections = new Map();
 
     self._tlsServer = new TlsServer(options, (tlsSocket: TLSSocket) => {
         handleHttpsServerConnection(self, tlsSocket);
@@ -357,14 +387,14 @@ Server.prototype.listen = function listen(this: Server, ...args: ServerListenArg
 };
 
 Server.prototype.close = function close(this: Server, callback?: (err?: Error) => void): Server {
-    for (const state of this._httpsConnections) {
+    for (const state of this._httpsConnections.values()) {
         state.draining = true;
         maybeCloseHttpsConnection(state);
     }
     // A TLS handshake that has not emitted `secureConnection` has no HTTP
     // state to drain; close it so server.close cannot wait indefinitely.
     for (const socket of this._tlsServer._connections) {
-        if (![...this._httpsConnections].some(state => state.socket === socket)) {
+        if (!this._httpsConnections.has(socket)) {
             try { socket.destroy(); } catch { /* already closed */ }
         }
     }
@@ -373,15 +403,12 @@ Server.prototype.close = function close(this: Server, callback?: (err?: Error) =
 };
 
 Server.prototype.closeAllConnections = function closeAllConnections(this: Server): void {
-    for (const state of this._httpsConnections) {
-        try { state.socket.destroy(); } catch { /* already closed */ }
-    }
-    this._httpsConnections.clear();
+    for (const socket of this._tlsServer._connections) socket.destroy();
 };
 
 Server.prototype.closeIdleConnections = function closeIdleConnections(this: Server): void {
-    for (const state of this._httpsConnections) {
-        if (state.activeRequests === 0) {
+    for (const state of this._httpsConnections.values()) {
+        if (!state.incoming && state.responses.size === 0) {
             try { state.socket.destroy(); } catch { /* already closed */ }
         }
     }
@@ -409,8 +436,8 @@ Server.prototype.unref = function unref(this: Server): Server {
 };
 
 Server.prototype.setTimeout = function setTimeout(this: Server, msecs: number, callback?: (socket: TLSSocket) => void): Server {
-    this._timeout = msecs;
-    this._timeoutCallback = callback ?? null;
+    this.timeout = msecs;
+    if (callback) this.on('timeout', callback);
     return this;
 };
 

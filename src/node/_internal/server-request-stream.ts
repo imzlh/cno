@@ -74,6 +74,13 @@ function failIncomingRequest(target: IncomingRequestStreamTarget, err: unknown):
     } catch { /* already destroyed */ }
 }
 
+export function abortIncompleteRequest(target: IncomingRequestStreamTarget): void {
+    if (target.complete || target.destroyed) return;
+    failIncomingRequest(target, Object.assign(new Error('socket closed before request completed'), {
+        code: 'ECONNRESET',
+    }));
+}
+
 export function pumpIncomingRequestBody(target: RequestBodyPumpTarget, body: BodyReader): void {
     if (typeof body !== 'function') {
         target.complete = true;
@@ -99,11 +106,7 @@ export function pumpIncomingRequestBody(target: RequestBodyPumpTarget, body: Bod
     };
     const onSocketClose = () => {
         cleanup();
-        if (!target.complete && !target.destroyed) {
-            failIncomingRequest(target, Object.assign(new Error('socket closed before request completed'), {
-                code: 'ECONNRESET',
-            }));
-        }
+        abortIncompleteRequest(target);
     };
     const pump = async () => {
         if (running || stopped || target.destroyed) return;

@@ -5,6 +5,7 @@ import { describeReceived } from '../_internal/errors';
 import { closeQuietly } from '../_internal/close';
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from '../timers';
 import { Socket as NetSocket } from '../net';
+import { matchesErrnoCode } from '../../utils/errno';
 import { JSStreamSocketWrapper, mergeSuppliedSecureContext } from './context';
 import { asError, checkServerIdentity, codedVerifyError, nameFailureError } from './errors';
 import {
@@ -765,11 +766,15 @@ TLSSocket.prototype._final = function _final(this: TLSSocket, callback: (error?:
         return;
     }
 
+    const onShutdownError = (error: unknown) => {
+        if (this.readableEnded && matchesErrnoCode(error, 'ENOTCONN')) callback();
+        else callback(asError(error));
+    };
     try {
-        const shutdown = (this._underlying as CModuleStreams.Stream & { shutdown?: () => unknown })?.shutdown?.();
-        Promise.resolve(shutdown).then(() => callback(), (err) => callback(asError(err)));
+        const shutdown = this._underlying?.shutdown?.();
+        Promise.resolve(shutdown).then(() => callback(), onShutdownError);
     } catch (err) {
-        callback(asError(err));
+        onShutdownError(err);
     }
 };
 

@@ -165,7 +165,7 @@ function handleSocketRead(socket: Socket, result: NativeReadResult, error: Nativ
         return;
     }
     socket.bytesRead += result.byteLength;
-    armSocketTimeout(socket);
+    refreshSocketTimeout(socket);
     socket.push(result);
 }
 
@@ -210,10 +210,12 @@ function handleSocketEof(socket: Socket): void {
     }
 }
 
-function armSocketTimeout(socket: Socket): void {
-    if (socket._timeoutId) clearTimeout(socket._timeoutId);
-    socket._timeoutId = null;
+export function refreshSocketTimeout(socket: Socket): void {
     if (!socket._timeout || socket._destroyed) return;
+    if (socket._timeoutId) {
+        socket._timeoutId.refresh();
+        return;
+    }
     socket._timeoutId = setTimeout(() => {
         socket._timeoutId = null;
         socket.emit('timeout');
@@ -416,7 +418,7 @@ Socket.prototype.connect = function connect(
             this.connecting = false;
             this._connecting = false;
             this.readyState = 'open';
-            armSocketTimeout(this);
+            refreshSocketTimeout(this);
             this.emit('connect');
             this.emit('ready');
             if (!this._destroyed) this._startPipeRead();
@@ -488,7 +490,7 @@ Socket.prototype.connect = function connect(
         this.connecting = false;
         this._connecting = false;
         this.readyState = 'open';
-        armSocketTimeout(this);
+        refreshSocketTimeout(this);
         if (!isConnectRequestActive(this, request)) return;
 
         const localInfo = tcp.sockname;
@@ -597,15 +599,19 @@ Socket.prototype.resume = function resume(this: Socket): Socket {
     return this;
 };
 
-// NOTE: intentionally anonymous — a named function expression called
-// `setTimeout` would shadow the global `setTimeout` used in the body below,
-// turning the timer into infinite self-recursion.
-Socket.prototype.setTimeout = function (this: Socket, timeout: number, callback?: () => void): Socket {
+Socket.prototype.setTimeout = function setTimeout(this: Socket, timeout: number, callback?: () => void): Socket {
     if (!Number.isFinite(timeout) || timeout < 0) throw new RangeError('The value of "timeout" is out of range');
-    this._timeout = Math.trunc(timeout);
-    this.timeout = this._timeout;
-    if (callback) this.once('timeout', callback);
-    armSocketTimeout(this);
+    const duration = Math.trunc(timeout);
+    if (this._timeoutId && this._timeout !== duration) {
+        clearTimeout(this._timeoutId);
+        this._timeoutId = null;
+    }
+    this._timeout = this.timeout = duration;
+    if (callback) {
+        if (duration === 0) this.removeListener('timeout', callback);
+        else this.once('timeout', callback);
+    }
+    refreshSocketTimeout(this);
     return this;
 };
 
@@ -771,7 +777,7 @@ Socket.prototype._write = function _write(this: Socket, chunk: string | Uint8Arr
     if (this._upgradeHandle) {
         this._upgradeHandle.write(buffer).then(() => {
             this.bytesWritten += buffer.byteLength;
-            armSocketTimeout(this);
+            refreshSocketTimeout(this);
             callback();
         }).catch((err: Error) => {
             callback(normalizeErrnoError(err, 'write'));
@@ -779,7 +785,7 @@ Socket.prototype._write = function _write(this: Socket, chunk: string | Uint8Arr
     } else if (this._tcp) {
         this._tcp.write(buffer).then((written: number) => {
             this.bytesWritten += written;
-            armSocketTimeout(this);
+            refreshSocketTimeout(this);
             callback();
         }).catch((err: Error) => {
             callback(normalizeErrnoError(err, 'write'));
@@ -787,7 +793,7 @@ Socket.prototype._write = function _write(this: Socket, chunk: string | Uint8Arr
     } else if (this._stream) {
         this._stream.write(buffer).then(() => {
             this.bytesWritten += buffer.byteLength;
-            armSocketTimeout(this);
+            refreshSocketTimeout(this);
             callback();
         }).catch((err: Error) => {
             callback(normalizeErrnoError(err, 'write'));

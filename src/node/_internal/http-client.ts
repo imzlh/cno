@@ -312,6 +312,7 @@ export function releaseKeepAliveRequest<
         && String(request._response.headers.connection ?? '').toLowerCase() !== 'close'
         && String(request.getHeader('connection') ?? '').toLowerCase() !== 'close') {
         releaseRequestTransport(request);
+        if (transport.timeout) transport.setTimeout(0);
         freeSocket(agent, transport);
         queueMicrotask(() => emitRequestClose(request));
         return true;
@@ -979,6 +980,9 @@ export function readResponse<TRequest extends ClientRequestState>(request: TRequ
     const onError = (err: Error) => {
         failResponse(err.message, err);
     };
+    const onTimeout = () => {
+        if (request.res === res && !res.complete) res.emit?.('timeout');
+    };
     const onResponseClose = () => {
         if (failed || res.complete || request._transport !== transport) return;
         failed = true;
@@ -992,6 +996,7 @@ export function readResponse<TRequest extends ClientRequestState>(request: TRequ
         transport.off('end', finishAtEof);
         transport.off('close', finishAtEof);
         transport.off('error', onError);
+        transport.off('timeout', onTimeout);
         res.off('close', onResponseClose);
         request._transportCleanup = null;
     };
@@ -1001,6 +1006,7 @@ export function readResponse<TRequest extends ClientRequestState>(request: TRequ
     transport.on('end', finishAtEof);
     transport.on('close', finishAtEof);
     transport.on('error', onError);
+    transport.on('timeout', onTimeout);
 }
 
 export function writeRequest<TRequest extends ClientRequestState>(request: TRequest, chunk: unknown, encodingOrCb?: BufferEncoding | ((err?: Error) => void), cb?: (err?: Error) => void, hooks?: ClientHooks<TRequest>): boolean {
