@@ -1,5 +1,6 @@
 import type { NativeStdio, SpawnOptions, StdioEntry } from './types';
 import { describeReceivedCompat, withCode } from '../_internal/errors';
+import { transformSignal } from './_shared';
 
 // Reject unknown entries rather than silently inheriting stdio.
 export function stdioEntryIsValid(value: unknown): boolean {
@@ -59,6 +60,14 @@ export function validateTimeout(timeout: unknown): void {
             { code: 'ERR_OUT_OF_RANGE' },
         );
     }
+}
+
+export function validateKillSignal(signal: unknown): CModuleSignals.Signal | undefined {
+    if (signal == null) return;
+    if (typeof signal !== 'string' && typeof signal !== 'number') {
+        throw withCode(new TypeError(`The "options.killSignal" property must be one of type string or number. Received ${describeReceivedCompat(signal)}`), 'ERR_INVALID_ARG_TYPE');
+    }
+    return transformSignal(signal);
 }
 
 export interface ValidatedAbortSignal {

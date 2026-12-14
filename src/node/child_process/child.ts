@@ -82,6 +82,7 @@ function initChildProcessImpl(self: ChildProcessImpl): void {
     self.spawnargs = [];
     self.spawnfile = '';
     self.killed = false;
+    self.timedOut = false;
     self.connected = false;
 
     self.on('newListener', (eventName) => {

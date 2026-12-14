@@ -21,6 +21,7 @@ import {
     validateStdio,
     validateStdioFdRedirects,
     validateAbortSignal,
+    validateKillSignal,
     validateTimeout,
 } from './validate';
 
@@ -36,8 +37,10 @@ export function spawn(command: string, argsOrOptions?: string[] | SpawnOptions, 
 
     // Reject unrecognised stdio entries the way Node does, before anything is
     // spawned.
-    validateTimeout(opts.timeout);
+    const timeout = opts.timeout;
+    validateTimeout(timeout);
     const signal = validateAbortSignal(opts.signal, 'options.signal');
+    const killSignal = validateKillSignal(opts.killSignal);
     validateStdio(opts.stdio);
     validateStdioFdRedirects(opts.stdio);
 
@@ -106,7 +109,7 @@ export function spawn(command: string, argsOrOptions?: string[] | SpawnOptions, 
             return;
         }
         abortDelivered = true;
-        child.kill(opts.killSignal ?? 'SIGTERM');
+        child.kill(killSignal);
         child.emit('error', Object.assign(new Error('The operation was aborted'), {
             name: 'AbortError',
             code: 'ABORT_ERR',
@@ -180,14 +183,15 @@ export function spawn(command: string, argsOrOptions?: string[] | SpawnOptions, 
         if (abortPending) queueMicrotask(onAbort);
     }
 
-    if (opts.timeout !== undefined && opts.timeout > 0) {
-        const tid = setTimeout(() => {
-            if (!child.killed) {
-                child.kill(opts.killSignal || 'SIGTERM');
+    if (timeout !== undefined && timeout > 0) {
+        const timer = setTimeout(() => {
+            try {
+                child.timedOut = child.kill(killSignal);
+            } catch (error) {
+                child.emit('error', error);
             }
-        }, opts.timeout);
-        // Clear the timer when the child exits to prevent leaks
-        child.on('close', () => clearTimeout(tid));
+        }, timeout);
+        child.once('close', () => clearTimeout(timer));
     }
 
     return child;

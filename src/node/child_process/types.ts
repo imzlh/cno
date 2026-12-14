@@ -65,6 +65,7 @@ export interface ChildProcess extends EventEmitter {
     readonly spawnargs: string[];
     readonly spawnfile: string;
     readonly killed: boolean;
+    timedOut: boolean;
     readonly connected: boolean;
     channel?: { ref(): void; unref(): void } | null;
     kill(signal?: string | number): boolean;
@@ -75,7 +76,7 @@ export interface ChildProcess extends EventEmitter {
     send(message: unknown, sendHandle?: unknown, options?: unknown, callback?: (error: Error | null) => void): boolean;
 }
 
-export type ExecCallback = (error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void;
+export type ExecCallback = (error: (Error & { cmd: string; timedOut: boolean }) | null, stdout: string | Buffer, stderr: string | Buffer) => void;
 
 // spawnSync / execSync / execFileSync
 
