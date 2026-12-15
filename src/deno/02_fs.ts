@@ -2,7 +2,6 @@ import { arrayBufferBackedBytes } from "../utils/bytes";
 import { hasErrno } from "../utils/errno";
 import { ensureDirectory, ensureDirectorySync } from "../utils/fs-path";
 import {
-    isAbsolutePath,
     isPathWithin,
     join,
     resolveFsPath,
@@ -305,7 +304,7 @@ function createWatchQueue(stop: () => void) {
     };
 }
 
-function watchToIterator(path: string): Deno.FsWatcher {
+function watchToIterator(path: string, isDirectory: boolean): Deno.FsWatcher {
     let watcher: CModuleFSWatch.FsWatcher | undefined;
     const queue = createWatchQueue(() => {
         watcher?.close();
@@ -313,18 +312,11 @@ function watchToIterator(path: string): Deno.FsWatcher {
     });
     watcher = fswatch.watch(path, (filename, ev) => {
         if (queue.closed) return;
-        const eventPath = filename
-            ? resolveFsPath(isAbsolutePath(filename) ? filename : join(path, filename), os.cwd)
-            : resolveFsPath(path, os.cwd);
-        let kind: Deno.FsEvent['kind'] = 'modify';
-        if (ev === 'rename') {
-            try {
-                fs.stat(eventPath);
-                kind = 'create';
-            } catch {
-                kind = 'remove';
-            }
-        }
+        const eventPath = isDirectory && filename ? resolveFsPath(filename, path) : path;
+        let kind: Deno.FsEvent['kind'];
+        if (!fs.exists(eventPath)) kind = 'remove';
+        else if (ev === 'change') kind = 'modify';
+        else kind = isDirectory ? 'create' : 'rename';
         const event = {
             kind,
             paths: [eventPath],
@@ -627,10 +619,10 @@ Object.assign(Deno, wrapFSns({
             watchers.clear();
         });
 
-        function watchPath(path: string) {
+        function watchPath(path: string, isDirectory: boolean) {
             const watchPath = resolveFsPath(path, os.cwd);
             if (queue.closed || watchers.has(watchPath) || isIgnoredPath(watchPath)) return;
-            const watcher = watchToIterator(watchPath);
+            const watcher = watchToIterator(watchPath, isDirectory);
             if (queue.closed) {
                 watcher.close();
                 return;
@@ -641,7 +633,7 @@ Object.assign(Deno, wrapFSns({
                 try {
                     for await (const event of watcher) {
                         if (queue.closed) break;
-                        if (recursive) watchCreatedDirectories(event);
+                        if (recursive && event.kind === 'create') watchCreatedDirectories(event);
                         if (isIgnored(event)) continue;
                         queue.push(event);
                     }
@@ -654,7 +646,7 @@ Object.assign(Deno, wrapFSns({
         function watchDirectoryTree(dir: string) {
             const root = resolveFsPath(dir, os.cwd);
             if (queue.closed || isIgnoredPath(root)) return;
-            watchPath(root);
+            watchPath(root, true);
             try {
                 for (const entry of fs.readdir(root, true)) {
                     if (entry.isDirectory && !entry.isSymbolicLink) {
@@ -670,7 +662,7 @@ Object.assign(Deno, wrapFSns({
             for (const path of event.paths) {
                 if (isIgnoredPath(path)) continue;
                 try {
-                    if (fs.stat(path).isDirectory) watchDirectoryTree(path);
+                    if (fs.lstat(path).isDirectory) watchDirectoryTree(path);
                 } catch {
                     // Remove/rename events commonly point at paths that no longer exist.
                 }
@@ -682,7 +674,7 @@ Object.assign(Deno, wrapFSns({
                 const root = resolveFsPath(path, os.cwd);
                 const stat = fs.stat(root);
                 if (recursive && stat.isDirectory) watchDirectoryTree(root);
-                else watchPath(root);
+                else watchPath(root, stat.isDirectory);
             }
         } catch (error) {
             queue.iterator.close();
