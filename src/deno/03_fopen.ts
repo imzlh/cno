@@ -3,7 +3,7 @@ import { toDenoStat, toUnixTime } from "./02_fs";
 import { wrapFSns, wrapFSErr, wrapDenoError } from "../utils/wrap";
 import { errors } from "./01_errors";
 import { isWindows } from "../utils/platform";
-import { toFsPath } from "../utils/path";
+import { isAbsolutePath, resolveFsPath, toFsPath } from "../utils/path";
 import { hasErrno } from "../utils/errno";
 
 const fs = import.meta.use('fs');
@@ -22,29 +22,46 @@ function writeCharacterDevice(fd: number, data: Uint8Array): number {
     return fs.write(fd, data);
 }
 
-export function optionsToMode(options: Deno.OpenOptions): CModuleFS.OpenFlags {
+interface OpenFileOptions {
+    filename: string;
+    flags: number;
+    mode?: number;
+    read: boolean;
+    write: boolean;
+}
+
+function parseOpenOptions(path: string | URL, options?: Deno.OpenOptions): OpenFileOptions {
     const {
-        read = false,
+        read = !options,
         write = false,
         append = false,
         truncate = false,
         create = false,
         createNew = false
-    } = options;
+    } = options ?? {};
+    const writeAccess = !!(write || append);
 
     if (truncate && !write) throw new Error("'truncate' option requires 'write' to be true");
-    if ((create || createNew) && !(write || append))
+    if ((create || createNew) && !writeAccess)
         throw new Error("'create' or 'createNew' options require 'write' or 'append' to be true");
-    if (!(read || write || append)) throw new Error("'options' requires at least one option to be true");
+    if (!(read || writeAccess)) throw new Error("'options' requires at least one option to be true");
 
-    let flags = read && (write || append) ? fs.OPEN_RDWR
-        : (write || append) ? fs.OPEN_WRONLY
+    let flags = read && writeAccess ? fs.OPEN_RDWR
+        : writeAccess ? fs.OPEN_WRONLY
         : fs.OPEN_RDONLY;
     if (append) flags |= fs.OPEN_APPEND;
     if (create || createNew) flags |= fs.OPEN_CREAT;
     if (createNew) flags |= fs.OPEN_EXCL;
     if (truncate) flags |= fs.OPEN_TRUNC;
-    return flags;
+    const inputPath = toFsPath(path);
+    const windowsRootRelative = isWindows && /^[/\\](?![/\\])/.test(inputPath);
+    let filename = inputPath;
+    if (windowsRootRelative || inputPath && !isAbsolutePath(inputPath) && isWindows && /^[A-Za-z]:/.test(inputPath)) {
+        filename = resolveFsPath(inputPath, os.cwd);
+    } else if (inputPath && !isAbsolutePath(inputPath)) {
+        filename = `${os.cwd}${/[\\/]$/.test(os.cwd) ? '' : isWindows ? '\\' : '/'}${inputPath}`;
+    }
+    return { filename, flags, mode: options?.mode, read: read === true, write: writeAccess };
 }
 
 function assertUint8Array(value: unknown): asserts value is Uint8Array<ArrayBuffer> {
@@ -430,63 +447,52 @@ export class FsFile implements Deno.FsFile {
 
 export { FsFile as FSFile };
 
-function openFsFile(
-    path: string | URL,
-    options?: Deno.OpenOptions,
-): FsFile {
-    const flag = options ? optionsToMode(options) : 'r';
-    const pathStr = toFsPath(path);
-    const mode = options?.mode;
-    const fno = fs.open(pathStr, flag, mode);
-    const read = !options || options.read === true;
-    let tty: CModuleStreams.TTY | undefined;
-    let characterDevice = false;
-    let ttyFd: number | undefined;
-    let handle: CModuleAsyncFS.FileHandle | undefined;
+function ownDescriptor(fd: number, filename: string): CModuleAsyncFS.FileHandle {
     try {
-        if (os.guessHandle(fno) === 'tty') {
-            ttyFd = fs.open(pathStr, flag, mode);
+        return asfs.createFrom(fd, filename, { closeOnClose: true });
+    } catch (cause) {
+        try { fs.close(fd); } catch {}
+        throw cause;
+    }
+}
+
+function initFsFile(handle: CModuleAsyncFS.FileHandle, read: boolean, write: boolean): FsFile {
+    let tty: CModuleStreams.TTY | undefined;
+    let ttyFd: number | undefined;
+    let characterDevice = false;
+    try {
+        const fd = handle.fileno();
+        if (os.guessHandle(fd) === 'tty') {
+            // Reopening /dev/ptmx by path would allocate a different terminal.
+            ttyFd = asfs.createFrom(fd, handle.path).detach();
             tty = new streams.TTY(ttyFd, read);
             if (!isWindows && tty.fileno !== ttyFd) {
                 fs.close(ttyFd);
-                ttyFd = undefined;
             }
         } else {
-            characterDevice = !!fs.fstat(fno).isCharacterDevice;
+            characterDevice = !!fs.fstat(fd).isCharacterDevice;
         }
-        // Deno.open owns the descriptor it just opened, so transfer it instead
-        // of leaving a second, borrowed handle to the same file open.
-        handle = asfs.createFrom(fno, pathStr, { closeOnClose: true });
-        return new FsFile(
-            handle,
-            read,
-            !!options?.write || !!options?.append,
-            fsFileToken,
-            tty,
-            characterDevice,
-        );
-    } catch (e) {
-        try { tty?.close(); } catch {}
-        if (!tty && ttyFd !== undefined) {
-            try { fs.close(ttyFd); } catch {}
-        }
-        if (handle) {
-            // Ownership transferred to the handle; close through it.
-            try { handle.close(); } catch {}
-        } else {
-            try { fs.close(fno); } catch {}
-        }
-        throw e;
+        return new FsFile(handle, read, write, fsFileToken, tty, characterDevice);
+    } catch (cause) {
+        try {
+            if (tty) tty.close();
+            else if (ttyFd !== undefined) fs.close(ttyFd);
+        } catch {}
+        try { fs.close(handle.detach()); } catch {}
+        throw cause;
     }
 }
 
 Object.assign(Deno, wrapFSns({
-    async open(path, opt) {
-        return openFsFile(path, opt);
+    async open(path, options) {
+        const { filename, flags, mode, read, write } = parseOpenOptions(path, options);
+        return initFsFile(await asfs.open(filename, flags, mode), read, write);
     },
 
-    openSync(path, opt) {
-        return openFsFile(path, opt);
+    openSync(path, options) {
+        const { filename, flags, mode, read, write } = parseOpenOptions(path, options);
+        const fd = fs.open(filename, flags, mode);
+        return initFsFile(ownDescriptor(fd, filename), read, write);
     },
 
     create(path) {
