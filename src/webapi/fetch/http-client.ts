@@ -61,7 +61,7 @@ function hostForUrl(hostname: string): string {
 
 export class HttpClient {
     #options: HttpClientOptions;
-    readonly [clientProxy]: ProxyConfig | null;
+    [clientProxy]: ProxyConfig | null | undefined;
     #sslContext: CModuleSSL.Context | null = null;
     #pool: CModuleCURL.ConnPool | undefined;
     #requests = 0;
@@ -209,4 +209,14 @@ export class HttpClient {
     [Symbol.dispose](): void {
         if (!this.#closed) this.close();
     }
+}
+
+export function createHttpClientWithProxyRules(
+    options: Pick<HttpClientOptions, 'caCerts' | 'cert' | 'key'> | undefined,
+    proxy?: { url: string; noProxy?: string } | false,
+): HttpClient {
+    const client = new HttpClient(options);
+    if (proxy === undefined) client[clientProxy] = undefined;
+    else if (proxy) client[clientProxy] = { ...parseProxy(proxy), noProxy: proxy.noProxy };
+    return client;
 }

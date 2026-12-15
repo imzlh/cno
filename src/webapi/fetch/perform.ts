@@ -58,12 +58,14 @@ function applyClientToCurl(curl: CModuleCURL.CURL, client: HttpClient): void {
     const opts = client.options;
     curl.setHTTPVersion(opts.http2 === false ? '1.1' : '2TLS');
     const proxy = client[clientProxy];
-    // Empty strings disable libcurl's independent environment lookup. Null restores it.
-    curl.setOpt(curlMod.CURLOPT_NOPROXY, '');
-    curl.setOpt(curlMod.CURLOPT_PROXYUSERNAME, proxy?.user ?? null);
-    curl.setOpt(curlMod.CURLOPT_PROXYPASSWORD, proxy?.pass ?? null);
-    if (proxy) curl.setProxy(proxy.url, proxy.type);
-    else curl.setOpt(curlMod.CURLOPT_PROXY, '');
+    if (proxy !== undefined) {
+        // Empty strings disable libcurl's independent environment lookup. Null restores it.
+        curl.setOpt(curlMod.CURLOPT_NOPROXY, proxy?.noProxy ?? '');
+        curl.setOpt(curlMod.CURLOPT_PROXYUSERNAME, proxy?.user ?? null);
+        curl.setOpt(curlMod.CURLOPT_PROXYPASSWORD, proxy?.pass ?? null);
+        if (proxy) curl.setProxy(proxy.url, proxy.type);
+        else curl.setOpt(curlMod.CURLOPT_PROXY, '');
+    }
     if (opts.poolMaxIdlePerHost === 0) curl.setOpt(curlMod.CURLOPT_FORBID_REUSE, 1);
 
     if (opts.caCerts?.length) {
