@@ -161,6 +161,8 @@ export enum WebSocketReadyState {
     CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3
 }
 
+export enum ServerWebSocketCloseMode { Abort, Handshake, AfterWrite }
+
 export enum WebSocketCloseCode {
     NORMAL = 1000, GOING_AWAY = 1001, PROTOCOL_ERROR = 1002, UNSUPPORTED_DATA = 1003,
     NO_STATUS = 1005, ABNORMAL = 1006, INVALID_PAYLOAD = 1007, POLICY_VIOLATION = 1008,
@@ -369,7 +371,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
     private _failed = false;
     private _failureError: Error | null = null;
     private _closeReceived = false;
-    private _closeSendPromise: Promise<void> | null = null;
+    private _closeFrame?: { code: number; reason: string; sent: Promise<void> };
     private _openEventPending = false;
     private _deferredReadFailure: Error | null = null;
     private readonly sendQueue: SendQueue;
@@ -391,11 +393,20 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         this.handleConnectionFailure(error);
     }
 
-    [closeServerWebSocket](force: boolean): void {
-        if (force) this.handleClose(WebSocketCloseCode.NO_STATUS, '', true);
-        else {
-            this.initiateClose(WebSocketCloseCode.GOING_AWAY, 'Server shutting down');
-            this.startCloseTimer();
+    [closeServerWebSocket](mode: ServerWebSocketCloseMode): void {
+        if (mode === ServerWebSocketCloseMode.Abort) {
+            this.handleClose(WebSocketCloseCode.NO_STATUS, '', true);
+            return;
+        }
+        const afterWrite = mode === ServerWebSocketCloseMode.AfterWrite;
+        this.initiateClose(WebSocketCloseCode.GOING_AWAY, afterWrite ? 'Server closed' : 'Server shutting down');
+        this.startCloseTimer();
+        const frame = this._closeFrame;
+        if (afterWrite && frame) {
+            frame.sent.then(
+                () => this.handleClose(frame.code, frame.reason, this._closeReceived),
+                error => this.handleConnectionFailure(error),
+            );
         }
     }
 
@@ -870,7 +881,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         const payload = new Uint8Array(2 + reasonBytes.length);
         payload[0] = (code >> 8) & 0xFF; payload[1] = code & 0xFF;
         if (reasonBytes.length > 0) payload.set(reasonBytes, 2);
-        this.queueCloseFrame(payload).then(
+        this.queueCloseFrame(payload, code, reason).then(
             () => this.startCloseTimer(),
             () => this.handleConnectionFailure(new Error('WebSocket close frame could not be sent')),
         );
@@ -884,15 +895,16 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         }, 1000);
     }
 
-    private queueCloseFrame(payload: Uint8Array): Promise<void> {
-        if (this._closeSendPromise) return this._closeSendPromise;
-        this._closeSendPromise = this.dataSendChain.then(() => {
+    private queueCloseFrame(payload: Uint8Array, code: number, reason: string): Promise<void> {
+        if (this._closeFrame) return this._closeFrame.sent;
+        const sent = this.dataSendChain.then(() => {
             if (this._readyState !== WebSocketReadyState.CLOSING) {
                 throw new Error('WebSocket is not closing');
             }
             return this.sendFrame(OpCode.CLOSE, payload);
         });
-        return this._closeSendPromise;
+        this._closeFrame = { code, reason, sent };
+        return sent;
     }
 
     private failConnection(code: number, reason: string): void {
@@ -965,7 +977,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         } else {
             // CLOSING does not prove our CLOSE reached the wire; the echo must
             // settle before handleClose() destroys the socket.
-            this.queueCloseFrame(payload)
+            this.queueCloseFrame(payload, code, reason)
                 .then(() => { this.handleClose(code, reason, true); })
                 .catch(() => { this.handleConnectionFailure(new Error('WebSocket close response could not be sent')); });
         }

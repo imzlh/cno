@@ -12,6 +12,8 @@ import {
 export type { BunServeHttpMethod, BunServeRoute, BunServeRoutes } from './serve-routes';
 export type { BunServerWebSocket, BunWebSocketBinaryType, BunWebSocketData, BunWebSocketHandler, BunWebSocketUpgradeOptions } from './serve-websocket';
 
+const evbus = import.meta.use('evbus');
+
 export interface BunServeTlsConfig {
     cert?: string;
     key?: string;
@@ -39,7 +41,6 @@ export interface BunServeServer<T = unknown> {
     upgrade(request: Request, options?: BunWebSocketUpgradeOptions<T>): boolean;
     publish(topic: string, data: BunWebSocketData, compress?: boolean): number;
     subscriberCount(topic: string): number;
-    /** Graceful shutdown; force-close is intentionally unsupported. */
     stop(closeActiveConnections?: boolean): Promise<void>;
     /** Replace request/error handlers and route tables without rebinding the listener. */
     reload(options: BunServeReloadOptions<T>): BunServeServer<T>;
@@ -82,6 +83,8 @@ interface HostHttpServer {
     unref(): void;
     shutdown(): Promise<void>;
 }
+
+type StopBunServer = (server: HostHttpServer, force: boolean) => Promise<void>;
 
 interface HostRequestInfo {
     remoteAddr: { transport: 'tcp'; hostname: string; port: number } | { transport: 'unix'; path: string };
@@ -482,24 +485,25 @@ class BunServeServerImpl implements BunServeServer {
         this.hostServer = hostServer;
     }
 
-    stop(closeActiveConnections?: boolean): Promise<void> {
-        if (closeActiveConnections !== undefined && typeof closeActiveConnections !== 'boolean') {
+    stop(closeActiveConnections = false): Promise<void> {
+        if (typeof closeActiveConnections !== 'boolean') {
             throw new TypeError('Bun.serve: stop() expects a boolean when an argument is provided.');
         }
-        if (closeActiveConnections === true) {
-            throw new TypeError(
-                'Bun.serve: forceful stop is unsupported; the cno host only provides graceful shutdown.',
-            );
-        }
-        if (this.stopPromise) return this.stopPromise;
         if (!this.hostServer) return Promise.reject(new Error('Bun.serve: server is not initialized.'));
+        const stopHost = evbus.get<StopBunServer>('cno.http', 'stopBunServer');
+        if (closeActiveConnections && !stopHost) throw new TypeError('Bun.serve: this host does not support forceful stop.');
+        if (this.stopPromise) {
+            if (closeActiveConnections) void stopHost?.(this.hostServer, true);
+            return this.stopPromise;
+        }
 
         const stopped = Promise.withResolvers<void>();
         this.stopPromise = stopped.promise;
-        this.routes?.dispose();
         const websockets = this.websockets?.stop();
+        this.routes?.dispose();
         try {
-            void Promise.all([this.hostServer.shutdown(), websockets]).then(() => stopped.resolve(), stopped.reject);
+            const drain = stopHost ? stopHost(this.hostServer, closeActiveConnections) : this.hostServer.shutdown();
+            void Promise.all([drain, websockets]).then(() => stopped.resolve(), stopped.reject);
         } catch (error) {
             stopped.reject(error);
         }

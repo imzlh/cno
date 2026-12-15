@@ -6,7 +6,7 @@
 import { Server, createServer, type HttpRequest, type HttpResponse } from '@cnojs/http/server';
 import { TcpSocket } from '@cnojs/http/socket';
 import { assert } from '../utils/assert';
-import { closeServerWebSocket, createWebSocketFromConnection, type WebSocket, type ServerWebSocketMeta, type ServerWebSocketConnection } from "../webapi/websocket";
+import { closeServerWebSocket, createWebSocketFromConnection, ServerWebSocketCloseMode, type WebSocket, type ServerWebSocketMeta, type ServerWebSocketConnection } from "../webapi/websocket";
 import { Response, getResponseInitiatorCallFrames, setResponseInitiatorCallFrames } from '../webapi/fetch/response';
 import { wrapFSErr, wrapFSns, wrapDenoError } from "../utils/wrap";
 import { errMsg } from "../utils/error";
@@ -17,6 +17,7 @@ import type { ISocket } from "@cnojs/http/socket";
 
 const crypto = import.meta.use('crypto');
 const engine = import.meta.use('engine');
+const evbus = import.meta.use('evbus');
 const http = import.meta.use('http');
 const { hookPayloadCap } = getTierLimits();
 
@@ -426,6 +427,7 @@ class DenoHttpServer implements Deno.HttpServer<Deno.Addr> {
     private shutdownPromise?: Promise<void>;
     private removeAbortListener?: () => void;
     private readonly upgradedSockets = new Set<WebSocket>();
+    private upgradeCloseMode?: ServerWebSocketCloseMode;
     public readonly addr: Deno.Addr;
 
     constructor(server: Server, addr: Deno.Addr) {
@@ -447,7 +449,24 @@ class DenoHttpServer implements Deno.HttpServer<Deno.Addr> {
     trackUpgrade(socket: WebSocket, response: HttpResponse): void {
         this.upgradedSockets.add(socket);
         response.onTerminalClose(() => this.upgradedSockets.delete(socket));
-        if (this.shutdownPromise) socket[closeServerWebSocket](false);
+        if (this.upgradeCloseMode !== undefined) socket[closeServerWebSocket](this.upgradeCloseMode);
+    }
+
+    private closeUpgrades(mode: ServerWebSocketCloseMode): void {
+        this.upgradeCloseMode = mode;
+        for (const socket of this.upgradedSockets) socket[closeServerWebSocket](mode);
+    }
+
+    static stopBunServer(host: DenoHttpServer, force: boolean): Promise<void> {
+        if (!host.shutdownPromise) {
+            void host.server.closeGracefully();
+            host.shutdownPromise = host.server.whenConnectionsClosed().then(host.finishedResolve);
+        }
+        if (force && host.upgradeCloseMode === undefined) {
+            host.closeUpgrades(ServerWebSocketCloseMode.AfterWrite);
+            host.server.closeAllConnections();
+        }
+        return host.shutdownPromise;
     }
 
     bindSignal(signal: AbortSignal): void {
@@ -461,7 +480,7 @@ class DenoHttpServer implements Deno.HttpServer<Deno.Addr> {
 
     private stop(force: boolean): Promise<void> {
         if (this.shutdownPromise && !force) return this.shutdownPromise;
-        for (const socket of this.upgradedSockets) socket[closeServerWebSocket](force);
+        this.closeUpgrades(force ? ServerWebSocketCloseMode.Abort : ServerWebSocketCloseMode.Handshake);
         const drain = force ? this.server.shutdown() : this.server.closeGracefully();
         return this.shutdownPromise ??= drain.then(async () => {
             if (this.upgradedSockets.size) await this.server.whenConnectionsClosed();
@@ -736,3 +755,4 @@ export const SERVE_EXPORTS = wrapFSns({
     upgradeWebSocket
 });
 Object.assign(Deno, SERVE_EXPORTS);
+evbus.set('cno.http', 'stopBunServer', DenoHttpServer.stopBunServer);

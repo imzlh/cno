@@ -399,7 +399,6 @@ export class BunWebSocketServer<T = unknown> {
 
     stop(): Promise<void> {
         this.#stopped = true;
-        for (const socket of this.#sockets) socket.close();
         if (!this.#stopPromise) {
             this.#stopPromise = this.#sockets.size === 0 ? Promise.resolve() : new Promise(resolve => {
                 this.#resolveStop = resolve;
