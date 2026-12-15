@@ -56,7 +56,6 @@ class Storage {
     private options: Required<StorageOptions>;
     private eventListeners: Map<string, Set<StorageEventListener>> = new Map();
     private stmtCache: Map<string, CModuleSQLite3.Sqlite3Stmt> = new Map();
-    private _initialized = false;
 
     constructor(options?: StorageOptions) {
         this.options = {
@@ -82,16 +81,20 @@ class Storage {
     }
 
     private ensureDb(): void {
-        if (this._initialized) return;
-        this._initialized = true;
+        if (this.db) return;
 
         if (this.options.path !== ':memory:') {
             this.ensureStorageDirectory();
         }
 
-        this.openDatabase();
-        this.initializeSchema();
-        this.prepareStatements();
+        try {
+            this.openDatabase();
+            this.initializeSchema();
+            this.prepareStatements();
+        } catch (error) {
+            this.close();
+            throw error;
+        }
     }
 
     private log(...args: unknown[]): void {
@@ -172,8 +175,11 @@ class Storage {
             INSERT OR IGNORE INTO storage_metadata (key, value)
             VALUES ('version', '1'), ('name', ?);
         `);
-        stmt.run([this.options.name]);
-        stmt.finalize();
+        try {
+            stmt.run([this.options.name]);
+        } finally {
+            stmt.finalize();
+        }
 
         this.log('Schema initialized');
     }
@@ -495,7 +501,6 @@ class Storage {
                 this.db.close();
                 this.db = null;
             }
-            this._initialized = false;
 
             this.log('Storage closed');
         } catch (error) {
@@ -527,7 +532,7 @@ class Storage {
     }
 }
 
-const storageInternalProps = new Set(['db', 'options', 'eventListeners', 'stmtCache', '_initialized']);
+const storageInternalProps = new Set(['db', 'options', 'eventListeners', 'stmtCache']);
 
 const isHiddenStorageProp = (prop: PropertyKey): prop is string =>
     typeof prop === 'string' && storageInternalProps.has(prop);
