@@ -15,6 +15,7 @@ import { formatIpv6, parseIpv4Host } from '../utils/ip';
 
 const textMod = import.meta.use('text');
 const utf8Encoder = new textMod.Encoder('utf-8');
+const updateSearchParams = Symbol('cno.url.updateSearchParams');
 
 // Decode to bytes then UTF-8 (U+FFFD on malformed); per-byte fromCharCode would be Latin-1.
 const percentDecodeUtf8 = (str: string): string => {
@@ -29,7 +30,7 @@ const PATH_ENCODE_SET = /[^\w.~!$&'()*+,;=:@\/%-]/gu;
 // Backslash is a separator only for special schemes. In a hierarchical
 // non-special URL it is ordinary path data and serializes literally.
 const NON_SPECIAL_PATH_ENCODE_SET = /[^\w.~!$&'()*+,;=:@\/%\\-]/gu;
-const FRAGMENT_ENCODE_SET = /[^\w.~!$&'()*+,;=:@\/?%-]/gu;
+const FRAGMENT_ENCODE_SET = /[^\x21-\x7E]|["<>`]/gu;
 const denoCustomInspect = Symbol.for('Deno.customInspect');
 
 const isWindowsDriveLetter = (str: string | undefined): str is string =>
@@ -56,7 +57,10 @@ const percentDecode = (str: string): string => {
 };
 
 const URL_TEXT_ENCODE_SET = /[^\x21-\x7E]/gu;
+const QUERY_ENCODE_SET = /[^\x21-\x7E]|["#<>]/gu;
+const SPECIAL_QUERY_ENCODE_SET = /[^\x21-\x7E]|["#'<>]/gu;
 const FORBIDDEN_HOST_CODE_POINT = /[\u0000-\u0020\u007F#%/:<>?@[\\\]^|]/u;
+const FORBIDDEN_OPAQUE_HOST_CODE_POINT = /[\u0000\t\n\r #/:<>?@[\\\]^|]/u;
 
 function parseSpecialIpv6(input: string): string | null {
     if (!input.startsWith('[')) return null;
@@ -64,12 +68,6 @@ function parseSpecialIpv6(input: string): string | null {
     if (end === -1 || (input.length > end + 1 && !input.slice(end + 1).startsWith(':'))) return '';
     const address = formatIpv6(input.slice(1, end));
     return address === null ? '' : `[${address}]`;
-}
-
-function stripHostSuffix(input: string): string {
-    input = input.replace(/[\t\n\r]/g, '');
-    const end = input.search(/[/?#\\]/);
-    return end === -1 ? input : input.slice(0, end);
 }
 
 // Lone surrogates make encodeURIComponent throw; the URL spec UTF-8-encodes
@@ -94,7 +92,10 @@ const formUrlDecode = (str: string): string => {
     }
 };
 
-function parseSpecialDomain(input: string): string | null {
+function parseDomain(input: string, isSpecial: boolean): string | null {
+    if (!isSpecial) {
+        return FORBIDDEN_OPAQUE_HOST_CODE_POINT.test(input) ? null : percentEncode(input, URL_TEXT_ENCODE_SET);
+    }
     const decoded = percentDecode(input);
     if (FORBIDDEN_HOST_CODE_POINT.test(decoded)) return null;
 
@@ -176,7 +177,7 @@ class URLSearchParams implements URLSearchParams {
         }
 
         if (typeof init === 'string') {
-            this.#parseQuery(init);
+            this[updateSearchParams](init.startsWith('?') ? init.slice(1) : init);
         } else if (init instanceof URLSearchParams) {
             this.#params = [...init.#params];
         } else if (typeof init === 'object') {
@@ -197,9 +198,9 @@ class URLSearchParams implements URLSearchParams {
         }
     }
 
-    #parseQuery(query: string): void {
-        query = query.replace(/^\?/, '');
-
+    [updateSearchParams](query: string, callback?: () => void): void {
+        if (callback) this.#updateCallback = callback;
+        this.#params.length = 0;
         if (!query) return;
 
         const pairs = query.split('&');
@@ -349,47 +350,31 @@ class URLSearchParams implements URLSearchParams {
         return this.#params.length;
     }
 
-    _setUpdateCallback(callback: () => void): void {
-        this.#updateCallback = callback;
-    }
-
-    _replaceFromQuery(query: string): void {
-        this.#params = [];
-        this.#parseQuery(query);
-    }
-
     get [Symbol.toStringTag]() {
         return 'URLSearchParams';
     }
 }
 
-const SPECIAL_SCHEMES: Record<string, number> = {
-    'ftp': 21,
-    'file': -1,
-    'http': 80,
-    'https': 443,
-    'ws': 80,
-    'wss': 443
-};
+const SPECIAL_SCHEMES = new Map([
+    ['ftp', 21], ['file', -1], ['http', 80], ['https', 443], ['ws', 80], ['wss', 443],
+]);
 
 class URL implements globalThis.URL {
     #scheme = '';
     #username = '';
     #password = '';
-    #host = '';
+    #host: string | null = null;
     #port = '';
     #path: string[] = [];
     /**
      * "Cannot-be-a-base" URLs (`data:`, `mailto:`, `blob:` — any non-special
-     * scheme not followed by `//`) keep an opaque path: one verbatim string that
+     * scheme not followed by `/`) keep an opaque path: one verbatim string that
      * is never split, normalized, or given a leading `/`.
      */
     #opaquePath: string | null = null;
-    #hasQuery = false;
     #query: string | null = null;
-    #fragment = '';
-    #hasFragment = false;
-    #searchParams: URLSearchParams;
+    #fragment: string | null = null;
+    #searchParams?: URLSearchParams;
 
     static parse(url: string, base?: string | globalThis.URL): URL | null {
         try {
@@ -409,18 +394,8 @@ class URL implements globalThis.URL {
     }
 
     constructor(url: string | globalThis.URL, base?: string | globalThis.URL) {
-        this.#searchParams = new URLSearchParams();
-        this.#searchParams._setUpdateCallback(() => {
-            this.#query = this.#searchParams.toString();
-            this.#hasQuery = this.#query !== '';
-        });
-
-        this.#parse(String(url), base);
-    }
-
-    #parse(input: string, base?: string | globalThis.URL): void {
         // Strip C0/space at the ends, then all tab/LF/CR; `.trim()` gets both wrong.
-        input = String(input)
+        let input = String(url)
             .replace(/^[\u0000- ]+/, '')
             .replace(/[\u0000- ]+$/, '')
             .replace(/[\t\n\r]/g, '');
@@ -430,7 +405,7 @@ class URL implements globalThis.URL {
 
         // Handle special formats (only when there is no base URL)
         if (!baseUrl) {
-            if (/^[a-zA-Z]:[\/\\]/.test(input) || /^[a-zA-Z]\|[\/\\]/.test(input)) {
+            if (/^[a-zA-Z]:(?:\/(?!\/)|\\)/.test(input) || /^[a-zA-Z]\|[\/\\]/.test(input)) {
                 this.#scheme = 'file';
                 this.#path = normalizeWindowsPath(input).split('/').filter(p => p);
                 return;
@@ -446,18 +421,14 @@ class URL implements globalThis.URL {
         // Extract fragment
         const fragmentIndex = input.indexOf('#');
         if (fragmentIndex !== -1) {
-            this.#hasFragment = true;
-            this.#fragment = input.slice(fragmentIndex + 1);
+            this.#fragment = percentEncode(input.slice(fragmentIndex + 1), FRAGMENT_ENCODE_SET);
             input = input.slice(0, fragmentIndex);
         }
 
         // Extract query
         const queryIndex = input.indexOf('?');
-        if (queryIndex !== -1) {
-            this.#hasQuery = true;
-            this.#query = input.slice(queryIndex + 1);
-            input = input.slice(0, queryIndex);
-        }
+        const query = queryIndex === -1 ? null : input.slice(queryIndex + 1);
+        if (queryIndex !== -1) input = input.slice(0, queryIndex);
 
         // Parse scheme
         const schemeMatch = input.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
@@ -477,31 +448,23 @@ class URL implements globalThis.URL {
         }
 
         // Special scheme handling
-        const isSpecial = this.#scheme in SPECIAL_SCHEMES;
+        const isSpecial = SPECIAL_SCHEMES.has(this.#scheme);
+        if (query !== null) this.#setQuery(query);
 
         // Opaque only when `/` does not follow the scheme: `foo:/a/b` has a list
         // path (`pack:/…` bases depend on this).
         if (!isSpecial && schemeFromInput && !input.startsWith('/')) {
             this.#opaquePath = input;
-            if (this.#query !== null) {
-                this.#searchParams._replaceFromQuery(this.#query);
-            }
             return;
         }
 
         if (!isSpecial && !schemeFromInput && baseUrl !== null && baseUrl.#opaquePath !== null) {
-            if (input !== '' || this.#hasQuery || !this.#hasFragment) {
+            if (input !== '' || this.#query !== null || this.#fragment === null) {
                 throw invalidUrl('Invalid URL');
             }
             // Fragment-only against an opaque base keeps the base path verbatim.
             this.#opaquePath = baseUrl.#opaquePath;
-            if (this.#query === null && baseUrl.#hasQuery) {
-                this.#query = baseUrl.#query;
-                this.#hasQuery = true;
-            }
-            if (this.#query !== null) {
-                this.#searchParams._replaceFromQuery(this.#query);
-            }
+            this.#query = baseUrl.#query;
             return;
         }
 
@@ -532,32 +495,22 @@ class URL implements globalThis.URL {
                 if (isSpecial && this.#scheme !== 'file' && this.#host === '') {
                     throw invalidUrl('Invalid URL: empty host');
                 }
-                if (this.#scheme === 'file' && this.#host.toLowerCase() === 'localhost') {
+                if (this.#scheme === 'file' && this.#host === 'localhost') {
                     this.#host = '';
                 }
             }
-        } else if (baseUrl && this.#scheme === baseUrl.#scheme) {
+        } else if (baseUrl && this.#scheme === baseUrl.#scheme && (!schemeFromInput || isSpecial)) {
             this.#username = baseUrl.#username;
             this.#password = baseUrl.#password;
             this.#host = baseUrl.#host;
             this.#port = baseUrl.#port;
             this.#path = [...baseUrl.#path];
-            if (input && !input.startsWith('/')) {
-                if (this.#path.length > 0) {
-                    this.#path.pop();
-                }
-            }
+            if (!input) this.#query ??= baseUrl.#query;
+            else if (!input.startsWith('/')) this.#shortenPath();
         }
 
-        // Parse path
-        if (input) {
-            this.#parsePath(input, isSpecial);
-        }
-
-        // Update searchParams
-        if (this.#query !== null) {
-            this.#searchParams._replaceFromQuery(this.#query);
-        }
+        if (input) this.#parsePath(input, isSpecial);
+        else if (isSpecial && !this.#path.length) this.#path.push('');
     }
 
     #parseAuthority(authority: string, isSpecial: boolean): void {
@@ -589,14 +542,11 @@ class URL implements globalThis.URL {
         } else {
             const colonIndex = authority.lastIndexOf(':');
             const domain = colonIndex === -1 ? authority : authority.slice(0, colonIndex);
-            if (colonIndex !== -1 && isSpecial && domain === '') throw invalidUrl('Invalid URL: empty host');
-            if (isSpecial && domain !== '') {
-                const host = parseSpecialDomain(domain);
-                if (host === null) throw invalidUrl('Invalid URL: invalid host');
-                this.#host = host;
-            } else {
-                this.#host = domain.toLowerCase();
+            if (domain === '' && (colonIndex !== -1 || atIndex !== -1)) {
+                throw invalidUrl('Invalid URL: empty host');
             }
+            this.#host = domain === '' ? '' : parseDomain(domain, isSpecial);
+            if (this.#host === null) throw invalidUrl('Invalid URL: invalid host');
             if (colonIndex !== -1) authority = authority.slice(colonIndex);
         }
 
@@ -609,7 +559,7 @@ class URL implements globalThis.URL {
                     throw invalidUrl('Invalid URL: invalid port');
                 }
                 // Only set when non-default port
-                const defaultPort = SPECIAL_SCHEMES[this.#scheme];
+                const defaultPort = SPECIAL_SCHEMES.get(this.#scheme);
                 if (defaultPort !== port) {
                     this.#port = String(port);
                 }
@@ -617,6 +567,11 @@ class URL implements globalThis.URL {
                 throw invalidUrl('Invalid URL: invalid port');
             }
         }
+    }
+
+    #shortenPath(): void {
+        if (this.#scheme === 'file' && this.#path.length === 1 && isWindowsDriveLetter(this.#path[0])) return;
+        this.#path.pop();
     }
 
     #parsePath(path: string, isSpecial: boolean): void {
@@ -637,19 +592,13 @@ class URL implements globalThis.URL {
             path = path.slice(1);
         }
 
-        if (!path) return;
-
         const segments = path.split('/');
         for (let i = 0; i < segments.length; i++) {
             const segment = segments[i]!;
             const isLast = i === segments.length - 1;
             const kind = dotSegmentKind(segment);
             if (kind === 2) {
-                const onlyDrive = this.#scheme === 'file' && this.#path.length === 1
-                    && isWindowsDriveLetter(this.#path[0]);
-                if (this.#path.length > 0 && !onlyDrive) {
-                    this.#path.pop();
-                }
+                this.#shortenPath();
                 if (isLast) this.#path.push('');
             } else if (kind === 1) {
                 if (isLast) this.#path.push('');
@@ -673,11 +622,17 @@ class URL implements globalThis.URL {
     }
 
     set href(value: string) {
-        this.#scheme = ''; this.#host = ''; this.#port = '';
-        this.#username = ''; this.#password = '';
-        this.#path = []; this.#opaquePath = null; this.#query = null; this.#hasQuery = false; this.#fragment = '';
-        this.#hasFragment = false;
-        this.#parse(value);
+        const parsed = new URL(value);
+        this.#scheme = parsed.#scheme;
+        this.#host = parsed.#host;
+        this.#port = parsed.#port;
+        this.#username = parsed.#username;
+        this.#password = parsed.#password;
+        this.#path = parsed.#path;
+        this.#opaquePath = parsed.#opaquePath;
+        this.#query = parsed.#query;
+        this.#fragment = parsed.#fragment;
+        this.#searchParams?.[updateSearchParams](this.#query ?? '');
     }
 
     get origin(): string {
@@ -694,11 +649,11 @@ class URL implements globalThis.URL {
             return 'null';
         }
 
-        if (!(this.#scheme in SPECIAL_SCHEMES)) {
+        if (!SPECIAL_SCHEMES.has(this.#scheme)) {
             return 'null';
         }
 
-        let origin = `${this.#scheme}://${this.#host}`;
+        let origin = `${this.#scheme}://${this.#host ?? ''}`;
         if (this.#port) {
             origin += `:${this.#port}`;
         }
@@ -710,10 +665,12 @@ class URL implements globalThis.URL {
     }
 
     set protocol(value: string) {
-        const scheme = String(value).replace(/:$/, '').toLowerCase();
-        if (scheme && /^[a-zA-Z][a-zA-Z0-9+.-]*$/.test(scheme)) {
-            this.#scheme = scheme;
-        }
+        const scheme = /^([a-z][a-z\d+.-]*)(?::|$)/i.exec(String(value).replace(/[\t\n\r]/g, ''))?.[1]?.toLowerCase();
+        if (!scheme || SPECIAL_SCHEMES.has(scheme) !== SPECIAL_SCHEMES.has(this.#scheme)) return;
+        if (scheme === 'file' && (this.#username || this.#password || this.#port)) return;
+        if (this.#scheme === 'file' && !this.#host) return;
+        this.#scheme = scheme;
+        if (this.#port && Number(this.#port) === SPECIAL_SCHEMES.get(scheme)) this.#port = '';
     }
 
     get username(): string {
@@ -721,7 +678,7 @@ class URL implements globalThis.URL {
     }
 
     set username(value: string) {
-        if (this.#scheme === 'file') return;
+        if (this.#scheme === 'file' || this.#opaquePath !== null || !this.#host) return;
         this.#username = percentEncode(String(value), USERINFO_ENCODE_SET);
     }
 
@@ -730,7 +687,7 @@ class URL implements globalThis.URL {
     }
 
     set password(value: string) {
-        if (this.#scheme === 'file') return;
+        if (this.#scheme === 'file' || this.#opaquePath !== null || !this.#host) return;
         this.#password = percentEncode(String(value), USERINFO_ENCODE_SET);
     }
 
@@ -740,71 +697,42 @@ class URL implements globalThis.URL {
     }
 
     set host(value: string) {
-        if (this.#scheme === 'file') return;
-
-        const str = this.#scheme in SPECIAL_SCHEMES ? stripHostSuffix(String(value)) : String(value);
-        if (str === '') return;
-        let hostPart: string;
-        let portStr = '';
-        let hasPortDelimiter = false;
-
-        if (str.startsWith('[')) {
-            const endBracket = str.indexOf(']');
-            const host = parseSpecialIpv6(str);
-            if (endBracket === -1 || host === null || host === '') return;
-            hostPart = host;
-            hasPortDelimiter = str[endBracket + 1] === ':';
-            if (hasPortDelimiter) portStr = str.slice(endBracket + 2);
-        } else {
-            const colonIndex = str.indexOf(':');
-            const domain = colonIndex === -1 ? str : str.slice(0, colonIndex);
-            if (this.#scheme in SPECIAL_SCHEMES) {
-                if (domain === '') return;
-                const host = parseSpecialDomain(domain);
-                if (host === null) return;
-                hostPart = host;
-            } else {
-                hostPart = domain.toLowerCase();
-            }
-            if (colonIndex !== -1) {
-                hasPortDelimiter = true;
-                portStr = str.slice(colonIndex + 1);
-            }
-        }
-
-        let port = this.#port;
-        if (hasPortDelimiter && portStr !== '') {
-            const digits = /^(\d+)/.exec(portStr)?.[1];
-            if (digits !== undefined) {
-                const parsed = parseInt(digits, 10);
-                if (parsed <= 65535) {
-                    const defaultPort = SPECIAL_SCHEMES[this.#scheme];
-                    port = defaultPort === parsed ? '' : String(parsed);
-                }
-            }
-        }
-        this.#host = hostPart;
-        this.#port = port;
+        this.#setHost(value, false);
     }
 
     get hostname(): string {
-        return this.#host;
+        return this.#host ?? '';
     }
 
     set hostname(value: string) {
-        if (this.#scheme === 'file') return;
-        const hostname = this.#scheme in SPECIAL_SCHEMES ? stripHostSuffix(String(value)) : String(value);
-        if (hostname === '') return;
-        if (this.#scheme in SPECIAL_SCHEMES && hostname.startsWith('[')) {
-            const host = parseSpecialIpv6(hostname);
-            if (host === null || host === '' || hostname.includes(']:')) return;
-            this.#host = host;
-        } else if (this.#scheme in SPECIAL_SCHEMES) {
-            const host = parseSpecialDomain(hostname);
-            if (host === null) return;
-            this.#host = host;
-        } else {
-            this.#host = hostname.toLowerCase();
+        this.#setHost(value, true);
+    }
+
+    #setHost(value: string, hostnameOnly: boolean): void {
+        if (this.#scheme === 'file' || this.#opaquePath !== null) return;
+
+        const isSpecial = SPECIAL_SCHEMES.has(this.#scheme);
+        let str = String(value).replace(/[\t\n\r]/g, '');
+        const end = str.search(isSpecial ? /[/?#\\]/ : /[/?#]/);
+        if (end !== -1) str = str.slice(0, end);
+        if (str === '') {
+            if (isSpecial || this.#username || this.#password || this.#port) return;
+            this.#host = '';
+            return;
+        }
+        const ipv6 = str.startsWith('[');
+        const colon = str.indexOf(':', ipv6 ? str.indexOf(']') + 1 : 0);
+        if (colon === 0 || (hostnameOnly && colon !== -1)) return;
+        const domain = colon === -1 ? str : str.slice(0, colon);
+        const host = ipv6 ? parseSpecialIpv6(domain) : parseDomain(domain, isSpecial);
+        if (!host) return;
+        this.#host = host;
+        if (colon !== -1) {
+            const digits = /^\d+/.exec(str.slice(colon + 1))?.[0];
+            if (digits) {
+                const port = Number(digits);
+                if (port <= 65535) this.#port = SPECIAL_SCHEMES.get(this.#scheme) === port ? '' : String(port);
+            }
         }
     }
 
@@ -813,7 +741,7 @@ class URL implements globalThis.URL {
     }
 
     set port(value: string) {
-        if (this.#scheme === 'file') return;
+        if (this.#scheme === 'file' || this.#opaquePath !== null || !this.#host) return;
 
         const portStr = String(value);
         if (!portStr) {
@@ -824,7 +752,7 @@ class URL implements globalThis.URL {
         if (/^\d+$/.test(portStr)) {
             const port = parseInt(portStr, 10);
             if (port <= 65535) {
-                const defaultPort = SPECIAL_SCHEMES[this.#scheme];
+                const defaultPort = SPECIAL_SCHEMES.get(this.#scheme);
                 this.#port = defaultPort === port ? '' : String(port);
             }
         }
@@ -833,8 +761,9 @@ class URL implements globalThis.URL {
     get pathname(): string {
         // Opaque paths serialize verbatim — no leading '/', no re-encoding.
         if (this.#opaquePath !== null) return this.#opaquePath;
+        if (!this.#path.length) return '';
 
-        const encodeSet = this.#scheme in SPECIAL_SCHEMES ? PATH_ENCODE_SET : NON_SPECIAL_PATH_ENCODE_SET;
+        const encodeSet = SPECIAL_SCHEMES.has(this.#scheme) ? PATH_ENCODE_SET : NON_SPECIAL_PATH_ENCODE_SET;
         return percentEncode('/' + this.#path.join('/'), encodeSet);
     }
 
@@ -842,56 +771,45 @@ class URL implements globalThis.URL {
         // Spec: the pathname setter is a no-op on an opaque path.
         if (this.#opaquePath !== null) return;
 
-        if (this.#scheme === 'file') {
-            this.#path = [];
-            this.#parsePath(String(value).replace(/\\/g, '/'), true);
-            return;
-        }
-
+        const path = String(value);
+        const isSpecial = SPECIAL_SCHEMES.has(this.#scheme);
         this.#path = [];
-        this.#parsePath(String(value), this.#scheme in SPECIAL_SCHEMES);
+        if (path || isSpecial || !this.#host) this.#parsePath(path, isSpecial);
     }
 
     get search(): string {
-        if (this.#query === null || this.#query === '') return '';
-        return '?' + percentEncode(this.#query, URL_TEXT_ENCODE_SET);
+        return this.#query ? '?' + this.#query : '';
     }
 
     set search(value: string) {
         const str = String(value);
-        if (!str) {
-            this.#query = null;
-            this.#hasQuery = false;
-            this.#searchParams._replaceFromQuery('');
-            return;
-        }
+        const query = str.startsWith('?') ? str.slice(1) : str;
+        this.#setQuery(str ? query.replace(/[\t\n\r]/g, '') : null);
+    }
 
-        this.#query = str.startsWith('?') ? str.slice(1) : str;
-        this.#hasQuery = true;
-        this.#searchParams._replaceFromQuery(this.#query);
+    #setQuery(query: string | null): void {
+        const encodeSet = SPECIAL_SCHEMES.has(this.#scheme) ? SPECIAL_QUERY_ENCODE_SET : QUERY_ENCODE_SET;
+        this.#query = query === null ? null : percentEncode(query, encodeSet);
+        this.#searchParams?.[updateSearchParams](this.#query ?? '');
     }
 
     get searchParams(): URLSearchParams {
+        if (!this.#searchParams) {
+            const params = new URLSearchParams();
+            params[updateSearchParams](this.#query ?? '', () => { this.#query = params.toString() || null; });
+            this.#searchParams = params;
+        }
         return this.#searchParams;
     }
 
     get hash(): string {
-        if (!this.#fragment) return '';
-        return '#' + percentEncode(this.#fragment, URL_TEXT_ENCODE_SET);
+        return this.#fragment ? '#' + this.#fragment : '';
     }
 
     set hash(value: string) {
         const str = String(value);
-        if (!str) {
-            this.#fragment = '';
-            this.#hasFragment = false;
-            return;
-        }
-        this.#hasFragment = true;
-        this.#fragment = percentEncode(
-            str.startsWith('#') ? str.slice(1) : str,
-            FRAGMENT_ENCODE_SET
-        );
+        const fragment = str.startsWith('#') ? str.slice(1) : str;
+        this.#fragment = str ? percentEncode(fragment.replace(/[\t\n\r]/g, ''), FRAGMENT_ENCODE_SET) : null;
     }
 
     // ==================== Methods ====================
@@ -899,7 +817,7 @@ class URL implements globalThis.URL {
     toString(): string {
         let result = this.#scheme + ':';
 
-        if (this.#host || this.#scheme === 'file' || (this.#scheme in SPECIAL_SCHEMES)) {
+        if (this.#host !== null || SPECIAL_SCHEMES.has(this.#scheme)) {
             result += '//';
             if (this.#username || this.#password) {
                 result += percentEncode(this.#username, USERINFO_ENCODE_SET);
@@ -909,20 +827,20 @@ class URL implements globalThis.URL {
                 result += '@';
             }
 
-            result += this.#host;
+            result += this.#host ?? '';
 
             if (this.#port) {
                 result += ':' + this.#port;
             }
+        } else if (this.#path.length > 1 && this.#path[0] === '') {
+            result += '/.';
         }
 
         result += this.pathname;
 
-        if (this.#hasQuery) result += '?' + percentEncode(this.#query ?? '', URL_TEXT_ENCODE_SET);
+        if (this.#query !== null) result += '?' + this.#query;
 
-        if (this.#hasFragment) {
-            result += '#' + percentEncode(this.#fragment, URL_TEXT_ENCODE_SET);
-        }
+        if (this.#fragment !== null) result += '#' + this.#fragment;
 
         return result;
     }
