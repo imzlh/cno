@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: imzlh/circu.js
-          ref: d4ad1b5ae718262659cf85053d54aee8f49af979
+          ref: bbb6c07ac3e0b58e9a97b25fb0d351cb3a93d44f
           path: circu.js
           sparse-checkout: types
           persist-credentials: false
@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: imzlh/cno-stdhttp
-          ref: 94114402c7c1d68f3a48ece6b4e84280ac924bbb
+          ref: 8b94baaff30edcd77115035f73f426d3a075c831
           path: http
           persist-credentials: false
 
@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: imzlh/cno-ext-quic
-          ref: 32afd507d4f4b52b26bb1ef9449f3606c9aaae3f
+          ref: d1ce8ecb10f8b579c57282506ecf1031aac9c484
           path: ext-quic
           sparse-checkout: |
             native.d.ts
@@ -53,7 +53,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: imzlh/cts
-          ref: dd2741052b7254f2650666dc0255c06e2c54f7f7
+          ref: 15f9a5021490554096a5eb98a7efdfa4384b82c9
           path: cts
           sparse-checkout: src/runtime/event-mux.ts
           sparse-checkout-cone-mode: false
@@ -61,6 +61,7 @@ jobs:
 
       - uses: pnpm/action-setup@v4
         with:
+          version: 12.18.0
           package_json_file: cno/package.json
 
       - uses: actions/setup-node@v4
