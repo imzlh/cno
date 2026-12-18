@@ -109,7 +109,12 @@ function createDenoBuild(arch: string, os: string) {
     });
 }
 
-const signalMap: Record<string, Map<() => void, CModuleSignals.SignalHandler>> = {};
+type SignalListenerSet = {
+    native: CModuleSignals.SignalHandler;
+    listeners: Map<() => void, true>;
+};
+
+const signalMap: Record<string, SignalListenerSet> = {};
 const signalAliases: Record<string, string> = {
     SIGIO: 'SIGPOLL',
     SIGUNUSED: 'SIGSYS',
@@ -530,11 +535,18 @@ Object.defineProperty(globalThis, "Deno", {
             const sigint = signal.signals[normalized];
             if (typeof sigint != 'number')
                 throw new Error(`Invalid signal: ${sig}`);
-            if (signalMap[normalized]?.has(handler))
+            const current = signalMap[normalized];
+            if (current?.listeners.has(handler))
                 return;
-            const ret = signal.signal(sigint, handler);
-            if (!signalMap[normalized]) signalMap[normalized] = new Map();
-            signalMap[normalized].set(handler, ret);
+            if (current) {
+                current.listeners.set(handler, true);
+                return;
+            }
+            const listeners = new Map<() => void, true>([[handler, true]]);
+            const native = signal.signal(sigint, () => {
+                for (const listener of [...listeners.keys()]) listener();
+            });
+            signalMap[normalized] = { native, listeners };
         },
 
         removeSignalListener(sig: Deno.Signal, handler: () => void) {
@@ -544,13 +556,12 @@ Object.defineProperty(globalThis, "Deno", {
             const sigint = signal.signals[normalized];
             if (typeof sigint != 'number')
                 throw new Error(`Invalid signal: ${sig}`);
-            const map = signalMap[normalized];
-            if (!map) return;
-            const ret = map.get(handler);
-            if (!ret) return;
-            ret.close();
-            map.delete(handler);
-            if (map.size === 0) delete signalMap[normalized];
+            const current = signalMap[normalized];
+            if (!current || !current.listeners.delete(handler)) return;
+            if (current.listeners.size === 0) {
+                current.native.close();
+                delete signalMap[normalized];
+            }
         },
 
         inspect(obj: unknown, opt?: Deno.InspectOptions) {

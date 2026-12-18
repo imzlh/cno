@@ -131,41 +131,26 @@ function normalizeSignal(signal?: string | number | null): CModuleSignals.Signal
     throw unknownSignalError(signal);
 }
 
-const signalMap: Map<string, Map<() => void, CModuleSignals.SignalHandler>> = new Map();
+const signalMap: Map<string, CModuleSignals.SignalHandler> = new Map();
 
-function addSignalListener(signalName: string, listener: () => void): void {
+function addSignalListener(signalName: string): void {
     const sigint = nodeNativeSignalNumber(signalName);
     if (typeof sigint !== 'number') {
         throw unknownSignalError(signalName);
     }
-
-    let map = signalMap.get(signalName);
-    if (!map) {
-        map = new Map();
-        signalMap.set(signalName, map);
-    }
-    if (map.has(listener)) {
-        return;
-    }
-
-    const ret = sig.signal(sigint, listener);
-    map.set(listener, ret);
+    if (signalMap.has(signalName)) return;
+    signalMap.set(signalName, sig.signal(sigint, () => processEE.emit(signalName)));
 }
 
-function removeSignalListener(signalName: string, listener: () => void): void {
-    const sigint = nodeNativeSignalNumber(signalName);
-    if (typeof sigint !== 'number') {
-        throw unknownSignalError(signalName);
-    }
+function removeSignalListener(signalName: string): void {
+    const native = signalMap.get(signalName);
+    if (!native) return;
+    native.close();
+    signalMap.delete(signalName);
+}
 
-    const map = signalMap.get(signalName);
-    if (!map) return;
-
-    const ret = map.get(listener);
-    if (ret) {
-        ret.close();
-        map.delete(listener);
-    }
+function removeUnusedSignalListener(signalName: string): void {
+    if (processEE.listenerCount(signalName) === 0) removeSignalListener(signalName);
 }
 
 function shouldRefIpcForProcessEvent(event: string | symbol): boolean {
@@ -268,58 +253,66 @@ type SendCallback = (error: Error | null) => void;
 class ProcessEventEmitter extends EventEmitter {
     override emit(event: string | symbol, ...args: unknown[]): boolean {
         const emitted = super.emit(event, ...args);
+        if (isSignalEvent(event)) removeUnusedSignalListener(event);
         if (shouldRefIpcForProcessEvent(event)) syncIpcRef(this);
         return emitted;
     }
 
     override on(event: string | symbol, listener: ProcessListener): this {
         if (isSignalEvent(event)) {
-            addSignalListener(event, listener);
+            addSignalListener(event);
         }
         const result = super.on(event, listener);
         if (shouldRefIpcForProcessEvent(event)) syncIpcRef(this);
         return result;
     }
 
+    override addListener(event: string | symbol, listener: ProcessListener): this {
+        if (isSignalEvent(event)) addSignalListener(event);
+        const result = super.addListener(event, listener);
+        if (shouldRefIpcForProcessEvent(event)) syncIpcRef(this);
+        return result;
+    }
+
     override once(event: string | symbol, listener: ProcessListener): this {
-        if (isSignalEvent(event)) {
-            // Keep native and EventEmitter once listeners in sync.
-            const onceListener = () => {
-                removeSignalListener(event, onceListener);
-                super.off(event, onceListener);
-                listener();
-            };
-            addSignalListener(event, onceListener);
-            return super.once(event, onceListener);
-        }
+        if (isSignalEvent(event)) addSignalListener(event);
         const result = super.once(event, listener);
         if (shouldRefIpcForProcessEvent(event)) syncIpcRef(this);
         return result;
     }
 
     override prependListener(event: string | symbol, listener: ProcessListener): this {
+        if (isSignalEvent(event)) addSignalListener(event);
         const result = super.prependListener(event, listener);
         if (shouldRefIpcForProcessEvent(event)) syncIpcRef(this);
         return result;
     }
 
     override prependOnceListener(event: string | symbol, listener: ProcessListener): this {
+        if (isSignalEvent(event)) addSignalListener(event);
         const result = super.prependOnceListener(event, listener);
         if (shouldRefIpcForProcessEvent(event)) syncIpcRef(this);
         return result;
     }
 
-    override off(event: string | symbol, listener: ProcessListener): this {
-        if (isSignalEvent(event)) {
-            removeSignalListener(event, listener);
-        }
-        const result = super.off(event, listener);
+    override removeListener(event: string | symbol, listener: ProcessListener): this {
+        const result = super.removeListener(event, listener);
+        if (isSignalEvent(event)) removeUnusedSignalListener(event);
         if (shouldRefIpcForProcessEvent(event)) syncIpcRef(this);
         return result;
     }
 
+    override off(event: string | symbol, listener: ProcessListener): this {
+        return this.removeListener(event, listener);
+    }
+
     override removeAllListeners(event?: string | symbol): this {
         const result = super.removeAllListeners(event);
+        if (event === undefined) {
+            for (const signalName of signalMap.keys()) removeSignalListener(signalName);
+        } else if (isSignalEvent(event)) {
+            removeUnusedSignalListener(event);
+        }
         if (
             event === undefined ||
             shouldRefIpcForProcessEvent(event)
