@@ -1,10 +1,3 @@
-// MessagePorts do not cross threads here: the native thread pipe carries only
-// structured-clone bytes, so a port in workerData or in a transfer list is
-// rejected with dataCloneError ("MessagePort cannot be transferred to another
-// thread in this runtime"). Tools that hand a channel to a worker (esbuild's
-// service channel, tinypool) fail on this; a fix has to travel a port handle
-// beside the payload rather than inside it, and every consumer of the pipe has
-// to learn the new envelope at once.
 import { EventEmitter } from '../events';
 import { PassThrough } from '../stream';
 import {
@@ -21,6 +14,14 @@ import {
     detachWorkerBroadcastPipe,
 } from '../../utils/worker-broadcast-channel';
 import { createPipeRefLease, type PipeRefLease } from '../../utils/worker-pipe-ref';
+import {
+    NODE_WORKER_DATA,
+    NODE_WORKER_FRAME,
+    NODE_WORKER_PORT_CLOSE,
+    NODE_WORKER_PORT_MESSAGE,
+    NODE_WORKER_PORT_PLACEHOLDER,
+    nodeWorkerMessageBridge,
+} from '../../utils/node-worker-message-bridge';
 
 const wk = import.meta.use('worker');
 const osmod = import.meta.use('os');
@@ -79,10 +80,49 @@ type RawWorkerData = {
 };
 type EnvDataEntry = readonly [unknown, unknown];
 type WorkerErrorPayload = { name?: unknown; message?: unknown; stack?: unknown };
+// A MessagePort can have messages queued before it is transferred.  The
+// native pipe carries the port identity separately, so retain those queued
+// payloads in the placeholder as well.  Port entries in queued messages are a
+// separate transfer boundary and are intentionally left to the normal port
+// transfer list validation.
+const NODE_WORKER_PORT_QUEUE = 'queue';
+type NodePortPlaceholder = {
+    [NODE_WORKER_PORT_PLACEHOLDER]: string;
+    [NODE_WORKER_PORT_QUEUE]?: unknown[];
+};
+type NodeForwardTarget = { pipe: CModuleWorker.MessagePipe; id: string };
+type NodeTransferRoute = LocalNodePortRoute | RemoteNodePortRoute;
+type LocalNodePortRoute = {
+    kind: 'local';
+    id: string;
+    pipe: CModuleWorker.MessagePipe;
+    port: MessagePort;
+    listener: (...args: unknown[]) => void;
+    pipeLease: PipeRefLease;
+    forward?: NodeForwardTarget;
+};
+type RemoteNodePortRoute = {
+    kind: 'remote';
+    id: string;
+    pipe: CModuleWorker.MessagePipe;
+    port: MessagePort;
+    pipeLease: PipeRefLease;
+    forward?: NodeForwardTarget;
+};
+type PreparedNodeTransfer = {
+    data: unknown;
+    bufferTransfers: ArrayBuffer[];
+    portMoves: Array<{ source: MessagePort; clone: MessagePort; id: string; returning: boolean }>;
+    portIds: string[];
+    referencedPortIds: Set<string>;
+};
 
 const untransferableObjects = new WeakSet<object>();
 const uncloneableObjects = new WeakSet<object>();
 const workerRegistry = new Map<number, Worker>();
+const nodeRoutesByPort = new WeakMap<MessagePort, NodeTransferRoute>();
+const nodeRoutesByPipe = new WeakMap<CModuleWorker.MessagePipe, Map<string, NodeTransferRoute>>();
+let nextPortTransferId = 1;
 
 // Native teardown synchronously joins every worker. Do not wait at exit for a
 // stopped or unref'd worker until pipe EOF proves it can be reaped.
@@ -244,69 +284,369 @@ function cloneForMessage<T>(value: T, transferList?: readonly unknown[]): Queued
     return { data, ports };
 }
 
-// Native thread pipes own serialization and transfer commit. Keep the JS-side
-// checks that are specific to this MessagePort implementation, but never clone
-// or detach here: a native serialization failure must leave the transfer list
-// untouched.
-function assertNoPortsAcrossThreads(value: unknown, transferList?: readonly unknown[]): unknown[] {
-    const transfers = Array.from(getTransferList(transferList));
-    const transferSeen = new Set<object>();
-    for (const item of transfers) {
-        if (!item || typeof item !== 'object') {
-            throw dataCloneError('Value not transferable');
-        }
-        if (engine.isProxy(item)) {
-            throw dataCloneError('Proxy objects cannot be transferred');
-        }
-        if (transferSeen.has(item)) {
-            throw dataCloneError('Transfer list contains duplicate object');
-        }
-        transferSeen.add(item);
-        if (untransferableObjects.has(item)) {
-            throw dataCloneError('Object cannot be transferred');
-        }
-        if (isMessagePort(item)) {
-            throw dataCloneError('MessagePort cannot be transferred to another thread in this runtime');
-        }
-        if (!engine.isArrayBuffer(item)) {
-            throw dataCloneError('Value not transferable');
-        }
-    }
+function nextPortId(): string {
+    return `${threadId}.${nextPortTransferId++}`;
+}
 
-    const seen = new Set<object>();
-    const stack: unknown[] = [value];
-    while (stack.length > 0) {
-        const current = stack.pop();
-        if (typeof current === 'function' || typeof current === 'symbol') {
-            throw dataCloneError('Object cannot be cloned');
-        }
-        if (!current || typeof current !== 'object') continue;
-        if (seen.has(current)) continue;
-        if (engine.isProxy(current)) {
-            throw dataCloneError('Proxy objects cannot be cloned');
-        }
-        seen.add(current);
-        if (uncloneableObjects.has(current)) {
-            throw dataCloneError('Object cannot be cloned');
-        }
-        if (isMessagePort(current)) {
-            throw dataCloneError('MessagePort cannot be transferred to another thread in this runtime');
-        }
-        if (current instanceof Map) {
-            for (const [key, item] of current) {
-                stack.push(key);
-                stack.push(item);
+function prepareNodeTransfer(
+    value: unknown,
+    transferList?: readonly unknown[],
+    destinationPipe?: CModuleWorker.MessagePipe,
+): PreparedNodeTransfer {
+    const transfers = getTransferList(transferList);
+    const portMoves = new Map<MessagePort, {
+        source: MessagePort;
+        clone: MessagePort;
+        id: string;
+        returning: boolean;
+    }>();
+    const cloned = structuredCloneWithTransfer<unknown, MessagePort, NodePortPlaceholder>(value, transfers, {
+        isPort: isMessagePort,
+        createPortClone(port) {
+            let move = portMoves.get(port);
+            if (!move) {
+                const route = nodeRoutesByPort.get(port);
+                const returning = route?.kind === 'remote' && route.pipe === destinationPipe;
+                move = {
+                    source: port,
+                    clone: createTransferredPort(port),
+                    id: returning ? route.id : nextPortId(),
+                    returning,
+                };
+                portMoves.set(port, move);
             }
-            continue;
+            const queued = move.returning
+                ? port[messageQueueSymbol].map((item) => item.data)
+                : [];
+            return queued.length > 0
+                ? { [NODE_WORKER_PORT_PLACEHOLDER]: move.id, [NODE_WORKER_PORT_QUEUE]: queued }
+                : { [NODE_WORKER_PORT_PLACEHOLDER]: move.id };
+        },
+        isUncloneable: (item) => uncloneableObjects.has(item),
+        isUntransferable: (item) => untransferableObjects.has(item) || (isMessagePort(item) && item[closedSymbol]),
+        deferTransferCommit: true,
+        preserveArrayBufferTransfers: true,
+    });
+    const data = encodeStructuredCloneForPipe(cloned);
+    const referencedPortIds = new Set<string>();
+    collectNodePortPlaceholders(cloned, referencedPortIds);
+    return {
+        data,
+        bufferTransfers: transfers.filter((item): item is ArrayBuffer => engine.isArrayBuffer(item)),
+        portMoves: Array.from(portMoves.values()),
+        portIds: transfers.filter(isMessagePort).map((port) => portMoves.get(port)!.id),
+        referencedPortIds,
+    };
+}
+
+function collectNodePortPlaceholders(value: unknown, ids: Set<string>, seen = new Set<object>()): void {
+    if (!value || typeof value !== 'object' || seen.has(value)) return;
+    if (isNodePortPlaceholder(value)) {
+        ids.add(value[NODE_WORKER_PORT_PLACEHOLDER]);
+        const queued = value[NODE_WORKER_PORT_QUEUE];
+        if (Array.isArray(queued)) {
+            for (const item of queued) collectNodePortPlaceholders(item, ids, seen);
         }
-        if (current instanceof Set) {
-            for (const item of current) stack.push(item);
-            continue;
-        }
-        if (ArrayBuffer.isView(current) || current instanceof ArrayBuffer) continue;
-        for (const key of Object.keys(current)) stack.push(Reflect.get(current, key));
+        return;
     }
-    return transfers;
+    seen.add(value);
+    if (value instanceof Map) {
+        for (const [key, item] of value) {
+            collectNodePortPlaceholders(key, ids, seen);
+            collectNodePortPlaceholders(item, ids, seen);
+        }
+        return;
+    }
+    if (value instanceof Set) {
+        for (const item of value) collectNodePortPlaceholders(item, ids, seen);
+        return;
+    }
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return;
+    for (const key of Object.keys(value)) collectNodePortPlaceholders(Reflect.get(value, key), ids, seen);
+}
+
+function routesForPipe(pipe: CModuleWorker.MessagePipe): Map<string, NodeTransferRoute> {
+    let routes = nodeRoutesByPipe.get(pipe);
+    if (!routes) {
+        routes = new Map();
+        nodeRoutesByPipe.set(pipe, routes);
+    }
+    return routes;
+}
+
+function routePort(pipe: CModuleWorker.MessagePipe, id: string): MessagePort {
+    const existing = routesForPipe(pipe).get(id);
+    return existing?.port ?? createRemoteNodePort(pipe, id).port;
+}
+
+function createRemoteNodePort(pipe: CModuleWorker.MessagePipe, id: string): RemoteNodePortRoute {
+    const port = new MessagePort();
+    const route: RemoteNodePortRoute = {
+        kind: 'remote', id, pipe, port,
+        pipeLease: createPipeRefLease(pipe, false),
+    };
+    routesForPipe(pipe).set(id, route);
+    nodeRoutesByPort.set(port, route);
+    port[pipeRefLeaseSymbol] = createPipeRefLease(pipe, false);
+    port[messagePipeRefLeaseSymbol] = createPipeRefLease(pipe, false);
+    return route;
+}
+
+function bindLocalNodePort(id: string, port: MessagePort, pipe: CModuleWorker.MessagePipe): void {
+    const routes = routesForPipe(pipe);
+    const previous = routes.get(id);
+    if (previous) closeNodeRoute(previous, false);
+    const route = {} as LocalNodePortRoute;
+    const listener = (data: unknown, ports?: unknown) => {
+        if (routes.get(id) !== route || port[closedSymbol]) return;
+        const transferList = Array.isArray(ports) ? ports : undefined;
+        postNodePortMessage(pipe, id, data, transferList);
+    };
+    Object.assign(route, {
+        kind: 'local', id, pipe, port, listener,
+        pipeLease: createPipeRefLease(pipe, false),
+    });
+    routes.set(id, route);
+    nodeRoutesByPort.set(port, route);
+    port[startedSymbol] = true;
+    schedulePortDispatch(port);
+    const peer = port[otherPortSymbol];
+    if (peer) updatePipeRef(peer);
+}
+
+function postNodePortMessage(
+    pipe: CModuleWorker.MessagePipe,
+    id: string,
+    value: unknown,
+    transferList?: readonly unknown[],
+): void {
+    const prepared = prepareNodeTransfer(value, transferList, pipe);
+    pipe.postMessage({
+        [NODE_WORKER_PORT_MESSAGE]: { id, data: prepared.data, ports: prepared.portIds },
+    }, prepared.bufferTransfers);
+    commitNodePortMoves(prepared, pipe);
+}
+
+function closeNodeRoute(route: NodeTransferRoute, notifyPeer: boolean): void {
+    const routes = nodeRoutesByPipe.get(route.pipe);
+    if (routes?.get(route.id) !== route) return;
+    routes.delete(route.id);
+    nodeRoutesByPort.delete(route.port);
+    if (notifyPeer) {
+        try { route.pipe.postMessage({ [NODE_WORKER_PORT_CLOSE]: { id: route.id } }); } catch { /* pipe teardown already owns cleanup */ }
+        forwardNodeRouteClose(route);
+    }
+    route.pipeLease.release();
+}
+
+function forwardNodeRouteClose(route: NodeTransferRoute): void {
+    if (!route.forward) return;
+    try {
+        route.forward.pipe.postMessage({ [NODE_WORKER_PORT_CLOSE]: { id: route.forward.id } });
+    } catch { /* destination teardown already owns cleanup */ }
+}
+
+function releasePortPipeLeases(port: MessagePort): void {
+    const lease = port[pipeRefLeaseSymbol];
+    const messageLease = port[messagePipeRefLeaseSymbol];
+    port[pipeRefLeaseSymbol] = undefined;
+    port[messagePipeRefLeaseSymbol] = undefined;
+    lease?.release();
+    messageLease?.release();
+}
+
+function detachNodePortRoutes(pipe: CModuleWorker.MessagePipe): void {
+    const routes = nodeRoutesByPipe.get(pipe);
+    if (!routes) return;
+    for (const route of Array.from(routes.values())) {
+        closeNodeRoute(route, false);
+        closePort(route.port, true, false);
+    }
+    nodeRoutesByPipe.delete(pipe);
+}
+
+function commitNodePortMoves(
+    prepared: PreparedNodeTransfer,
+    pipe: CModuleWorker.MessagePipe,
+    exposeTransferListPorts = true,
+): void {
+    for (const move of prepared.portMoves) {
+        if (move.returning) {
+            const route = nodeRoutesByPort.get(move.source);
+            if (route?.kind === 'remote' && route.pipe === pipe) closeNodeRoute(route, false);
+            releasePortPipeLeases(move.source);
+            commitTransferredPort(move.source, move.clone);
+            closePort(move.clone, false, false);
+            continue;
+        }
+        commitTransferredPort(move.source, move.clone);
+        if (exposeTransferListPorts || prepared.referencedPortIds.has(move.id)) {
+            bindLocalNodePort(move.id, move.clone, pipe);
+            const sourceRoute = nodeRoutesByPort.get(move.source);
+            if (sourceRoute?.kind === 'remote' && sourceRoute.pipe !== pipe) {
+                releasePortPipeLeases(move.source);
+                nodeRoutesByPort.delete(move.source);
+                sourceRoute.forward = { pipe, id: move.id };
+                const destinationRoute = nodeRoutesByPipe.get(pipe)?.get(move.id);
+                if (destinationRoute) destinationRoute.forward = { pipe: sourceRoute.pipe, id: sourceRoute.id };
+            }
+        } else {
+            closePort(move.clone, false, false);
+        }
+    }
+}
+
+function decodeNodePayload(data: unknown, ids: unknown, pipe: CModuleWorker.MessagePipe): QueuedMessage {
+    const decoded = decodeStructuredCloneFromPipe(data);
+    const portIds = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+    const ports = portIds.length > 0
+        ? portIds.map((id) => routePortPlaceholder(id, pipe))
+        : [];
+    const value = reviveNodePortPlaceholders(decoded, pipe);
+    for (const id of portIds) {
+        const route = nodeRoutesByPipe.get(pipe)?.get(id);
+        if (route?.kind !== 'local') continue;
+
+        const forward = route.forward;
+        const forwardedRoute = forward
+            ? nodeRoutesByPipe.get(forward.pipe)?.get(forward.id)
+            : undefined;
+        if (forwardedRoute?.kind === 'remote'
+            && forwardedRoute.forward?.pipe === pipe
+            && forwardedRoute.forward.id === id) {
+            closeNodeRoute(route, false);
+            const forwardedPort = forwardedRoute.port;
+            nodeRoutesByPort.delete(forwardedPort);
+            releasePortPipeLeases(forwardedPort);
+            forwardedRoute.port = route.port;
+            forwardedRoute.forward = undefined;
+            nodeRoutesByPort.set(route.port, forwardedRoute);
+            route.port[pipeRefLeaseSymbol] = createPipeRefLease(forwardedRoute.pipe, false);
+            route.port[messagePipeRefLeaseSymbol] = createPipeRefLease(forwardedRoute.pipe, false);
+            updatePipeRef(route.port);
+        } else {
+            closeNodeRoute(route, false);
+        }
+    }
+    return { data: value, ports };
+}
+
+function routePortPlaceholder(id: string, pipe: CModuleWorker.MessagePipe): MessagePort {
+    return routePort(pipe, id);
+}
+
+function isNodePortPlaceholder(value: unknown): value is NodePortPlaceholder {
+    if (!value || typeof value !== 'object'
+        || typeof Reflect.get(value, NODE_WORKER_PORT_PLACEHOLDER) !== 'string') return false;
+    for (const key of Reflect.ownKeys(value)) {
+        if (key !== NODE_WORKER_PORT_PLACEHOLDER && key !== NODE_WORKER_PORT_QUEUE) return false;
+    }
+    const queued = Reflect.get(value, NODE_WORKER_PORT_QUEUE);
+    return queued === undefined || Array.isArray(queued);
+}
+
+function reviveNodePortPlaceholders(value: unknown, pipe: CModuleWorker.MessagePipe, seen = new Map<object, unknown>()): unknown {
+    if (!value || typeof value !== 'object') return value;
+    if (isNodePortPlaceholder(value)) {
+        const existing = seen.get(value);
+        if (existing) return existing;
+        const port = routePortPlaceholder(value[NODE_WORKER_PORT_PLACEHOLDER], pipe);
+        seen.set(value, port);
+        const queued = value[NODE_WORKER_PORT_QUEUE];
+        if (Array.isArray(queued)) {
+            for (const item of queued) {
+                port[messageQueueSymbol].push({
+                    data: reviveNodePortPlaceholders(item, pipe, seen),
+                    ports: [],
+                });
+            }
+            schedulePortDispatch(port);
+        }
+        return port;
+    }
+    if (seen.has(value)) return seen.get(value);
+    seen.set(value, value);
+    if (value instanceof Map) {
+        const entries = Array.from(value.entries());
+        value.clear();
+        for (const [key, item] of entries) {
+            value.set(reviveNodePortPlaceholders(key, pipe, seen), reviveNodePortPlaceholders(item, pipe, seen));
+        }
+        return value;
+    }
+    if (value instanceof Set) {
+        const entries = Array.from(value.values());
+        value.clear();
+        for (const item of entries) value.add(reviveNodePortPlaceholders(item, pipe, seen));
+        return value;
+    }
+    for (const key of Reflect.ownKeys(value)) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor || !('value' in descriptor) || !descriptor.writable) continue;
+        Reflect.set(value, key, reviveNodePortPlaceholders(descriptor.value, pipe, seen));
+    }
+    return value;
+}
+
+function handleNodePortFrame(pipe: CModuleWorker.MessagePipe, raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    const close = Reflect.get(raw, NODE_WORKER_PORT_CLOSE);
+    if (close && typeof close === 'object' && typeof Reflect.get(close, 'id') === 'string') {
+        const id = Reflect.get(close, 'id') as string;
+        const route = nodeRoutesByPipe.get(pipe)?.get(id);
+        if (route) {
+            forwardNodeRouteClose(route);
+            closeNodeRoute(route, false);
+            closePort(route.port, false, false);
+        }
+        return true;
+    }
+    const message = Reflect.get(raw, NODE_WORKER_PORT_MESSAGE);
+    if (message && typeof message === 'object' && typeof Reflect.get(message, 'id') === 'string') {
+        const id = Reflect.get(message, 'id') as string;
+        const route = nodeRoutesByPipe.get(pipe)?.get(id);
+        if (!route) {
+            const ids = Array.isArray(Reflect.get(message, 'ports')) ? Reflect.get(message, 'ports') as unknown[] : [];
+            for (const transferredId of ids) {
+                if (typeof transferredId === 'string') {
+                    try { pipe.postMessage({ [NODE_WORKER_PORT_CLOSE]: { id: transferredId } }); } catch { break; }
+                }
+            }
+            return true;
+        }
+        const decoded = decodeNodePayload(Reflect.get(message, 'data'), Reflect.get(message, 'ports'), pipe);
+        if (route.kind === 'local') {
+            if (route.forward) {
+                postNodePortMessage(route.forward.pipe, route.forward.id, decoded.data, decoded.ports);
+                return true;
+            }
+            const destination = route.port[otherPortSymbol];
+            if (destination) enqueuePortMessage(destination, decoded);
+        } else {
+            if (route.forward) {
+                postNodePortMessage(route.forward.pipe, route.forward.id, decoded.data, decoded.ports);
+                return true;
+            }
+            enqueuePortMessage(route.port, decoded);
+        }
+        return true;
+    }
+    return false;
+}
+
+function decodeNodeFrame(pipe: CModuleWorker.MessagePipe, raw: unknown): QueuedMessage | undefined {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const frame = Reflect.get(raw, NODE_WORKER_FRAME);
+    if (!frame || typeof frame !== 'object') return undefined;
+    return decodeNodePayload(Reflect.get(frame, 'data'), Reflect.get(frame, 'ports'), pipe);
+}
+
+function postNodeFrame(pipe: CModuleWorker.MessagePipe, value: unknown, transferList?: readonly unknown[]): void {
+    const prepared = prepareNodeTransfer(value, transferList, pipe);
+    pipe.postMessage({
+        [NODE_WORKER_FRAME]: { data: prepared.data, ports: prepared.portIds },
+    }, prepared.bufferTransfers);
+    commitNodePortMoves(prepared, pipe);
 }
 
 function createPortEvent(type: string, data: unknown, ports?: MessagePort[]): MessagePortEvent {
@@ -322,6 +662,8 @@ function createPortEvent(type: string, data: unknown, ports?: MessagePort[]): Me
 function emitMessage(port: MessagePort, item: QueuedMessage): void {
     const event = createPortEvent('message', item.data, item.ports);
     port.emit('message', item.data);
+    const route = nodeRoutesByPort.get(port);
+    if (route?.kind === 'local') route.listener(item.data, item.ports);
     port.onmessage?.call(port, event);
 }
 
@@ -348,8 +690,10 @@ function schedulePortDispatch(port: MessagePort): void {
     });
 }
 
-function closePort(port: MessagePort, preserveQueuedMessages: boolean): void {
+function closePort(port: MessagePort, preserveQueuedMessages: boolean, notifyNodePeer = true): void {
     if (port[closedSymbol]) return;
+    const route = nodeRoutesByPort.get(port);
+    if (route) closeNodeRoute(route, notifyNodePeer);
     port[closedSymbol] = true;
     const otherPort = port[otherPortSymbol];
     port[otherPortSymbol] = null;
@@ -371,16 +715,30 @@ function closePort(port: MessagePort, preserveQueuedMessages: boolean): void {
     // delivery of frames already decoded by the native pipe.
     if (otherPort && !otherPort[closedSymbol]) {
         if (otherPort[otherPortSymbol] === port) otherPort[otherPortSymbol] = null;
-        closePort(otherPort, false);
+        closePort(otherPort, false, notifyNodePeer);
     }
 }
 
 function updatePipeRef(port: MessagePort): void {
     const lease = port[messagePipeRefLeaseSymbol];
-    if (!lease) return;
     const hasMessageConsumer = port.listenerCount('message') > 0 || port[onMessageSymbol] !== null;
-    if (hasMessageConsumer) lease.ref();
-    else lease.unref();
+    if (lease) {
+        if (hasMessageConsumer && port[refedSymbol]) lease.ref();
+        else lease.unref();
+    }
+
+    const ownRoute = nodeRoutesByPort.get(port);
+    if (ownRoute?.kind === 'remote') {
+        if (port[refedSymbol]) ownRoute.pipeLease.ref();
+        else ownRoute.pipeLease.unref();
+    }
+
+    const peer = port[otherPortSymbol];
+    const route = peer ? nodeRoutesByPort.get(peer) : undefined;
+    if (route?.kind === 'local') {
+        if (port[refedSymbol]) route.pipeLease.ref();
+        else route.pipeLease.unref();
+    }
 }
 
 function enqueuePortMessage(port: MessagePort, item: QueuedMessage): void {
@@ -402,12 +760,17 @@ function wrapMessagePipe(pipe: CModuleWorker.MessagePipe): MessagePort {
     port.__pipe = pipe;
     port[pipeRefLeaseSymbol] = createPipeRefLease(pipe);
     port[messagePipeRefLeaseSymbol] = createPipeRefLease(pipe, false);
-
-    pipe.onmessage = (data: unknown) => {
-        const decoded = decodeStructuredCloneFromPipe(data);
-        if (handleBroadcastDelivery(decoded)) return;
-        if (handleWorkerBroadcastControl(pipe, decoded)) return;
-        enqueuePortMessage(port, { data: decoded, ports: [] });
+    pipe.onmessage = (raw: unknown) => {
+        if (handleNodePortFrame(pipe, raw)) return;
+        const frame = decodeNodeFrame(pipe, raw);
+        if (frame) {
+            enqueuePortMessage(port, frame);
+            return;
+        }
+        const data = decodeStructuredCloneFromPipe(raw);
+        if (handleBroadcastDelivery(data)) return;
+        if (handleWorkerBroadcastControl(pipe, data)) return;
+        enqueuePortMessage(port, { data, ports: [] });
     };
     pipe.onmessageerror = (err: unknown) => {
         queueMicrotask(() => {
@@ -421,9 +784,40 @@ function wrapMessagePipe(pipe: CModuleWorker.MessagePipe): MessagePort {
     return port;
 }
 
+function wrapParentMessagePipe(pipe: CModuleWorker.MessagePipe): MessagePort {
+    const port = new MessagePort();
+    port.__pipe = pipe;
+    port[pipeRefLeaseSymbol] = createPipeRefLease(pipe);
+    port[messagePipeRefLeaseSymbol] = createPipeRefLease(pipe, false);
+    nodeWorkerMessageBridge.subscribe(
+        (raw: unknown) => {
+            if (handleNodePortFrame(pipe, raw)) return;
+            const frame = decodeNodeFrame(pipe, raw);
+            if (frame) enqueuePortMessage(port, frame);
+        },
+        (err: unknown) => {
+            queueMicrotask(() => {
+                if (port[closedSymbol]) return;
+                const event = createPortEvent('messageerror', err);
+                port.emit('messageerror', err);
+                port.onmessageerror?.call(port, event);
+            });
+        },
+    );
+    return port;
+}
+
 function normalizeWorkerData(value: unknown): unknown {
     if (value && typeof value === 'object' && '__node_workerData' in value) {
-        return decodeStructuredCloneFromPipe(Reflect.get(value, '__node_workerData'));
+        const rawData = Reflect.get(value, '__node_workerData');
+        if (rawData && typeof rawData === 'object' && NODE_WORKER_DATA in rawData) {
+            const payload = Reflect.get(rawData, NODE_WORKER_DATA);
+            const pipe = wk.pipe;
+            if (!pipe || !payload || typeof payload !== 'object') return undefined;
+            const decoded = decodeStructuredCloneFromPipe(Reflect.get(payload, 'data'));
+            return reviveNodePortPlaceholders(decoded, pipe);
+        }
+        return decodeStructuredCloneFromPipe(rawData);
     }
     if (value && typeof value === 'object') {
         const entries = Object.entries(value).filter(([key]) => !INTERNAL_KEYS.has(key));
@@ -466,16 +860,30 @@ export class MessagePort extends EventEmitter {
     }
 
     postMessage(value: unknown, transferList?: unknown[]): boolean {
+        const route = nodeRoutesByPort.get(this);
+        if (route?.kind === 'remote') {
+            if (this[closedSymbol]) return true;
+            const prepared = prepareNodeTransfer(value, transferList, route.pipe);
+            route.pipe.postMessage({
+                [NODE_WORKER_PORT_MESSAGE]: { id: route.id, data: prepared.data, ports: prepared.portIds },
+            }, prepared.bufferTransfers);
+            commitNodePortMoves(prepared, route.pipe);
+            return true;
+        }
         const pipe = this.__pipe;
         if (pipe) {
-            const transfers = assertNoPortsAcrossThreads(value, transferList);
             if (this[closedSymbol]) {
                 // No native write occurs after close, so perform the same
                 // clone and transfer commit that the pipe would have done.
-                structuredCloneWithTransfer(value, transfers);
+                const prepared = prepareNodeTransfer(value, transferList, pipe);
+                structuredCloneWithTransfer(prepared.data, prepared.bufferTransfers);
+                for (const move of prepared.portMoves) {
+                    commitTransferredPort(move.source, move.clone);
+                    closePort(move.clone, false, false);
+                }
                 return true;
             }
-            pipe.postMessage(encodeStructuredCloneForPipe(value), transfers);
+            postNodeFrame(pipe, value, transferList);
             return true;
         }
 
@@ -502,12 +910,14 @@ export class MessagePort extends EventEmitter {
     ref(): void {
         this[refedSymbol] = true;
         this[pipeRefLeaseSymbol]?.ref();
+        updatePipeRef(this);
     }
 
     unref(): void {
         this[refedSymbol] = false;
         this[pipeRefLeaseSymbol]?.unref();
         this[messagePipeRefLeaseSymbol]?.unref();
+        updatePipeRef(this);
     }
 
     start(): void {
@@ -515,6 +925,7 @@ export class MessagePort extends EventEmitter {
         this[startedSymbol] = true;
         this[refedSymbol] = true;
         schedulePortDispatch(this);
+        updatePipeRef(this);
     }
 
     on(event: string | symbol, listener: (...args: unknown[]) => void): this {
@@ -612,8 +1023,13 @@ export class Worker extends EventEmitter {
         const entry = options?.eval
             ? `eval:${filename.toString()}`
             : filename.toString();
-        const transfers = assertNoPortsAcrossThreads(options?.workerData, options?.transferList);
-        const workerData = encodeStructuredCloneForPipe(options?.workerData);
+        const preparedWorkerData = prepareNodeTransfer(options?.workerData, options?.transferList);
+        const workerData = {
+            [NODE_WORKER_DATA]: {
+                data: preparedWorkerData.data,
+                ports: preparedWorkerData.portIds,
+            },
+        };
 
         const NativeWorker = wk.Worker as NativeWorkerConstructor;
         this._native = new NativeWorker({
@@ -625,7 +1041,8 @@ export class Worker extends EventEmitter {
             __node_resourceLimits: this.resourceLimits,
             __node_envData: Array.from(envDataMap.entries()),
             __node_readyToken: this._readyToken,
-        }, transfers);
+        }, preparedWorkerData.bufferTransfers);
+        commitNodePortMoves(preparedWorkerData, this._native.messagePipe, false);
         if (options?.stdout) this._stdout = new PassThrough() as unknown as WorkerStdio;
         if (options?.stderr) this._stderr = new PassThrough() as unknown as WorkerStdio;
         this._port = wrapMessagePipe(this._native.messagePipe);
@@ -668,11 +1085,9 @@ export class Worker extends EventEmitter {
 
     postMessage(value: unknown, transferList?: unknown[]): void {
         if (this._exited) return;
-        const transfers = assertNoPortsAcrossThreads(value, transferList);
         // The native pipe exists from the constructor and buffers before the
         // worker installs its listener, so readiness must not gate user sends.
-        (this._native.messagePipe as NativeMessagePipe)
-            .postMessage(encodeStructuredCloneForPipe(value), transfers);
+        postNodeFrame(this._native.messagePipe, value, transferList);
     }
 
     private _onPipeEof(defaultCode: number): void {
@@ -685,6 +1100,7 @@ export class Worker extends EventEmitter {
         this._native.messagePipe.onmessage = undefined;
         this._native.messagePipe.onmessageerror = undefined;
         this._native.messagePipe.onclose = undefined;
+        detachNodePortRoutes(this._native.messagePipe);
         closePort(this._port, true);
         this._resolveJoin?.();
         this._resolveJoin = null;
@@ -803,7 +1219,7 @@ const rawWorkerRecord: RawWorkerData = isRecord(rawWorkerData) ? rawWorkerData :
 function createParentPort(): MessagePort | null {
     if (isMainThread || !wk.pipe) return null;
     const pipe = wk.pipe;
-    const port = wrapMessagePipe(pipe);
+    const port = wrapParentMessagePipe(pipe);
     port.unref();
     const readyToken = rawWorkerRecord.__node_readyToken;
     if (typeof readyToken === 'string') {
@@ -839,8 +1255,33 @@ export function moveMessagePortToContext(port: MessagePort, _context: unknown): 
 }
 
 export function receiveMessageOnPort(port: MessagePort): { message: unknown } | undefined {
-    const item = port[messageQueueSymbol].shift();
-    return item ? { message: item.data } : undefined;
+    const queued = port[messageQueueSymbol].shift();
+    if (queued !== undefined) return { message: queued.data };
+
+    const pipe = messagePipeForPort(port);
+    if (!pipe) return undefined;
+    const receive = Reflect.get(pipe, 'tryReceive');
+    const onmessage = pipe.onmessage;
+    if (typeof receive !== 'function' || typeof onmessage !== 'function') return undefined;
+
+    while (true) {
+        const result = Reflect.apply(receive, pipe, []) as { found?: unknown; value?: unknown } | null;
+        if (!result || result.found !== true) return undefined;
+        Reflect.apply(onmessage, pipe, [result.value]);
+        const item = port[messageQueueSymbol].shift();
+        if (item !== undefined) return { message: item.data };
+    }
+}
+
+function messagePipeForPort(port: MessagePort): CModuleWorker.MessagePipe | undefined {
+    if (port.__pipe) return port.__pipe;
+    const route = nodeRoutesByPort.get(port);
+    if (route) return route.pipe;
+
+    const peer = port[otherPortSymbol];
+    if (!peer) return undefined;
+    if (peer.__pipe) return peer.__pipe;
+    return nodeRoutesByPort.get(peer)?.pipe;
 }
 
 export function getEnvironmentData(key: unknown): unknown {

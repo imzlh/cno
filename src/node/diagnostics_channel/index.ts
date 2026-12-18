@@ -1,2 +1,6 @@
+import * as mod from './mod';
+
 export * from './mod';
-export * as default from './mod';
+const publicMod = { ...mod };
+delete (publicMod as { default?: unknown }).default;
+export default publicMod;

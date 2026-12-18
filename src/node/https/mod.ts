@@ -456,6 +456,48 @@ export function createServer(optionsOrListener?: HttpsServerOptions | HttpsReque
 
 export interface RequestOptions extends ClientRequestArgs, AgentOptions, Omit<TlsConnectOptions, 'host' | 'port' | 'path' | 'socket'> {}
 
+type TlsPolicyState = {
+    ids: WeakMap<object, number>;
+    nextId: number;
+};
+
+// agent-base calls the core HTTPS getName method with its own Agent as `this`.
+// Keep a receiver-independent fallback for that call while retaining
+// per-Agent identity numbering for normal CNO agents.
+const foreignTlsPolicyState: TlsPolicyState = { ids: new WeakMap(), nextId: 0 };
+
+function tlsOptionKey(value: unknown, material: boolean, state: TlsPolicyState): string {
+    if (value === undefined) return '';
+    if (value === null) return 'null';
+    if (Array.isArray(value)) {
+        let result = `array:${value.length}`;
+        for (const item of value) {
+            const key = tlsOptionKey(item, material, state);
+            result += `:${key.length}:${key}`;
+        }
+        return result;
+    }
+    if (ArrayBuffer.isView(value)) {
+        return `bytes:${Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')}`;
+    }
+    if (typeof value === 'object' || typeof value === 'function') {
+        if (material && ('pem' in value || 'key' in value || 'cert' in value || 'buf' in value)) {
+            return `material:${tlsOptionKey([
+                Reflect.get(value, 'pem'), Reflect.get(value, 'key'), Reflect.get(value, 'cert'),
+                Reflect.get(value, 'buf'), Reflect.get(value, 'passphrase'),
+            ], false, state)}`;
+        }
+        let identity = state.ids.get(value);
+        if (identity === undefined) {
+            identity = ++state.nextId;
+            state.ids.set(value, identity);
+        }
+        return `object:${identity}`;
+    }
+    const text = String(value);
+    return `${typeof value}:${text.length}:${text}`;
+}
+
 export class Agent extends HttpAgent {
     defaultPort: number = 443;
     protocol: string = 'https:';
@@ -485,6 +527,9 @@ export class Agent extends HttpAgent {
 
     getName(options: RequestOptions = {}): string {
         let name = super.getName(options);
+        const state: TlsPolicyState = this instanceof Agent
+            ? { ids: this.tlsPolicyIds, nextId: this.nextTlsPolicyId }
+            : foreignTlsPolicyState;
         for (const key of [
             'ca', 'cert', 'clientCertEngine', 'ciphers', 'key', 'pfx', 'passphrase', 'rejectUnauthorized',
             'servername', 'minVersion', 'maxVersion', 'secureProtocol', 'crl',
@@ -494,8 +539,9 @@ export class Agent extends HttpAgent {
             'certificateCompression', 'minDHSize', 'pskCallback', 'requestOCSP', 'session',
         ]) {
             const material = key === 'ca' || key === 'cert' || key === 'key' || key === 'pfx';
-            name += `:${this.tlsOptionKey(Reflect.get(options, key), material)}`;
+            name += `:${tlsOptionKey(Reflect.get(options, key), material, state)}`;
         }
+        if (this instanceof Agent) this.nextTlsPolicyId = state.nextId;
         return name;
     }
 
@@ -513,38 +559,6 @@ export class Agent extends HttpAgent {
             return copy;
         }
         return value;
-    }
-
-    private tlsOptionKey(value: unknown, material = false): string {
-        if (value === undefined) return '';
-        if (value === null) return 'null';
-        if (Array.isArray(value)) {
-            let result = `array:${value.length}`;
-            for (const item of value) {
-                const key = this.tlsOptionKey(item, material);
-                result += `:${key.length}:${key}`;
-            }
-            return result;
-        }
-        if (ArrayBuffer.isView(value)) {
-            return `bytes:${Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')}`;
-        }
-        if (typeof value === 'object' || typeof value === 'function') {
-            if (material && ('pem' in value || 'key' in value || 'cert' in value || 'buf' in value)) {
-                return `material:${this.tlsOptionKey([
-                    Reflect.get(value, 'pem'), Reflect.get(value, 'key'), Reflect.get(value, 'cert'),
-                    Reflect.get(value, 'buf'), Reflect.get(value, 'passphrase'),
-                ])}`;
-            }
-            let identity = this.tlsPolicyIds.get(value);
-            if (identity === undefined) {
-                identity = ++this.nextTlsPolicyId;
-                this.tlsPolicyIds.set(value, identity);
-            }
-            return `object:${identity}`;
-        }
-        const text = String(value);
-        return `${typeof value}:${text.length}:${text}`;
     }
 
     private createTlsConnection(options: RequestOptions, callback: (err: Error | null, socket: TLSSocket | null) => void): TLSSocket | null {
@@ -591,7 +605,7 @@ export const globalAgent = new Agent({
 
 // HTTPS Client Request
 
-interface HttpsClientRequest extends OutgoingMessageImpl, ClientRequestState<TLSSocket> {
+export interface HttpsClientRequest extends OutgoingMessageImpl, ClientRequestState<TLSSocket> {
     agent: HttpAgent | boolean;
     // Narrows both bases: OutgoingMessage allows any MessageSocket, the shared
     // client state is transport-generic; an https request is always TLS.

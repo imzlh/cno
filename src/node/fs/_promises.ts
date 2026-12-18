@@ -367,7 +367,7 @@ export async function statfs(path: PathLike, options?: { bigint?: boolean }): Pr
  * `readableWebStream` leaves it open by default and refuses a second call.
  */
 type ReadLinesResult = AsyncIterableIterator<string> & { close(): void };
-interface FileHandleStreams {
+export interface FileHandleStreams {
     createReadStream(options?: ReadStreamOptions): ReadStream;
     createWriteStream(options?: WriteStreamOptions): WriteStream;
     readableWebStream(options?: { autoClose?: boolean }): ReadableStream<Uint8Array>;

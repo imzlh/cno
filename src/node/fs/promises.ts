@@ -3,5 +3,7 @@
  * Based on CModuleFS and CModuleAsyncFS implementation
  */
 
-export * as default from "./_promises";
+import * as promises from "./_promises";
+
 export * from "./_promises";
+export default { ...promises };

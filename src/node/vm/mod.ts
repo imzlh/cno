@@ -788,7 +788,7 @@ export function runInContext(code: string, context: Context, options?: RunningSc
     return result;
 }
 
-interface CompileFunctionOptions {
+export interface CompileFunctionOptions {
     filename?: string;
     lineOffset?: number;
     columnOffset?: number;
@@ -840,7 +840,7 @@ export function compileFunction(code: string, params?: string[], options?: Compi
     }, names, source, filename, options);
 }
 
-interface MemoryMeasurement {
+export interface MemoryMeasurement {
     total: { jsMemoryEstimate: number; jsMemoryAllocated: number };
     native: { jsMemoryEstimate: number; jsMemoryAllocated: number };
     external: number;

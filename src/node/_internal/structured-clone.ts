@@ -82,6 +82,8 @@ type CloneRecord = Record<string, unknown>;
 type TransferHooks<TPort extends object, TPortClone extends object = TPort> = {
     createPortClone?: (port: TPort) => TPortClone;
     commitPortTransfer?: (port: TPort, clone: TPortClone) => void;
+    deferTransferCommit?: boolean;
+    preserveArrayBufferTransfers?: boolean;
     isUncloneable?: (value: object) => boolean;
     isUntransferable?: (value: object) => boolean;
 } & (
@@ -312,7 +314,7 @@ function prepareTransfers<TPort extends object, TPortClone extends object = TPor
             if (isDetachedArrayBuffer(buffer)) {
                 throw dataCloneError(`ArrayBuffer at index ${index} is already detached`);
             }
-            buffers.set(buffer, cloneArrayBuffer(buffer));
+            buffers.set(buffer, hooks.preserveArrayBufferTransfers ? buffer : cloneArrayBuffer(buffer));
             transferBuffers.add(buffer);
             continue;
         }
@@ -848,6 +850,7 @@ function cloneValue<T, TPort extends object, TPortClone extends object>(
 }
 
 function commitTransfers<TPort extends object, TPortClone extends object>(state: CloneState<TPort, TPortClone>): void {
+    if (state.hooks.deferTransferCommit) return;
     for (const buffer of state.transferBuffers) transferArrayBuffer(buffer);
     for (const [port, clone] of state.ports) {
         state.hooks.commitPortTransfer?.(port, clone);

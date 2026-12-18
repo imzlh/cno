@@ -52,7 +52,10 @@ export function finished(
 export const web = streamWeb;
 export const consumers = streamConsumers;
 
-const streamModule = Object.assign(Stream, stream, {
+const publicStream = { ...stream };
+delete (publicStream as { default?: unknown }).default;
+
+const streamModule = Object.assign(Stream, publicStream, {
     pipeline,
     finished,
     promises: streamPromises,

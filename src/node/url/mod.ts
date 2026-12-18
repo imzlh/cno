@@ -842,5 +842,7 @@ export default {
 export type {
     UrlWithStringQuery,
     UrlWithParsedQuery,
+    UrlFormatOptions,
+    HttpOptions,
     FileURLPathOptions,
 };

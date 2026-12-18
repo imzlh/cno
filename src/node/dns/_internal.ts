@@ -396,10 +396,9 @@ export function getDefaultServers(): string[] {
     return [...defaultServers];
 }
 
-/** Global dns.setServers([]) restores the platform resolver configuration. */
+/** Use native defaults until setServers explicitly replaces them. */
 export function queryDefaultDns(hostname: string, rrtype: Rrtype): Promise<CModuleDNS.DNSAnswer[]> {
-    const servers = getDefaultServers();
-    return queryDns(hostname, rrtype, servers.length > 0 ? servers : readSystemServers());
+    return queryDns(hostname, rrtype, getDefaultServers());
 }
 
 // Capture explicit defaults now; defer system discovery until the resolver is used.

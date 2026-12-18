@@ -33,6 +33,7 @@ import {
  * Windows/BSD and Linux (e.g. IP_TTL 4 vs 2), so the tables cannot be shared.
  */
 const _isLinux = os.platform === 'linux';
+const _isWindows = os.platform === 'win32';
 
 const IPPROTO_IPV6 = 41;
 
@@ -615,11 +616,10 @@ Socket.prototype.setTTL = function setTTL(this: Socket, ttl: number): number {
 };
 
 Socket.prototype.setMulticastTTL = function setMulticastTTL(this: Socket, ttl: number): number {
-    // libuv's Windows SOCKOPT_SETTER validates BEFORE the INVALID_SOCKET check,
-    // and VALIDATE_MULTICAST_TTL accepts -1..255 (wider than unicast TTL's
-    // 1..255), so an out-of-range value yields EINVAL even when unbound.
+    // Windows accepts -1 as the default multicast TTL; POSIX socket options
+    // accept only the unsigned 0..255 range.
     validateNumber(ttl, 'ttl');
-    if (ttl < -1 || ttl > 255) throw errnoError('EINVAL', 'setMulticastTTL');
+    if (ttl < (_isWindows ? -1 : 0) || ttl > 255) throw errnoError('EINVAL', 'setMulticastTTL');
     const [level, option] = ipOpt(this, IP_MULTICAST_TTL, IPV6_MULTICAST_HOPS);
     setSockOpt(this, 'setMulticastTTL', level, option, uint32le(ttl));
     return ttl;

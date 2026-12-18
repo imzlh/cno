@@ -1,9 +1,13 @@
 import { isPathWithin } from '../utils/path';
+import { matchesErrnoCode } from '../utils/errno';
 import { normalizeErrnoError } from '../node/_internal/errno';
 
 const asyncfs = import.meta.use('asyncfs');
+const timers = import.meta.use('timers');
 
 export const OPENED_FILE_CHUNK_SIZE = 64 * 1024;
+const FIFO_READ_RETRY_DELAY = 10;
+const FIFO_READ_MAX_RETRY_DELAY = 100;
 
 export interface OpenedReadableFile {
     readonly handle: CModuleAsyncFS.FileHandle;
@@ -14,6 +18,7 @@ export interface OpenedReadableFile {
     measure(shouldCancel?: () => boolean): Promise<number>;
     /** Consume this descriptor as a single [start, end) byte stream. */
     stream(start?: number, end?: number): ReadableStream<Uint8Array<ArrayBuffer>>;
+    cancelRead(): void;
     /** Close the descriptor exactly once. Cleanup errors are intentionally ignored. */
     close(): Promise<void>;
 }
@@ -77,6 +82,9 @@ export async function adoptReadableFile(
     const close = (): Promise<void> => {
         return closePromise ??= handle.close().catch(() => {});
     };
+    const cancelRead = (): void => {
+        if (!closePromise) handle.cancelRead();
+    };
 
     const measure = async (shouldCancel?: () => boolean): Promise<number> => {
         if (probe.sizeKnown) return stat.size;
@@ -126,6 +134,22 @@ export async function adoptReadableFile(
         let position = probe.positional ? start : 0;
         let active: Promise<void> | undefined;
         let cancelled = false;
+        // FIFO zero means "no writer" until data or EAGAIN proves one connected; afterwards it means EOF.
+        let fifoWriterSeen = false;
+        let fifoRetryDelay = FIFO_READ_RETRY_DELAY;
+        let wakeFifoRetry: (() => void) | undefined;
+
+        const waitForFifoRead = (): Promise<void> => new Promise(resolve => {
+            let timer: number;
+            const finish = (): void => {
+                timers.clearTimeout(timer);
+                if (wakeFifoRetry === finish) wakeFifoRetry = undefined;
+                resolve();
+            };
+            wakeFifoRetry = finish;
+            timer = timers.setTimeout(finish, fifoRetryDelay);
+            fifoRetryDelay = Math.min(fifoRetryDelay * 2, FIFO_READ_MAX_RETRY_DELAY);
+        });
 
         return new ReadableStream<Uint8Array<ArrayBuffer>>({
             pull(controller) {
@@ -134,8 +158,26 @@ export async function adoptReadableFile(
                         while (!cancelled && position < end) {
                             const remaining = end - position;
                             const buffer = new Uint8Array(Math.min(OPENED_FILE_CHUNK_SIZE, remaining));
-                            const count = byteCount(await handle.read(buffer, probe.positional ? position : undefined));
-                            if (count <= 0) break;
+                            let count: number;
+                            try {
+                                count = byteCount(await handle.read(buffer, probe.positional ? position : undefined));
+                            } catch (error) {
+                                if (!stat.isFIFO || !matchesErrnoCode(error, 'EAGAIN', 'EWOULDBLOCK')) throw error;
+                                fifoWriterSeen = true;
+                                await waitForFifoRead();
+                                continue;
+                            }
+                            if (count <= 0) {
+                                if (stat.isFIFO && !fifoWriterSeen) {
+                                    await waitForFifoRead();
+                                    continue;
+                                }
+                                break;
+                            }
+                            if (stat.isFIFO) {
+                                fifoWriterSeen = true;
+                                fifoRetryDelay = FIFO_READ_RETRY_DELAY;
+                            }
                             const sourceStart = position;
                             position += count;
                             const from = Math.min(count, Math.max(0, start - sourceStart));
@@ -156,19 +198,21 @@ export async function adoptReadableFile(
             },
             async cancel() {
                 cancelled = true;
+                wakeFifoRetry?.();
+                cancelRead();
                 await active;
                 await close();
             },
         });
     };
 
-    return { handle, stat, ...probe, measure, stream, close };
+    return { handle, stat, ...probe, measure, stream, cancelRead, close };
 }
 
 export async function openReadableFile(path: string): Promise<OpenedReadableFile> {
     let handle: CModuleAsyncFS.FileHandle;
     try {
-        handle = await asyncfs.open(path, 'r');
+        handle = await asyncfs.open(path, 'r', undefined, { nonblockingFifo: true });
     } catch (error) {
         throw normalizeErrnoError(error, 'open', path);
     }

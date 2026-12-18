@@ -16,6 +16,18 @@ const engine = import.meta.use('engine');
 const evbus = import.meta.use('evbus');
 
 const { basename, dirname, isAbsolute: isAbsolutePath, join, resolve: resolvePath } = path;
+const isWindowsHost = path.sep === '\\';
+const win32Path = path.win32;
+
+function resolveCompileFilename(filename: string): string {
+    // Win32 treats a single-rooted path as rooted on the current drive. CTS's
+    // canonical path model treats `/x` as POSIX-rooted, so supply the drive
+    // before handing Module._compile source to the shared module pipeline.
+    if (isWindowsHost && win32Path && /^[\\/](?![\\/])/.test(filename)) {
+        return win32Path.resolve(os.cwd, filename);
+    }
+    return isAbsolutePath(filename) ? filename : resolvePath(filename);
+}
 
 function getCtsInternal(): ModuleLoaderBridge | undefined {
     const bridge = getCtsBridge();
@@ -26,24 +38,11 @@ const PREFIX_ONLY_BUILTINS = ['node:sqlite', 'node:test'];
 
 type RequireExtensionMap = Record<string, ((module: Module, filename: string) => unknown) | undefined>;
 const _extensionsStore = new Proxy(Object.create(null) as RequireExtensionMap, {
-    set: (target, key, value) => {
-        assertExtension(String(key), value);
-        return Reflect.set(target, key, value);
-    },
+    set: (target, key, value) => Reflect.set(target, key, value),
     defineProperty: (target, key, descriptor) => {
-        if (descriptor.get || descriptor.set) assertExtension(String(key), descriptor.get ?? descriptor.set);
-        assertExtension(String(key), descriptor.value);
         return Reflect.defineProperty(target, key, descriptor);
     },
 });
-
-function assertExtension(extension: string, handler: unknown): void {
-    if (typeof handler === 'function' && handler !== defaultExtension) {
-        throw Object.assign(new Error(`Executable require.extensions handlers are not supported: ${extension}; use registerHooks()`), {
-            code: 'ERR_NOT_SUPPORTED',
-        });
-    }
-}
 
 /** The cts require for `parentPath`, bypassing `Module._load` (no recursion). */
 function rawRequire(parentPath: string): NodeJS.Require {
@@ -79,6 +78,11 @@ export function createRequire(filename: string | URL): NodeJS.Require {
         );
     }
     const trailingSeparator = parentPath.endsWith('/') || (path.sep === '\\' && parentPath.endsWith('\\'));
+    // Node stores an absolute, normalized filename on the synthetic parent
+    // Module. Preserve whether the input named a directory before normalization
+    // removes its trailing separator; Windows accepts both slash spellings but
+    // require.resolve.paths() exposes the host-native backslash form.
+    parentPath = resolvePath(parentPath);
     return makeRequire(trailingSeparator ? join(parentPath, 'noop.js') : parentPath);
 }
 
@@ -174,7 +178,6 @@ const setExtensionsRef = (value: RequireExtensionMap): void => {
     if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
         throw new TypeError('Module._extensions must be an object');
     }
-    for (const [extension, handler] of Object.entries(value)) assertExtension(extension, handler);
     extensionsRef = value === _extensions ? undefined : value;
 };
 
@@ -184,7 +187,45 @@ export function _resolveFilename(request: string, parent?: { id?: string; filena
     const bridge = getCtsInternal();
     if (!bridge) throw new Error('cts internal bridge unavailable');
     const moduleIdentity = parent && bridge.moduleIdentity(parent);
-    return bridge.resolveFilename(request, moduleIdentity ?? parent?.filename ?? parent?.id ?? join(os.cwd, '__cno_module__.js'), options, parent);
+    const parentPath = moduleIdentity ?? parent?.filename ?? parent?.id ?? join(os.cwd, '__cno_module__.js');
+    try {
+        return bridge.resolveFilename(request, parentPath, options, parent);
+    } catch (error) {
+        const code = error !== null && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+        if (code !== 'MODULE_NOT_FOUND' && code !== 'ERR_MODULE_NOT_FOUND' && code !== 'ENOENT') throw error;
+        if (!isRelativeOrAbsoluteRequire(request) || !isExtensionlessRequire(request)) throw error;
+
+        for (const extension of registeredExtensionKeys()) {
+            try {
+                return bridge.resolveFilename(request + extension, parentPath, options, parent);
+            } catch (candidateError) {
+                const candidateCode = candidateError !== null && typeof candidateError === 'object'
+                    ? Reflect.get(candidateError, 'code') : undefined;
+                if (candidateCode !== 'MODULE_NOT_FOUND' && candidateCode !== 'ERR_MODULE_NOT_FOUND'
+                    && candidateCode !== 'ENOENT') throw candidateError;
+            }
+        }
+        throw error;
+    }
+}
+
+function isRelativeOrAbsoluteRequire(request: string): boolean {
+    return request === '.' || request === '..' || request.startsWith('./') || request.startsWith('../')
+        || isAbsolutePath(request);
+}
+
+function isExtensionlessRequire(request: string): boolean {
+    const suffix = request.search(/[?#]/);
+    const pathname = suffix === -1 ? request : request.slice(0, suffix);
+    const separator = Math.max(pathname.lastIndexOf('/'), pathname.lastIndexOf('\\'));
+    const dot = pathname.lastIndexOf('.');
+    return dot <= separator + 1;
+}
+
+function registeredExtensionKeys(): string[] {
+    const extensions = _extensionsRef();
+    return Object.keys(extensions).filter(extension => extension.startsWith('.')
+        && typeof extensions[extension] === 'function');
 }
 
 export const builtinModules: string[] = [...PREFIX_ONLY_BUILTINS];
@@ -209,7 +250,6 @@ if (!builtinModulesReady) {
 }
 
 // The Node cache is a facade and override store; deletion does not evict the graph.
-const isWindowsHost = path.sep === '\\';
 const toCacheKey = (key: string): string => isWindowsHost ? key.replace(/\\/g, '/') : key;
 const toHostCacheKey = (key: string): string => isWindowsHost ? key.replace(/\//g, '\\') : key;
 const moduleCacheTarget: Record<string, unknown> = {};
@@ -268,7 +308,15 @@ const setCacheRef = (value: Record<string, unknown>): void => {
 };
 
 const defaultExtension = function (module: Module, filename: string): void {
-    module.load(filename);
+    const parentPath = module.parent?.filename ?? join(dirname(filename), '__cno_module__.js');
+    const cache = Module._cache;
+    const cached = cache[filename];
+    if (cached) delete cache[filename];
+    try {
+        module.exports = rawRequire(parentPath)(filename);
+    } finally {
+        if (cached) cache[filename] = cached;
+    }
 };
 
 _extensionsStore['.js'] = defaultExtension;
@@ -559,21 +607,103 @@ export function _load(request: string, parent?: { id?: string; filename?: string
     const rawParent = moduleIdentity ?? parent?.filename ?? parent?.id ?? join(os.cwd, '__cno_module__.js');
     const parentPath = normalizeParent(rawParent);
     if (isBuiltin(request)) return rawRequire(parentPath)(request);
-    if (extensionsRef) {
-        for (const [extension, handler] of Object.entries(extensionsRef)) assertExtension(extension, handler);
+
+    const extensions = _extensionsRef();
+    const customHandlers = hasExecutableExtensions(extensions);
+    if (Module._resolveFilename === _resolveFilename && !customHandlers) {
+        return rawRequire(parentPath)(request);
     }
-    if (Module._resolveFilename === _resolveFilename) return rawRequire(parentPath)(request);
-    const resolverParent = { id: parentPath, filename: parent?.filename ?? parentPath };
+
+    const resolverParent = parent && typeof parent === 'object'
+        ? parent as { id?: string; filename?: string }
+        : { id: parentPath, filename: parentPath };
     if (bridge && moduleIdentity !== undefined) bridge.registerModuleFacade(resolverParent, { specPath: moduleIdentity });
     const capture = bridge?.beginResolutionCapture?.(resolverParent);
     try {
         const filename = Module._resolveFilename(request, resolverParent, isMain);
         const location = capture === undefined ? undefined : bridge?.endResolutionCapture?.(capture, filename);
-        return bridge ? bridge.requireResolved(request, parentPath, filename, location) : rawRequire(parentPath)(filename);
+        const extension = extensionForLoad(filename, extensions, request);
+        const handler = extension === undefined ? undefined : extensions[extension];
+        if (typeof handler !== 'function' || handler === defaultExtension) {
+            return bridge ? bridge.requireResolved(request, parentPath, filename, location)
+                : rawRequire(parentPath)(filename);
+        }
+
+        const cached = Module._cache[filename] as { exports?: unknown } | undefined;
+        if (cached) return cached.exports;
+
+        const resolvedParent = moduleParentFor(parent, parentPath, moduleIdentity, bridge);
+        const loadedModule = new Module(filename, resolvedParent);
+        if (location) bridge?.registerModuleFacade(loadedModule, location);
+        Module._cache[filename] = loadedModule;
+        try {
+            Reflect.apply(handler, extensions, [loadedModule, filename]);
+            loadedModule.loaded = true;
+            return loadedModule.exports;
+        } catch (error) {
+            try { delete Module._cache[filename]; } catch {}
+            const children = resolvedParent?.children;
+            if (Array.isArray(children)) {
+                const index = children.indexOf(loadedModule);
+                if (index !== -1) children.splice(index, 1);
+            }
+            throw error;
+        }
     } catch (error) {
         if (capture !== undefined) bridge?.endResolutionCapture?.(capture);
         throw error;
     }
+}
+
+function hasExecutableExtensions(extensions: RequireExtensionMap): boolean {
+    return Object.keys(extensions).some(extension => typeof extensions[extension] === 'function'
+        && extensions[extension] !== defaultExtension);
+}
+
+function extensionForLoad(filename: string, extensions: RequireExtensionMap, request: string): string | undefined {
+    const requestExtension = pathExtension(request);
+    if (requestExtension !== undefined) return requestExtension;
+    const matching = Object.keys(extensions).filter(extension => extension.startsWith('.')
+        && filename.endsWith(extension) && typeof extensions[extension] === 'function'
+        && extensions[extension] !== defaultExtension);
+    if (matching.length > 0) {
+        matching.sort((left, right) => right.length - left.length);
+        return matching[0];
+    }
+    return pathExtension(filename);
+}
+
+function pathExtension(filename: string): string | undefined {
+    const suffix = filename.search(/[?#]/);
+    const pathname = suffix === -1 ? filename : filename.slice(0, suffix);
+    const separator = Math.max(pathname.lastIndexOf('/'), pathname.lastIndexOf('\\'));
+    const dot = pathname.lastIndexOf('.');
+    return dot > separator + 1 ? pathname.slice(dot) : undefined;
+}
+
+const moduleParentFacades = new WeakMap<object, Module>();
+
+function moduleParentFor(
+    parent: { id?: string; filename?: string } | null | undefined,
+    parentPath: string,
+    identity: string | undefined,
+    bridge: ModuleLoaderBridge | undefined,
+): Module {
+    if (parent instanceof Module) return parent;
+    if (parent === null || typeof parent !== 'object') return new Module(parentPath);
+    let facade = moduleParentFacades.get(parent);
+    if (facade) return facade;
+    const filename = typeof parent.filename === 'string' ? parent.filename : parentPath;
+    facade = new Module(filename);
+    facade.id = typeof parent.id === 'string' ? parent.id : filename;
+    facade.loaded = Reflect.get(parent, 'loaded') === true;
+    const paths = Reflect.get(parent, 'paths');
+    if (Array.isArray(paths)) facade.paths = paths;
+    const exports = Reflect.get(parent, 'exports');
+    if (exports !== undefined) facade.exports = exports;
+    if (identity) bridge?.registerModuleFacade(facade, { specPath: identity });
+    moduleParentFacades.set(parent, facade);
+    return facade;
 }
 
 function normalizeParent(filename: string): string {
@@ -651,7 +781,7 @@ export class Module {
     }
 
     _compile(code: string, filename: string): void {
-        const abs = isAbsolutePath(filename) ? filename : resolvePath(filename);
+        const abs = resolveCompileFilename(filename);
         const bridge = getCtsInternal();
         if (!bridge) throw new Error('cts internal bridge unavailable');
         this.exports = bridge.requireSource(code, abs);

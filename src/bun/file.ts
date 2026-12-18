@@ -562,19 +562,17 @@ export class BunFile extends Blob implements BunFileLike {
         let cancelled = false;
         let reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> | undefined;
 
-        const close = async (): Promise<void> => {
-            await opened?.close();
-        };
-
         return new ReadableStream<Uint8Array<ArrayBuffer>>({
             pull(controller) {
                 active = (async () => {
                     try {
                         if (!reader) {
                             opened = await openReadableFile(backing.path);
+                            if (cancelled) return;
                             const size = opened.sizeKnown
                                 ? opened.stat.size
                                 : source.#needsSize() ? await opened.measure(() => cancelled) : Infinity;
+                            if (cancelled) return;
                             const range = source.#resolveRange(size);
                             reader = opened.stream(range.start, range.end).getReader();
                         }
@@ -583,7 +581,7 @@ export class BunFile extends Blob implements BunFileLike {
                         if (next.done) controller.close();
                         else controller.enqueue(next.value);
                     } catch (error) {
-                        await close();
+                        await opened?.close();
                         if (!cancelled) controller.error(error);
                     }
                 })();
@@ -591,9 +589,10 @@ export class BunFile extends Blob implements BunFileLike {
             },
             async cancel() {
                 cancelled = true;
-                await reader?.cancel().catch(() => {});
+                if (reader) await reader.cancel();
+                else opened?.cancelRead();
                 await active;
-                await close();
+                await opened?.close();
             },
         });
     }

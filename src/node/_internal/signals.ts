@@ -22,7 +22,10 @@ export function nativeSignalNumber(name: string): CModuleSignals.Signal | undefi
 
 /** Resolve Node's accepted aliases as well as native canonical names. */
 export function nodeNativeSignalNumber(name: string): CModuleSignals.Signal | undefined {
-    return nativeSignalNumber(nodeSignalAliases[name] ?? name);
+    // Prefer the platform's own spelling when it exposes one. Some Unix
+    // systems do not define SIGIO and SIGPOLL as aliases, so rewriting a
+    // supported SIGIO to SIGPOLL can subscribe to a different signal.
+    return nativeSignalNumber(name) ?? nativeSignalNumber(nodeSignalAliases[name] ?? name);
 }
 
 /** Brand a number only when it is present in this platform's native signal table. */
@@ -39,7 +42,9 @@ export function nativeSignalName(number: number | null | undefined): string | nu
 /** Translate a numeric wait result to Node's canonical public signal name. */
 export function nodeSignalName(number: number | null | undefined): string | null {
     if (number === null || number === undefined) return null;
-    if (number === nativeSignalNumber('SIGPOLL')) return 'SIGIO';
+    if ((nativeSignalNumber('SIGIO') === undefined
+        || nativeSignalNumber('SIGPOLL') === nativeSignalNumber('SIGIO'))
+        && number === nativeSignalNumber('SIGPOLL')) return 'SIGIO';
     return nativeSignalName(number);
 }
 

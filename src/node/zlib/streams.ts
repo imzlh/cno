@@ -319,7 +319,7 @@ function _processChunk(this: NodeZlibTransform, chunk: ZlibInput, flush?: number
     return output;
 }
 
-interface ZlibConstructor<T extends NodeZlibTransform> {
+export interface ZlibConstructor<T extends NodeZlibTransform> {
     new (options?: ZlibOptions & TransformOptions): T;
     (options?: ZlibOptions & TransformOptions): T;
     prototype: T;

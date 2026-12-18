@@ -446,7 +446,7 @@ class ConsoleImpl {
  * as the proxy target preserves `instanceof`, the prototype methods, and the
  * normal `new Console(...)` path.
  */
-interface ConsoleConstructor {
+export interface ConsoleConstructor {
     new (stdout: NodeJS.WritableStream, stderr?: NodeJS.WritableStream, ignoreErrors?: boolean): ConsoleImpl;
     new (options: ConsoleOptions): ConsoleImpl;
     (stdout: NodeJS.WritableStream, stderr?: NodeJS.WritableStream, ignoreErrors?: boolean): ConsoleImpl;

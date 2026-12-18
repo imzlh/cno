@@ -151,3 +151,55 @@ export function isCryptoKey(value: unknown): boolean {
         return false;
     }
 }
+
+// `node:util/types` is a builtin namespace with a CommonJS-facing default
+// object in Node.  This file is the direct subpath entry (there is no
+// `types/index.ts` wrapper), so expose the same object explicitly instead of
+// relying on the unified module host's synthetic empty default.
+const publicTypes = {
+    isAnyArrayBuffer,
+    isArrayBuffer,
+    isArgumentsObject,
+    isArrayBufferView,
+    isAsyncFunction,
+    isBigInt64Array,
+    isBigUint64Array,
+    isBooleanObject,
+    isBigIntObject,
+    isBoxedPrimitive,
+    isDataView,
+    isDate,
+    isFloat16Array,
+    isFloat32Array,
+    isFloat64Array,
+    isGeneratorFunction,
+    isGeneratorObject,
+    isInt8Array,
+    isInt16Array,
+    isInt32Array,
+    isMap,
+    isMapIterator,
+    isModuleNamespaceObject,
+    isNativeError,
+    isNumberObject,
+    isPromise,
+    isProxy,
+    isRegExp,
+    isSet,
+    isSetIterator,
+    isSharedArrayBuffer,
+    isStringObject,
+    isSymbolObject,
+    isTypedArray,
+    isUint8Array,
+    isUint8ClampedArray,
+    isUint16Array,
+    isUint32Array,
+    isWeakMap,
+    isWeakSet,
+    isExternal,
+    isKeyObject,
+    isCryptoKey,
+};
+
+export default publicTypes;

@@ -1,8 +1,10 @@
 import { getCtsBridge } from './cts-bridge';
+import type { Module as NodeModule } from '../module/mod';
 
 const engine = import.meta.use('engine');
 const os = import.meta.use('os');
 const evbus = import.meta.use('evbus');
+const FunctionConstructor = Function;
 
 export interface ModuleLoaderLocation {
     readonly specPath: string;
@@ -13,6 +15,8 @@ export interface ModuleFacade {
     readonly id?: string;
     readonly filename?: string;
     readonly loaded?: boolean;
+    readonly hasExports?: boolean;
+    readonly hasReplacement?: boolean;
     exports: unknown;
 }
 
@@ -192,6 +196,96 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
     const overrides: Record<string, unknown> = Object.create(null);
     let overrideCount = 0;
     let replacementCache: Record<string, unknown> | undefined;
+    const bareNodeBuiltins = new Set(options.builtinModules.filter(name => !name.startsWith('node:')));
+    const prefixOnlyNodeBuiltins = new Set(options.builtinModules
+        .filter(name => name.startsWith('node:'))
+        .map(name => name.slice('node:'.length)));
+    const isNodeBuiltinSpecifier = (specifier: string): boolean => {
+        if (specifier.startsWith('node:')) {
+            const name = specifier.slice('node:'.length);
+            return bareNodeBuiltins.has(name) || prefixOnlyNodeBuiltins.has(name);
+        }
+        return bareNodeBuiltins.has(specifier);
+    };
+    const isNodeBuiltinLocation = (location: ModuleLoaderLocation): boolean => {
+        if (!location.specPath.startsWith('node:')) return false;
+        const name = location.specPath.slice('node:'.length);
+        return bareNodeBuiltins.has(name) || prefixOnlyNodeBuiltins.has(name);
+    };
+    const nodeBuiltinDefault = (value: unknown): unknown => {
+        if (value === null || typeof value !== 'object') return value;
+        const namespace = value as object;
+        if (!engine.isModuleNamespaceObject(namespace)
+            || !Object.prototype.hasOwnProperty.call(namespace, 'default')) return value;
+        return Reflect.get(namespace, 'default');
+    };
+    const commonJsScopes = new Map<string, boolean | null>();
+    const ambiguousJavaScriptTargets = new Map<string, boolean>();
+    const isCommonJsTarget = (location: ModuleLoaderLocation, filename: string): boolean => {
+        if (filename.endsWith('.cjs') || filename.endsWith('.cts')) return true;
+        if (!filename.endsWith('.js')) return false;
+        const separator = Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\'));
+        const directory = filename.slice(0, separator);
+        if (commonJsScopes.has(directory)) {
+            const cached = commonJsScopes.get(directory)!;
+            if (cached !== null) return cached;
+            return isAmbiguousCommonJsTarget(location, filename);
+        }
+        let nodeModule: typeof NodeModule;
+        try {
+            nodeModule = nodeBuiltinDefault(runtime.require('node:module', location.specPath)) as typeof NodeModule;
+        } catch {
+            commonJsScopes.set(directory, false);
+            return false;
+        }
+        const packageJson = nodeModule.findPackageJSON('.', filename);
+        let commonJs: boolean | null = null;
+        if (packageJson !== undefined) {
+            const fs = nodeBuiltinDefault(runtime.require('node:fs', location.specPath)) as {
+                readFileSync(path: string, encoding: 'utf8'): string;
+            };
+            try {
+                const text = fs.readFileSync(packageJson, 'utf8').replace(/^\uFEFF/, '');
+                const type = JSON.parse(text)?.type;
+                commonJs = type === undefined ? null : type !== 'module';
+            } catch {
+                commonJs = false;
+            }
+        }
+        commonJsScopes.set(directory, commonJs);
+        return commonJs === null ? isAmbiguousCommonJsTarget(location, filename) : commonJs;
+    };
+    const isAmbiguousCommonJsTarget = (location: ModuleLoaderLocation, filename: string): boolean => {
+        const cached = ambiguousJavaScriptTargets.get(filename);
+        if (cached !== undefined) return cached;
+        try {
+            const fs = nodeBuiltinDefault(runtime.require('node:fs', location.specPath)) as {
+                readFileSync(path: string, encoding: 'utf8'): string;
+            };
+            let source = fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, '');
+            if (source.startsWith('#!')) source = source.replace(/^[^\r\n]*/, '');
+            FunctionConstructor(source);
+            ambiguousJavaScriptTargets.set(filename, true);
+            return true;
+        } catch {
+            ambiguousJavaScriptTargets.set(filename, false);
+            return false;
+        }
+    };
+    const nodeRequireResult = (location: ModuleLoaderLocation, value: unknown): unknown => {
+        if (isNodeBuiltinLocation(location)) return nodeBuiltinDefault(value);
+        if (!engine.isModuleNamespaceObject(value)) return value;
+        const namespace = value as object;
+        const module = runtime.getModule(location.specPath);
+        const filename = module?.filename ?? location.localPath;
+        if (module?.loaded === false || module?.hasReplacement) return module.exports;
+        // Ambiguous .js files follow Node's syntax detection before require
+        // chooses the graph's native namespace or CommonJS exports value.
+        if (module !== undefined && filename !== undefined && isCommonJsTarget(location, filename)) {
+            return module.exports;
+        }
+        return value;
+    };
     type ResolutionCapture = { parentModule: object; locations: ModuleLoaderLocation[] };
     const resolutionCaptures: ResolutionCapture[] = [];
     const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
@@ -256,7 +350,44 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
             ? host.resolve(specifier, parent, resolveOptions?.paths, resolveOne)
             : resolveOne(parent));
     };
-    const loadLocation = (location: ModuleLoaderLocation): unknown => {
+    const nodeFacingPath = (location: ModuleLoaderLocation): string => {
+        const localPath = location.localPath;
+        return localPath === undefined ? location.specPath : host?.toHostPath(localPath) ?? localPath;
+    };
+    const isNativeAddon = (location: ModuleLoaderLocation): boolean =>
+        location.localPath?.endsWith('.node') === true;
+    const loadNativeAddon = (location: ModuleLoaderLocation, parent: string): unknown => {
+        const filename = host?.toHostPath(location.localPath!) ?? location.localPath!;
+        const Module = nodeBuiltinDefault(runtime.require('node:module', parent)) as typeof NodeModule;
+        const cached = Module._cache[filename] as NodeModule | undefined;
+        const graphModule = runtime.getModule(location.specPath);
+        if (cached !== undefined && cached !== graphModule) return cached.exports;
+        const parentLocation = identities[parent] ?? identities[normalizeKey(parent)];
+        const parentModule = runtime.getModule(parentLocation?.specPath ?? parent) as NodeModule | undefined ??
+            new Module(parent);
+        if (!Array.isArray(parentModule.children)) Reflect.set(parentModule, 'children', []);
+        const module = new Module(filename, parentModule);
+        host?.moduleIdentities.set(module, location.specPath);
+        try {
+            Module._cache[filename] = module;
+            const process = nodeBuiltinDefault(runtime.require('node:process', parent)) as {
+                dlopen(module: NodeModule, filename: string): void;
+            };
+            process.dlopen(module, filename);
+            module.loaded = true;
+            return module.exports;
+        } catch (error) {
+            try { delete Module._cache[filename]; } catch {}
+            const children = parentModule?.children;
+            if (Array.isArray(children)) {
+                const index = children.indexOf(module);
+                if (index !== -1) children.splice(index, 1);
+            }
+            throw error;
+        }
+    };
+    const loadLocation = (location: ModuleLoaderLocation, parent: string): unknown => {
+        if (isNativeAddon(location)) return loadNativeAddon(location, parent);
         const key = keyFor(location);
         const store = replacementCache ?? overrides;
         const storeKey = replacementCache ? host?.toHostPath(key) ?? key : key;
@@ -308,7 +439,8 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
             : runtime.resolveFinalTarget
                 ? runtime.resolveFinalTarget(resolvedSpecifier, parent)
                 : runtime.resolve(resolvedSpecifier, parent);
-        return loadLocation(remember(location));
+        const resolved = remember(location);
+        return nodeRequireResult(resolved, loadLocation(resolved, parent));
     };
     const resolveFilename = (
         specifier: string,
@@ -320,15 +452,20 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         if (location.specPath.startsWith('node:') || location.specPath === 'bun' || location.specPath.startsWith('bun:')) {
             return location.specPath;
         }
-        return location.localPath ?? location.specPath;
+        return nodeFacingPath(location);
     };
     const mkRequire = (parent: string): NodeJS.Require => {
         const require = ((specifier: string): unknown => {
             if (overrideCount === 0 && replacementCache === undefined) {
-                return runtime.require(specifier, parent);
+                const location = remember(runtime.resolve(specifier, parent));
+                if (isNativeAddon(location)) return loadNativeAddon(location, parent);
+                const value = runtime.requireLocation(location);
+                if (isNodeBuiltinSpecifier(specifier)) return nodeBuiltinDefault(value);
+                if (!engine.isModuleNamespaceObject(value)) return value;
+                return nodeRequireResult(location, value);
             }
             const location = remember(runtime.resolve(specifier, parent));
-            return loadLocation(location);
+            return nodeRequireResult(location, loadLocation(location, parent));
         }) as NodeJS.Require;
         require.resolve = ((specifier: string, resolveOptions?: { paths?: string[] }): string =>
             resolveFilename(specifier, parent, resolveOptions)) as NodeJS.RequireResolve;
@@ -359,7 +496,7 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         resolveEsmForInspection(specifier: string, parent: string, esm = true): string {
             const location = resolve(specifier, parent, { esm });
             return location.specPath.startsWith('node:') || location.specPath === 'bun' || location.specPath.startsWith('bun:')
-                ? location.specPath : location.localPath ?? location.specPath;
+                ? location.specPath : nodeFacingPath(location);
         },
         specToLocalPath: options.specToLocalPath ?? ((specifier: string): string | null => {
             for (const location of Object.values(locations)) {
@@ -401,6 +538,19 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         if (bridge.mkRequire === mkRequire && (!previousRequire || previousRequire.configurable)) {
             Object.defineProperty(globalThis, 'require', {
                 get: requireGetter,
+                // Packages such as Sass create a child object from
+                // globalThis and assign `self.require`.  A getter-only
+                // property is an inherited accessor with no shadowing path,
+                // so provide the normal writable-data-property behavior on
+                // the receiver without changing the lazy global getter.
+                set(value: unknown) {
+                    Object.defineProperty(this, 'require', {
+                        value,
+                        writable: true,
+                        enumerable: true,
+                        configurable: true,
+                    });
+                },
                 enumerable: previousRequire?.enumerable ?? true,
                 configurable: true,
             });

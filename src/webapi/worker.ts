@@ -24,6 +24,7 @@ import {
     createPipeRefLease,
     type PipeRefLease,
 } from '../utils/worker-pipe-ref';
+import { isNodeWorkerPipeMessage, nodeWorkerMessageBridge } from '../utils/node-worker-message-bridge';
 
 const worker = import.meta.use('worker');
 const crypto = import.meta.use('crypto');
@@ -654,6 +655,7 @@ if (worker.isWorker) {
     const pipe = worker.pipe;
     if (!pipe) throw new Error('worker pipe was not created');
     const workerData = isRecord(worker.workerData) ? worker.workerData : undefined;
+    const nodeWorker = workerData !== undefined && '__node_workerData' in workerData;
     if (workerData?.__cts_role === 'web') {
         parentBlobUrls = createParentBlobUrls(pipe);
         evbus.set('cno.runtime', 'parentBlobUrls', parentBlobUrls);
@@ -940,13 +942,22 @@ if (worker.isWorker) {
         if (workerClosing) return;
         if (parentBlobUrls?.receive(rawData)) return;
         if (handleBroadcastDelivery(rawData)) return;
+        if (handleWorkerBroadcastControl(pipe, rawData)) return;
         if (handlePortControlMessage(rawData, pipe)) return;
+        if (nodeWorker && isNodeWorkerPipeMessage(rawData)) {
+            nodeWorkerMessageBridge.dispatchMessage(rawData);
+            return;
+        }
         const { data, ports } = decodeMessageFromPipe(rawData, pipe);
         dispatchMessage(new MessageEvent('message', { data, ports }, true));
     };
 
     pipe.onmessageerror = (e: unknown) => {
         if (workerClosing) return;
+        if (nodeWorker) {
+            nodeWorkerMessageBridge.dispatchMessageError(e);
+            return;
+        }
         if (!isNativePipeFailure(e)) parentBlobUrls?.clear();
         if (isNativePipeFailure(e)) {
             try {

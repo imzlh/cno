@@ -3,7 +3,7 @@ import { toDenoStat, toUnixTime } from "./02_fs";
 import { wrapFSns, wrapFSErr, wrapDenoError } from "../utils/wrap";
 import { errors } from "./01_errors";
 import { isWindows } from "../utils/platform";
-import { isAbsolutePath, resolveFsPath, toFsPath } from "../utils/path";
+import { appendPathPart, isAbsolutePath, resolveFsPath, toFsPath } from "../utils/path";
 import { hasErrno } from "../utils/errno";
 
 const fs = import.meta.use('fs');
@@ -59,7 +59,7 @@ function parseOpenOptions(path: string | URL, options?: Deno.OpenOptions): OpenF
     if (windowsRootRelative || inputPath && !isAbsolutePath(inputPath) && isWindows && /^[A-Za-z]:/.test(inputPath)) {
         filename = resolveFsPath(inputPath, os.cwd);
     } else if (inputPath && !isAbsolutePath(inputPath)) {
-        filename = `${os.cwd}${/[\\/]$/.test(os.cwd) ? '' : isWindows ? '\\' : '/'}${inputPath}`;
+        filename = appendPathPart(os.cwd, inputPath);
     }
     return { filename, flags, mode: options?.mode, read: read === true, write: writeAccess };
 }
@@ -447,15 +447,6 @@ export class FsFile implements Deno.FsFile {
 
 export { FsFile as FSFile };
 
-function ownDescriptor(fd: number, filename: string): CModuleAsyncFS.FileHandle {
-    try {
-        return asfs.createFrom(fd, filename, { closeOnClose: true });
-    } catch (cause) {
-        try { fs.close(fd); } catch {}
-        throw cause;
-    }
-}
-
 function initFsFile(handle: CModuleAsyncFS.FileHandle, read: boolean, write: boolean): FsFile {
     let tty: CModuleStreams.TTY | undefined;
     let ttyFd: number | undefined;
@@ -491,8 +482,7 @@ Object.assign(Deno, wrapFSns({
 
     openSync(path, options) {
         const { filename, flags, mode, read, write } = parseOpenOptions(path, options);
-        const fd = fs.open(filename, flags, mode);
-        return initFsFile(ownDescriptor(fd, filename), read, write);
+        return initFsFile(asfs.openSync(filename, flags, mode), read, write);
     },
 
     create(path) {
