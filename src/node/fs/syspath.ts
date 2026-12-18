@@ -118,17 +118,16 @@ function dePrefixError(e: unknown, swaps: Array<[string, string]>): unknown {
  */
 function wrapBinding<T extends object>(raw: T, positions: Record<string, readonly number[]>, rets: Set<string>): T {
     if (!isWindows) return raw;
-    const cache = new Map<string | symbol, unknown>();
+    const cache = new Map<string | symbol, { source: Function; wrapped: Function }>();
     return new Proxy(raw, {
         get(target, prop, receiver) {
             const positionsFor = typeof prop === 'string' ? positions[prop] : undefined;
             const value = Reflect.get(target, prop, receiver);
             if (!positionsFor || typeof value !== 'function') return value;
-            let wrapped = cache.get(prop);
-            if (wrapped === undefined) {
-                wrapped = wrapFn(value as (...a: unknown[]) => unknown, positionsFor, typeof prop === 'string' && rets.has(prop));
-                cache.set(prop, wrapped);
-            }
+            const cached = cache.get(prop);
+            if (cached?.source === value) return cached.wrapped;
+            const wrapped = wrapFn(value as (...a: unknown[]) => unknown, positionsFor, typeof prop === 'string' && rets.has(prop));
+            cache.set(prop, { source: value, wrapped });
             return wrapped;
         },
     });

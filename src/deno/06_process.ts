@@ -2,8 +2,8 @@ import { assert } from "../utils/assert";
 import { bytesToArrayBuffer, concatChunks } from "../utils/bytes";
 import { malloc } from "../utils/malloc";
 import { join, resolvePath, toFsPath } from "../utils/path";
-import { isWindows } from "../utils/platform";
-import { nativeSignalFromNumber, nativeSignalName, probeProcess } from "../utils/signals";
+import { isLinux, isWindows } from "../utils/platform";
+import { nativeSignalFromNumber, nativeSignalName, nativeSignalNumber, probeProcess } from "../utils/signals";
 import { wrapFSns, wrapFSErr, wrapDenoError } from "../utils/wrap";
 import { matchesErrnoCode } from "../utils/errno";
 import { ReadableStream } from "../webapi/streams";
@@ -34,10 +34,9 @@ function pipe(type: Deno.CommandOptions['stdout'] | undefined, name: StdioName):
     }
 }
 
-const signalAliases: Record<string, string> = {
-    SIGIO: 'SIGPOLL',
-    SIGUNUSED: 'SIGSYS',
-};
+const signalAliases: Record<string, string> = {};
+if (nativeSignalNumber('SIGIO') === undefined) signalAliases.SIGIO = 'SIGPOLL';
+if (isLinux && nativeSignalNumber('SIGUNUSED') === undefined) signalAliases.SIGUNUSED = 'SIGSYS';
 
 const denoSignalNames = [
     'SIGABRT', 'SIGALRM', 'SIGBREAK', 'SIGBUS', 'SIGCHLD', 'SIGCONT', 'SIGEMT',

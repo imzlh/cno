@@ -33,7 +33,7 @@ import {
  * Windows/BSD and Linux (e.g. IP_TTL 4 vs 2), so the tables cannot be shared.
  */
 const _isLinux = os.platform === 'linux';
-const _isWindows = os.platform === 'win32';
+const _isWindows = os.platform === 'windows' || os.platform === 'win32';
 
 const IPPROTO_IPV6 = 41;
 

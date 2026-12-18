@@ -115,10 +115,9 @@ type SignalListenerSet = {
 };
 
 const signalMap: Record<string, SignalListenerSet> = {};
-const signalAliases: Record<string, string> = {
-    SIGIO: 'SIGPOLL',
-    SIGUNUSED: 'SIGSYS',
-};
+const signalAliases: Record<string, string> = {};
+if (signal?.signals.SIGIO === undefined) signalAliases.SIGIO = 'SIGPOLL';
+if (os.platform === 'linux' && signal?.signals.SIGUNUSED === undefined) signalAliases.SIGUNUSED = 'SIGSYS';
 const forbiddenSignals = new Set(['SIGKILL', 'SIGSTOP', 'SIGILL', 'SIGFPE', 'SIGSEGV']);
 
 function toEnvKey(key: unknown): string {
@@ -544,7 +543,9 @@ Object.defineProperty(globalThis, "Deno", {
             }
             const listeners = new Map<() => void, true>([[handler, true]]);
             const native = signal.signal(sigint, () => {
-                for (const listener of [...listeners.keys()]) listener();
+                for (const listener of [...listeners.keys()]) {
+                    if (listeners.has(listener)) listener();
+                }
             });
             signalMap[normalized] = { native, listeners };
         },
