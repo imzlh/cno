@@ -374,6 +374,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
     private _closeFrame?: { code: number; reason: string; sent: Promise<void> };
     private _openEventPending = false;
     private _deferredReadFailure: Error | null = null;
+    private _deferredReadEof = false;
     private readonly sendQueue: SendQueue;
     private dataSendChain: Promise<void> = Promise.resolve();
     private _netRequestId: string = '';
@@ -424,7 +425,10 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             if (this._rxTotal > 0 && this._readyState !== WebSocketReadyState.CLOSED) this.processFrames();
             const failure = this._deferredReadFailure;
             this._deferredReadFailure = null;
-            if (failure && this._readyState !== WebSocketReadyState.CLOSED) this.handleConnectionFailure(failure);
+            const readEof = this._deferredReadEof;
+            this._deferredReadEof = false;
+            if (failure && this._readyState !== WebSocketReadyState.CLOSED
+                && !(readEof && this._closeReceived)) this.handleConnectionFailure(failure);
         }, 0);
     }
 
@@ -593,6 +597,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         if (!this.connection) return;
         const conn = this.connection;
         const onReadError = (failure: Error): void => {
+            this._deferredReadEof = false;
             if (this._openEventPending && this._readyState === WebSocketReadyState.OPEN) {
                 this._deferredReadFailure = failure;
                 return;
@@ -601,7 +606,15 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         };
         conn.onReadable(data => {
             if (data === null) {
-                return onReadError(new Error('Connection closed'));
+                // EOF may follow CLOSE before the queued reply settles.
+                if (this._closeReceived) return;
+                const failure = new Error('Connection closed');
+                if (this._openEventPending && this._readyState === WebSocketReadyState.OPEN) {
+                    this._deferredReadFailure = failure;
+                    this._deferredReadEof = true;
+                    return;
+                }
+                return onReadError(failure);
             }
             if (data.length === 0 || this._closeReceived || this._readyState === WebSocketReadyState.CLOSED) return;
             this._rxChunks.push(data);
@@ -977,6 +990,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
         } else {
             // CLOSING does not prove our CLOSE reached the wire; the echo must
             // settle before handleClose() destroys the socket.
+            this.startCloseTimer();
             this.queueCloseFrame(payload, code, reason)
                 .then(() => { this.handleClose(code, reason, true); })
                 .catch(() => { this.handleConnectionFailure(new Error('WebSocket close response could not be sent')); });
