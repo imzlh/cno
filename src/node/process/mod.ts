@@ -1540,6 +1540,12 @@ try {
             configurable: true,
             get: () => os.ppid,
         },
+        [Symbol.toStringTag]: {
+            value: 'process',
+            writable: false,
+            enumerable: false,
+            configurable: false,
+        },
     });
 } catch {
     // Preserve a sealed embedding-provided process singleton.

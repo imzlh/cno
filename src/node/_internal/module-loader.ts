@@ -26,7 +26,7 @@ export interface ModuleLoaderRuntime {
     resolveFinalTarget?(specifier: string, parent: string): ModuleLoaderLocation;
     require(specifier: string, parent: string): unknown;
     requireLocation(location: ModuleLoaderLocation): unknown;
-    requireSource(source: string, filename: string): unknown;
+    requireSource(source: string, filename: string, options?: { readonly moduleId?: string }): unknown;
     getModule(specifier: string): ModuleFacade | undefined;
 }
 
@@ -118,7 +118,7 @@ export interface ModuleLoaderBridge {
     ): unknown;
     beginResolutionCapture?(parentModule: object): object;
     endResolutionCapture?(capture: object, resolvedSpecifier?: string): ModuleLoaderLocation | undefined;
-    requireSource(source: string, filename: string): unknown;
+    requireSource(source: string, filename: string, options?: { readonly moduleId?: string }): unknown;
     preloadModule(specifier: string, parent: string): unknown;
     getModule(specifier: string): ModuleFacade | undefined;
     builtinModules: readonly string[];
@@ -480,7 +480,8 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         requireResolved,
         beginResolutionCapture,
         endResolutionCapture,
-        requireSource: (source: string, filename: string) => runtime.requireSource(source, filename),
+        requireSource: (source: string, filename: string, options?: { readonly moduleId?: string }) =>
+            runtime.requireSource(source, filename, options),
         preloadModule: (specifier: string, parent: string) => mkRequire(parent)(specifier),
         getModule: (specifier: string) => getModule(normalizeKey(specifier)),
         builtinModules: [...options.builtinModules],

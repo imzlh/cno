@@ -784,7 +784,7 @@ export class Module {
         const abs = resolveCompileFilename(filename);
         const bridge = getCtsInternal();
         if (!bridge) throw new Error('cts internal bridge unavailable');
-        this.exports = bridge.requireSource(code, abs);
+        this.exports = bridge.requireSource(code, abs, { moduleId: this.id });
     }
 
     static wrap = wrap;

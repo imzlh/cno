@@ -283,19 +283,8 @@ export function lchmodSync(path: PathLike, mode: Mode): void {
 }
 
 export function chownSync(path: PathLike, uid: number, gid: number): void {
-    // Bridge asyncfs via waitIO, exactly as lchownSync below. The sync C layer
-    // throws a bare TypeError "chown not supported on Windows" (no errno, so it
-    // surfaced as code UNKNOWN), whereas libuv's Windows `fs__chown` is
-    // `SET_REQ_RESULT(req, 0)` — a deliberate no-op. Measured v24.18.0:
-    // chownSync succeeds on Windows for any path, even a missing one. Going
-    // through asyncfs inherits that per-platform behaviour instead of hardcoding
-    // it, so POSIX still performs a real chown and reports its real errors.
     const pathStr = pathToString(path);
-    wrapSync(
-        () => engine.waitIO(waitIOQuietly(asfs.chown(pathStr, uid, gid))),
-        'chownSync',
-        pathStr,
-    );
+    wrapSync(() => fs.chown(pathStr, uid, gid), 'chownSync', pathStr);
 }
 
 export function fchownSync(fd: number, uid: number, gid: number): void {

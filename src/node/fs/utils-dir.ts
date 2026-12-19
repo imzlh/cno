@@ -90,7 +90,7 @@ export async function readDirEntries(
 
         // Drain and close the handle before any stat, so the resolve step never straddles it.
         const level: DirEntryWithParent[] = [];
-        const dirHandle = await asfs.readDir(sysPath(absDir));
+        const dirHandle = await asfs.readDir(absDir);
         try {
             for await (const entry of dirHandle) {
                 const relativePath = rel ? joinWalk(rel, entry.name) : entry.name;

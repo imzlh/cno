@@ -363,6 +363,7 @@ function nativeSpawnOptions(cwd: string | undefined, options?: Deno.CommandOptio
         cwd,
         env: commandEnv(options),
         clearEnv: options?.clearEnv,
+        windowsExactEnv: options?.clearEnv === true,
         stdin: pipe(options?.stdin, 'stdin'),
         stdout: pipe(options?.stdout, 'stdout'),
         stderr: pipe(options?.stderr, 'stderr'),

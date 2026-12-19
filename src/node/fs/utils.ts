@@ -9,7 +9,7 @@ import { Buffer } from '../buffer';
 import { arrayBufferBackedBytes, base64ToBytes, concatChunks, decodeUtf16le, hexToBytes } from '../_internal/buffer';
 import { withCode } from '../_internal/errors';
 
-import { nsfs, nsasfs, sysPath } from './syspath';
+import { nsfs, nsasfs } from './syspath';
 export { asError as errorFromUnknown } from '../_internal/errors';
 export const fs = nsfs;
 export const engine = import.meta.use('engine');
@@ -705,11 +705,9 @@ export function joinWalk(dir: string, name: string): string {
             return join(dir, name);
         }
     }
-    // The walk feeds each directory through the same namespacing as any other
-    // fs path argument, so `dir` is never re-resolved here — only the leaf is
-    // appended. A flat level starts from the caller's string (prepareWalkRoot
-    // did the URL/leading-slash work once) and is passed to the binding
-    // pre-namespaced, so the syscall wrapper's per-level `resolve` is skipped.
+    // Preserve caller-facing paths through the walk so the fs binding can
+    // restore them when a namespaced syscall fails. This fast path only applies
+    // to names that need no normalization.
     const last = dir.charCodeAt(dir.length - 1);
     if (last === 47 || (isWindows && last === 92)) return dir + name;
     return isWindows ? `${dir}\\${name}` : `${dir}/${name}`;
@@ -720,14 +718,14 @@ const isWindows = process.platform === 'win32';
 export function prepareWalkRoot(pathStr: string): string {
     if (isWindows) {
         if (/^file:\/\//i.test(pathStr)) return join(fileURLToPath(pathStr), '.');
-        if (/^\/[A-Za-z]{1,2}:[\\/]/.test(pathStr)) return sysPath(pathStr.slice(1));
+        if (/^\/[A-Za-z]{1,2}:[\\/]/.test(pathStr)) return pathStr.slice(1);
         return pathStr;
     }
     return /^file:\/\//i.test(pathStr) ? join(fileURLToPath(pathStr), '.') : pathStr;
 }
 
 export function walkReadDir(dir: string): CModuleFS.DirEnt[] {
-    return dir.startsWith('\\\\') ? fs.readdir(dir, true) : fs.readdir(sysPath(dir), true);
+    return fs.readdir(dir, true);
 }
 
 /**
