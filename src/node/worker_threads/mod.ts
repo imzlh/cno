@@ -1230,10 +1230,10 @@ function createParentPort(): MessagePort | null {
 
 export const isInternalThread = false;
 export const isMainThread = !wk.isWorker || rawWorkerRecord.__cts_role === 'web';
-export const parentPort: MessagePort | null = createParentPort();
 export const threadId = Number(rawWorkerRecord.__node_threadId ?? 0);
 export const threadName = typeof rawWorkerRecord.__node_threadName === 'string' ? rawWorkerRecord.__node_threadName : null;
 export const workerData: unknown = isMainThread ? null : normalizeWorkerData(rawWorkerData);
+export const parentPort: MessagePort | null = createParentPort();
 export const resourceLimits: Record<string, number> = {};
 if (isRecord(rawWorkerRecord.__node_resourceLimits)) {
     for (const [key, value] of Object.entries(rawWorkerRecord.__node_resourceLimits)) {

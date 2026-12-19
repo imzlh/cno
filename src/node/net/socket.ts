@@ -91,7 +91,13 @@ function initSocket(self: Socket, options?: SocketConstructorOpts): void {
     self.connecting = false;
     self.readyState = 'closed';
 
-    if (options?.fd) {
+    const fd = options?.fd;
+    if (fd !== undefined && os.guessHandle(fd) === 'pipe') {
+        const pipe = new streams.Pipe();
+        pipe.open(fd);
+        self._stream = pipe;
+        self.readyState = 'open';
+    } else if (fd) {
         self._tcp = new streams.TCP();
         self.readyState = 'open';
     }
