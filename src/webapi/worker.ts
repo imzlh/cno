@@ -189,9 +189,7 @@ function createRemotePort(id: string, pipe: CModuleWorker.MessagePipe): MessageP
         removeDisentangleListener: () => {},
     };
     port.postMessage = (message: unknown, transferOrOptions?: Transferable[] | StructuredSerializeOptions) => {
-        if (isClosedPort(port)) {
-            throw new DOMException('MessagePort is closed', 'InvalidStateError');
-        }
+        if (isClosedPort(port)) return;
         const encoded = encodeMessageForPipe(message, transferOrOptions, pipe);
         pipe.postMessage({ __cno_port_message: { id, ...encoded } });
     };

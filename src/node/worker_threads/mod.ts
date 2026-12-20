@@ -48,6 +48,7 @@ const WORKER_JOIN_GRACE_MS = 250;
 const otherPortSymbol = Symbol('otherPort');
 const startedSymbol = Symbol('started');
 const closedSymbol = Symbol('closed');
+const closedByPeerSymbol = Symbol('closedByPeer');
 const messageQueueSymbol = Symbol('messageQueue');
 const dispatchQueuedSymbol = Symbol('dispatchQueued');
 const dispatchingSymbol = Symbol('dispatching');
@@ -262,6 +263,7 @@ function commitTransferredPort(port: MessagePort, clone: MessagePort): void {
     }
     port[otherPortSymbol] = null;
     port[closedSymbol] = true;
+    port[closedByPeerSymbol] = false;
     port[messageQueueSymbol] = [];
 }
 
@@ -276,7 +278,8 @@ function cloneForMessage<T>(value: T, transferList?: readonly unknown[]): Queued
         },
         commitPortTransfer: commitTransferredPort,
         isUncloneable: (item) => uncloneableObjects.has(item),
-        isUntransferable: (item) => untransferableObjects.has(item) || (isMessagePort(item) && item[closedSymbol]),
+        isUntransferable: (item) => untransferableObjects.has(item)
+            || (isMessagePort(item) && item[closedSymbol] && !item[closedByPeerSymbol]),
     });
     const ports = getTransferList(transferList)
         .filter(isMessagePort)
@@ -323,7 +326,8 @@ function prepareNodeTransfer(
                 : { [NODE_WORKER_PORT_PLACEHOLDER]: move.id };
         },
         isUncloneable: (item) => uncloneableObjects.has(item),
-        isUntransferable: (item) => untransferableObjects.has(item) || (isMessagePort(item) && item[closedSymbol]),
+        isUntransferable: (item) => untransferableObjects.has(item)
+            || (isMessagePort(item) && item[closedSymbol] && !item[closedByPeerSymbol]),
         deferTransferCommit: true,
         preserveArrayBufferTransfers: true,
     });
@@ -460,7 +464,7 @@ function detachNodePortRoutes(pipe: CModuleWorker.MessagePipe): void {
     if (!routes) return;
     for (const route of Array.from(routes.values())) {
         closeNodeRoute(route, false);
-        closePort(route.port, true, false);
+        closePort(route.port, true, true, true);
     }
     nodeRoutesByPipe.delete(pipe);
 }
@@ -493,6 +497,14 @@ function commitNodePortMoves(
         } else {
             closePort(move.clone, false, false);
         }
+    }
+}
+
+function commitNodeTransfersWithoutDelivery(prepared: PreparedNodeTransfer): void {
+    structuredCloneWithTransfer(prepared.data, prepared.bufferTransfers);
+    for (const move of prepared.portMoves) {
+        commitTransferredPort(move.source, move.clone);
+        closePort(move.clone, false, false);
     }
 }
 
@@ -597,7 +609,7 @@ function handleNodePortFrame(pipe: CModuleWorker.MessagePipe, raw: unknown): boo
         if (route) {
             forwardNodeRouteClose(route);
             closeNodeRoute(route, false);
-            closePort(route.port, false, false);
+            closePort(route.port, false, true, true);
         }
         return true;
     }
@@ -690,10 +702,16 @@ function schedulePortDispatch(port: MessagePort): void {
     });
 }
 
-function closePort(port: MessagePort, preserveQueuedMessages: boolean, notifyNodePeer = true): void {
+function closePort(
+    port: MessagePort,
+    preserveQueuedMessages: boolean,
+    notifyNodePeer = true,
+    closedByPeer = false,
+): void {
     if (port[closedSymbol]) return;
     const route = nodeRoutesByPort.get(port);
     if (route) closeNodeRoute(route, notifyNodePeer);
+    port[closedByPeerSymbol] = closedByPeer;
     port[closedSymbol] = true;
     const otherPort = port[otherPortSymbol];
     port[otherPortSymbol] = null;
@@ -715,7 +733,7 @@ function closePort(port: MessagePort, preserveQueuedMessages: boolean, notifyNod
     // delivery of frames already decoded by the native pipe.
     if (otherPort && !otherPort[closedSymbol]) {
         if (otherPort[otherPortSymbol] === port) otherPort[otherPortSymbol] = null;
-        closePort(otherPort, false, notifyNodePeer);
+        closePort(otherPort, false, notifyNodePeer, true);
     }
 }
 
@@ -745,6 +763,10 @@ function enqueuePortMessage(port: MessagePort, item: QueuedMessage): void {
     if (port[closedSymbol]) return;
     port[messageQueueSymbol].push(item);
     schedulePortDispatch(port);
+}
+
+function discardTransferredPorts(ports: readonly MessagePort[]): void {
+    for (const port of ports) closePort(port, false, false);
 }
 
 /** Defer 'close' to the check phase, with a microtask fallback. */
@@ -832,6 +854,7 @@ export class MessagePort extends EventEmitter {
     [otherPortSymbol]: MessagePort | null = null;
     [startedSymbol] = false;
     [closedSymbol] = false;
+    [closedByPeerSymbol] = false;
     [messageQueueSymbol]: QueuedMessage[] = [];
     [dispatchQueuedSymbol] = false;
     [dispatchingSymbol] = false;
@@ -859,10 +882,13 @@ export class MessagePort extends EventEmitter {
         this[onMessageErrorSymbol] = typeof handler === 'function' ? handler : null;
     }
 
-    postMessage(value: unknown, transferList?: unknown[]): boolean {
+    postMessage(value: unknown, transferList?: unknown[]): boolean | undefined {
         const route = nodeRoutesByPort.get(this);
         if (route?.kind === 'remote') {
-            if (this[closedSymbol]) return true;
+            if (this[closedSymbol]) {
+                commitNodeTransfersWithoutDelivery(prepareNodeTransfer(value, transferList, route.pipe));
+                return this[closedByPeerSymbol] ? true : undefined;
+            }
             const prepared = prepareNodeTransfer(value, transferList, route.pipe);
             route.pipe.postMessage({
                 [NODE_WORKER_PORT_MESSAGE]: { id: route.id, data: prepared.data, ports: prepared.portIds },
@@ -875,13 +901,8 @@ export class MessagePort extends EventEmitter {
             if (this[closedSymbol]) {
                 // No native write occurs after close, so perform the same
                 // clone and transfer commit that the pipe would have done.
-                const prepared = prepareNodeTransfer(value, transferList, pipe);
-                structuredCloneWithTransfer(prepared.data, prepared.bufferTransfers);
-                for (const move of prepared.portMoves) {
-                    commitTransferredPort(move.source, move.clone);
-                    closePort(move.clone, false, false);
-                }
-                return true;
+                commitNodeTransfersWithoutDelivery(prepareNodeTransfer(value, transferList, pipe));
+                return this[closedByPeerSymbol] ? true : undefined;
             }
             postNodeFrame(pipe, value, transferList);
             return true;
@@ -891,15 +912,22 @@ export class MessagePort extends EventEmitter {
         // closed; only delivery is a no-op. Clone first so invalid payloads
         // throw and transfer-list entries are detached consistently.
         const message = cloneForMessage(value, transferList);
-        if (this[closedSymbol]) return true;
+        if (this[closedSymbol]) {
+            discardTransferredPorts(message.ports);
+            return this[closedByPeerSymbol] ? true : undefined;
+        }
         const otherPort = this[otherPortSymbol];
-        if (!otherPort || otherPort[closedSymbol]) return true;
+        if (!otherPort || otherPort[closedSymbol]) {
+            discardTransferredPorts(message.ports);
+            return true;
+        }
 
         enqueuePortMessage(otherPort, message);
         return true;
     }
 
     close(): void {
+        this[closedByPeerSymbol] = false;
         closePort(this, false);
     }
 

@@ -160,9 +160,7 @@ export class MessagePort extends EventTarget implements globalThis.MessagePort {
     }
 
     postMessage(message: unknown, transferOrOptions?: Transferable[] | StructuredSerializeOptions): void {
-        if (this[closedSymbol]) {
-            throw new DOMException('MessagePort is closed', 'InvalidStateError');
-        }
+        if (this[closedSymbol]) return;
 
         if (!this[otherPortSymbol]) {
             return;
