@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { arrayBufferBackedBytes } from '../utils/bytes';
+import { configureServerWebSocketBackpressure, sendServerWebSocketMessage } from '../utils/websocket-backpressure';
 
 export type BunWebSocketData = string | BufferSource | Blob;
 export type BunWebSocketBinaryType = 'nodebuffer' | 'arraybuffer' | 'uint8array' | 'blob';
@@ -25,9 +26,11 @@ export interface BunServerWebSocket<T = unknown> {
 
 export interface BunWebSocketHandler<T = unknown> {
     data?: T;
+    backpressureLimit?: number;
     open?(socket: BunServerWebSocket<T>): void | Promise<void>;
     message?(socket: BunServerWebSocket<T>, message: string | Buffer | ArrayBuffer | Uint8Array | Blob): void | Promise<void>;
     close?(socket: BunServerWebSocket<T>, code: number, reason: string): void | Promise<void>;
+    drain?(socket: BunServerWebSocket<T>): void | Promise<void>;
     error?(error: Error, socket: BunServerWebSocket<T>): void | Promise<void>;
     publishToSelf?: boolean;
 }
@@ -36,6 +39,11 @@ export interface BunWebSocketUpgradeOptions<T = unknown> {
     data?: T;
     headers?: HeadersInit;
 }
+
+type BackpressureWebSocket = WebSocket & {
+    [configureServerWebSocketBackpressure](limit: number, onDrain: () => void): void;
+    [sendServerWebSocketMessage](data: BunWebSocketData): number;
+};
 
 export type HostWebSocketUpgrade = (
     request: Request,
@@ -47,8 +55,9 @@ interface MessagePayload {
     length: number;
 }
 
-const supportedHandlers = new Set(['data', 'open', 'message', 'close', 'error', 'publishToSelf']);
+const supportedHandlers = new Set(['data', 'backpressureLimit', 'open', 'message', 'close', 'drain', 'error', 'publishToSelf']);
 const binaryTypes = new Set<BunWebSocketBinaryType>(['nodebuffer', 'arraybuffer', 'uint8array', 'blob']);
+const DEFAULT_BACKPRESSURE_LIMIT = 16 * 1024 * 1024;
 const isView = ArrayBuffer.isView;
 const arrayBufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get!;
 const blobLength = Object.getOwnPropertyDescriptor(Blob.prototype, 'size')!.get!;
@@ -71,10 +80,14 @@ export function parseWebSocketHandler<T>(value: unknown): BunWebSocketHandler<T>
             throw new TypeError(`Bun.serve: unsupported websocket option "${String(key)}".`);
         }
         const handler = Reflect.get(value, key);
+        if (key === 'backpressureLimit' && handler !== undefined
+            && (typeof handler !== 'number' || !Number.isInteger(handler) || handler < 0 || handler > 0xFFFFFFFF)) {
+            throw new RangeError('Bun.serve: websocket.backpressureLimit must be an integer from 0 through 4294967295.');
+        }
         if (key === 'publishToSelf' && handler !== undefined && typeof handler !== 'boolean') {
             throw new TypeError('Bun.serve: websocket.publishToSelf must be a boolean.');
         }
-        if (key !== 'data' && key !== 'publishToSelf' && handler !== undefined && typeof handler !== 'function') {
+        if (key !== 'data' && key !== 'backpressureLimit' && key !== 'publishToSelf' && handler !== undefined && typeof handler !== 'function') {
             throw new TypeError(`Bun.serve: websocket.${key} must be a function.`);
         }
         Reflect.set(handlers, key, handler);
@@ -119,13 +132,16 @@ class WebSocketConnection<T> implements BunServerWebSocket<T> {
     readonly topics = new Set<string>();
     #binaryType: BunWebSocketBinaryType = 'nodebuffer';
     #closing = false;
+    private readonly socket: BackpressureWebSocket;
 
     constructor(
         private readonly owner: BunWebSocketServer<T>,
-        private readonly socket: WebSocket,
+        socket: WebSocket,
         public data: T,
         signal: AbortSignal,
     ) {
+        this.socket = socket as BackpressureWebSocket;
+        this.socket[configureServerWebSocketBackpressure](owner.backpressureLimit, () => owner.dispatch('drain', this));
         const abort = () => this.close();
         const removeAbort = () => signal.removeEventListener('abort', abort);
         signal.addEventListener('abort', abort, { once: true });
@@ -176,8 +192,7 @@ class WebSocketConnection<T> implements BunServerWebSocket<T> {
 
     sendPayload(payload: MessagePayload): number {
         if (this.readyState !== 1) return 0;
-        this.socket.send(payload.value);
-        return payload.length;
+        return this.socket[sendServerWebSocketMessage](payload.value);
     }
 
     sendText(data: string, compress?: boolean): number {
@@ -253,6 +268,10 @@ export class BunWebSocketServer<T = unknown> {
 
     constructor(private handlers: BunWebSocketHandler<T>, private readonly upgradeRequest: HostWebSocketUpgrade) {}
 
+    get backpressureLimit(): number {
+        return this.handlers.backpressureLimit ?? DEFAULT_BACKPRESSURE_LIMIT;
+    }
+
     get pendingWebSockets(): number {
         return this.#sockets.size;
     }
@@ -321,7 +340,7 @@ export class BunWebSocketServer<T = unknown> {
         let sent = false;
         for (const socket of subscribers) {
             if (socket !== source || this.handlers.publishToSelf) {
-                if (socket.sendPayload(payload) > 0) sent = true;
+                if (socket.sendPayload(payload) !== 0) sent = true;
             }
         }
         return sent ? payload.length : 0;
@@ -352,7 +371,7 @@ export class BunWebSocketServer<T = unknown> {
         for (const topic of socket.topics) this.unsubscribe(socket, topic);
     }
 
-    dispatch(event: 'open' | 'message' | 'close', socket: WebSocketConnection<T>, ...args: unknown[]): void {
+    dispatch(event: 'open' | 'message' | 'close' | 'drain', socket: WebSocketConnection<T>, ...args: unknown[]): void {
         const handler = this.handlers[event];
         if (!handler) return;
         try {

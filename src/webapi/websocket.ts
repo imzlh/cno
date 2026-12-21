@@ -13,6 +13,7 @@ import { buildRequest, connectHttp, readHeaders } from "../utils/http";
 import { arrayBufferBackedBytes, bytesToArrayBuffer, concatChunks, toOwnedBytes, sanitizeSurrogates } from "../utils/bytes";
 import { getTierLimits } from '../utils/memory-tier';
 import { captureUserNetworkCallFrames, getWebSocketHook, invokeNetworkHookQuietly, type NetworkCallFrame, type NetworkSource, type WSFrameInfo } from '../utils/network-hooks';
+import { configureServerWebSocketBackpressure, sendServerWebSocketMessage } from '../utils/websocket-backpressure';
 import { CloseEvent, DOMException, ErrorEvent, Event, EventTarget, MessageEvent } from "./events";
 
 const engine = import.meta.use('engine');
@@ -22,6 +23,7 @@ const timers = import.meta.use('timers');
 const textMod = import.meta.use('text');
 const failWebSocket = Symbol('cno.failWebSocket');
 export const closeServerWebSocket = Symbol('cno.server.closeWebSocket');
+export { configureServerWebSocketBackpressure, sendServerWebSocketMessage } from '../utils/websocket-backpressure';
 
 /** RFC 6455 requires invalid UTF-8 to fail the connection with status 1007.
  *  Kept separate from non-fatal decoders: different options must not share. */
@@ -207,24 +209,31 @@ class SendQueue {
     private pending = false;
     private _bufferedAmount = 0;
     private queuedWireBytes = 0;
+    private onBufferedAmountChange?: (amount: number) => void;
     get bufferedAmount() { return this._bufferedAmount; }
 
     constructor(private connection: IWSSocket | null, private readonly isClient: boolean, private readonly onClose: () => void) {}
 
+    setBufferedAmountChangeHandler(handler: (amount: number) => void): void {
+        this.onBufferedAmountChange = handler;
+    }
+
     reserveData(bytes: number): boolean {
         if (this._bufferedAmount + bytes > MAX_BUFFERED_AMOUNT) return false;
         this._bufferedAmount += bytes;
+        if (bytes > 0) this.onBufferedAmountChange?.(this._bufferedAmount);
         return true;
     }
 
-    releaseData(bytes: number): void {
+    releaseData(bytes: number, notify = true): void {
         this._bufferedAmount = Math.max(0, this._bufferedAmount - bytes);
+        if (notify && bytes > 0) this.onBufferedAmountChange?.(this._bufferedAmount);
     }
 
     private enqueue(data: Uint8Array, bufferedBytes = 0, precounted = false): Promise<void> {
         if ((!precounted && this._bufferedAmount + bufferedBytes > MAX_BUFFERED_AMOUNT)
             || this.queuedWireBytes + data.length > MAX_BUFFERED_AMOUNT) {
-            if (precounted) this.releaseData(bufferedBytes);
+            if (precounted) this.releaseData(bufferedBytes, false);
             return Promise.reject(new Error('WebSocket buffer is full'));
         }
         if (!precounted) this._bufferedAmount += bufferedBytes;
@@ -244,10 +253,10 @@ class SendQueue {
             const item = this.queue.shift()!;
             try {
                 await this.connection.write(item.data);
-                this._bufferedAmount -= item.bufferedBytes; item.resolve();
+                this.releaseData(item.bufferedBytes); item.resolve();
                 this.queuedWireBytes -= item.data.length;
             } catch (e) {
-                this._bufferedAmount -= item.bufferedBytes; item.reject(toError(e));
+                this.releaseData(item.bufferedBytes, false); item.reject(toError(e));
                 this.queuedWireBytes -= item.data.length;
                 this.connection = null; this.onClose(); this.flushQueue(new Error('Connection closed')); return;
             }
@@ -279,7 +288,7 @@ class SendQueue {
     private flushQueue(error: Error): void {
         while (this.queue.length > 0) {
             const item = this.queue.shift()!;
-            this._bufferedAmount -= item.bufferedBytes;
+            this.releaseData(item.bufferedBytes, false);
             this.queuedWireBytes -= item.data.length;
             item.reject(error);
         }
@@ -312,7 +321,7 @@ class SendQueue {
             firstFrame = false;
         }
         if (this.queuedWireBytes + wireBytes > MAX_BUFFERED_AMOUNT) {
-            if (precounted) this.releaseData(payload.length);
+            if (precounted) this.releaseData(payload.length, false);
             return Promise.reject(new Error('WebSocket buffer is full'));
         }
         if (!precounted) this._bufferedAmount += payload.length;
@@ -376,6 +385,9 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
     private _deferredReadFailure: Error | null = null;
     private _deferredReadEof = false;
     private readonly sendQueue: SendQueue;
+    #serverBackpressureLimit = 0;
+    #serverBackpressured = false;
+    #serverDrainHandler?: () => void;
     private dataSendChain: Promise<void> = Promise.resolve();
     private _netRequestId: string = '';
     private _serverMeta?: ServerWebSocketMeta;
@@ -772,23 +784,51 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             throw new DOMException('Sent before connected.', 'InvalidStateError');
         }
         if (this._readyState !== WebSocketReadyState.OPEN) return;
+        const payload = this.encodeData(data);
+        this.queueData(payload.opcode, payload.length, payload.bytes);
+    }
+
+    [configureServerWebSocketBackpressure](limit: number, onDrain: () => void): void {
+        this.#serverBackpressureLimit = limit;
+        this.#serverDrainHandler = onDrain;
+        this.sendQueue.setBufferedAmountChangeHandler(amount => {
+            if (!this.#serverBackpressured || this._readyState !== WebSocketReadyState.OPEN
+                || amount > this.#serverBackpressureLimit) return;
+            this.#serverBackpressured = false;
+            this.#serverDrainHandler?.();
+        });
+    }
+
+    [sendServerWebSocketMessage](data: string | ArrayBuffer | ArrayBufferView | Blob): number {
+        if (this._readyState !== WebSocketReadyState.OPEN) return 0;
+        const limit = this.#serverBackpressureLimit;
+        if (limit > 0 && this.sendQueue.bufferedAmount > limit) return 0;
+        const payload = this.encodeData(data);
+        if (!this.sendQueue.reserveData(payload.length)) return 0;
+        const pressured = limit > 0 && this.sendQueue.bufferedAmount > limit;
+        if (pressured) this.#serverBackpressured = true;
+        this.queueReservedData(payload.opcode, payload.length, payload.bytes);
+        return pressured ? -1 : payload.length;
+    }
+
+    private encodeData(data: string | ArrayBuffer | ArrayBufferView | Blob): { opcode: OpCode; length: number; bytes: () => Uint8Array | Promise<Uint8Array> } {
         if (data instanceof Blob) {
-            this.queueData(OpCode.BINARY, data.size, async () => {
+            return { opcode: OpCode.BINARY, length: data.size, bytes: async () => {
                 const buffer = await data.arrayBuffer();
                 return new Uint8Array(buffer);
-            });
+            } };
         } else if (engine.isArrayBuffer(data)) {
             const payload = toOwnedBytes(new Uint8Array(data as ArrayBuffer));
-            this.queueData(OpCode.BINARY, payload.length, () => payload);
+            return { opcode: OpCode.BINARY, length: payload.length, bytes: () => payload };
         } else if (ArrayBuffer.isView(data)) {
             const payload = toOwnedBytes(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-            this.queueData(OpCode.BINARY, payload.length, () => payload);
+            return { opcode: OpCode.BINARY, length: payload.length, bytes: () => payload };
         } else {
             if (typeof data === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
             const text = sanitizeSurrogates(String(data));
             // RFC 6455 text frames must be valid UTF-8, so WTF-8 is not an option.
             const payload = engine.encodeString(text);
-            this.queueData(OpCode.TEXT, payload.length, () => payload);
+            return { opcode: OpCode.TEXT, length: payload.length, bytes: () => payload };
         }
     }
 
@@ -797,6 +837,10 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             queueMicrotask(() => this.handleConnectionFailure(new Error('WebSocket buffer is full')));
             return;
         }
+        this.queueReservedData(opcode, byteLength, payload);
+    }
+
+    private queueReservedData(opcode: OpCode, byteLength: number, payload: () => Uint8Array | Promise<Uint8Array>): void {
         const task = this.dataSendChain.then(async () => {
             if (!this.canSendQueuedData()) {
                 this.sendQueue.releaseData(byteLength);
@@ -805,7 +849,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             let bytes: Uint8Array;
             try { bytes = await payload(); }
             catch (error) {
-                this.sendQueue.releaseData(byteLength);
+                this.sendQueue.releaseData(byteLength, false);
                 if (!this.canSendQueuedData()) return;
                 throw toError(error, 'WebSocket data conversion failed');
             }
@@ -860,7 +904,7 @@ export class WebSocket extends EventTarget implements globalThis.WebSocket {
             handedToQueue = true;
             await queued;
         } catch (error) {
-            if (precounted && !handedToQueue) this.sendQueue.releaseData(payload.length);
+            if (precounted && !handedToQueue) this.sendQueue.releaseData(payload.length, false);
             throw error;
         }
     }
