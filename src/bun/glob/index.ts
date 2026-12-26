@@ -9,7 +9,7 @@ import {
     hasGlobMagic,
     unescapeGlobLiteral,
     type CompiledGlobPattern,
-} from './matcher';
+} from '../../utils/glob-pattern';
 
 const fs = nsfs;
 const asyncfs = nsasfs;
