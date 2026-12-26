@@ -82,6 +82,7 @@ export interface NodeModuleInterop {
 
 export interface ModuleLoaderOptions {
     readonly builtinModules: readonly string[];
+    readonly preferNamespaceExports?: boolean;
     readonly host?: ModuleLoaderHost;
     readonly moduleHooks?: {
         registerModuleHooks(hooks: ModuleHooks): { deregister(): void };
@@ -279,6 +280,10 @@ export function installModuleLoader(runtime: ModuleLoaderRuntime, options: Modul
         const module = runtime.getModule(location.specPath);
         const filename = module?.filename ?? location.localPath;
         if (module?.loaded === false || module?.hasReplacement) return module.exports;
+        if (options.preferNamespaceExports && module) {
+            if (module.hasExports) return module.exports;
+            if (Object.getOwnPropertyNames(namespace).length) return value;
+        }
         // Ambiguous .js files follow Node's syntax detection before require
         // chooses the graph's native namespace or CommonJS exports value.
         if (module !== undefined && filename !== undefined && isCommonJsTarget(location, filename)) {
