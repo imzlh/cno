@@ -155,7 +155,7 @@ function validateSupportedOptions(options: Record<PropertyKey, unknown>): void {
 }
 
 function parsePort(value: unknown): number {
-    if (value === undefined) return DEFAULT_PORT;
+    if (value === undefined) value = evbus.get<number>('cno.runtime', 'bunPort') ?? DEFAULT_PORT;
 
     let port: number;
     if (typeof value === 'number') {

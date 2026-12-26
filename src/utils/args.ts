@@ -1,7 +1,7 @@
+import { isAbsolutePath, isDrivePath, resolvePath } from './path';
+
 const os = import.meta.use('os');
 const evbus = import.meta.use('evbus');
-
-import { isAbsolutePath, isDrivePath, resolvePath } from './path';
 
 export interface EvalToken {
     /** Exact option spelling used to select eval/print mode. */
@@ -58,7 +58,7 @@ export function normalizeArgs(value: Args): NormalizedArgs {
 // two parsers cannot drift.
 export const SUBCOMMANDS = [
     'run', 'serve', 'task', 'eval', 'cache', 'pack', 'repl', 'exec',
-    'test', 'setup', 'help', 'version',
+    'test', 'setup', 'help', 'version', 'bun', 'bunx',
 ] as const;
 export type Subcommand = typeof SUBCOMMANDS[number];
 const SUBCOMMAND_SET = new Set<string>(SUBCOMMANDS);

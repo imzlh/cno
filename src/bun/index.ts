@@ -1,3 +1,4 @@
+import { BUN_COMPAT_VERSION } from '../utils/versions';
 import {
     deflateSync,
     gunzipSync,
@@ -121,6 +122,7 @@ const dateNow = Date.now;
 const mathMin = Math.min;
 // The native timer converts through signed int64; stay within exact JS integers.
 const MAX_TIMER_DELAY = 9_007_199_254_740_991;
+export const version = BUN_COMPAT_VERSION;
 export const isMainThread = !worker.isWorker;
 // cno does not produce Bun-style `--compile` standalone executables. Keep
 // these feature-detection values truthful and allocation-free in normal runs.
@@ -249,6 +251,7 @@ export type {
 };
 
 export interface BunApi {
+    readonly version: string;
     readonly argv: string[];
     readonly env: Record<string, string | undefined>;
     readonly main: string;
@@ -402,10 +405,7 @@ function mainPath(): string {
     const main = typeof published === 'string' ? published : '';
     if (!main.startsWith('file:')) return main;
     try {
-        const url = new URL(main);
-        let path = decodeURIComponent(url.pathname);
-        if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
-        return url.host ? `//${url.host}${path}` : path;
+        return fileURLToPath(main);
     } catch {
         return main;
     }
@@ -418,6 +418,7 @@ let mainOverride: unknown = noLifecycleOverride;
 // Keep the lifecycle defaults live because the CLI applies env files and script
 // arguments after bootstrap. Bun.argv and Bun.main remain user-replaceable.
 const Bun: BunApi = {
+    version,
     get argv(): string[] {
         return (argvOverride === noLifecycleOverride ? processBridge().argv : argvOverride) as string[];
     },
@@ -513,7 +514,7 @@ const Bun: BunApi = {
 };
 
 const readOnlyBunMembers = new Set<PropertyKey>([
-    'env', 'fetch', 'isMainThread', 'isStandaloneExecutable',
+    'env', 'fetch', 'isMainThread', 'isStandaloneExecutable', 'version',
     'Cookie', 'CookieMap', 'dns', 'JSONL', 'semver',
 ]);
 
