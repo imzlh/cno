@@ -236,15 +236,18 @@ export async function startTest(contextName = '<core>', test = true, bench = tru
             }
 
             const hasOnly = testRegistry.some(t => t.only);
-            let stopTests = options.failFast === true && failedTests.length > 0;
+            const maxFailures = options.failFast ? 1 : options.maxFailures ?? Infinity;
+            let stopTests = failedTests.length >= maxFailures;
 
             for (const testItem of testRegistry) {
                 if (stopTests || suiteUncaught) break;
                 if (hasOnly && !testItem.only) continue;
-                if (!filterMatches(testItem.name, options.filter)) continue;
                 if ((testItem as TestDefinitionWithNoRun).noRun) continue;
+                const accepted = filterMatches(testItem.name, options.filter);
+                options.onMatch?.(accepted);
+                if (!accepted) continue;
                 if (testItem.ignore) {
-                    console.warn(`  skip ${testItem.name}`);
+                    if (!options.onlyFailures) console.warn(`  skip ${testItem.name}`);
                     continue;
                 }
 
@@ -255,7 +258,6 @@ export async function startTest(contextName = '<core>', test = true, bench = tru
                 for (let run = 0; run < totalRuns; run++) {
                     if (stopTests || suiteUncaught) break;
                     const runLabel = totalRuns > 1 ? `${testItem.name} (${run + 1}/${totalRuns})` : testItem.name;
-                    const failureCountBefore = failedTests.length;
 
                     // beforeEach hooks (registration order)
                     for (const hook of beforeEachHooks) {
@@ -303,7 +305,7 @@ export async function startTest(contextName = '<core>', test = true, bench = tru
                     }
 
                     if (success) {
-                        console.info(`  ok ${runLabel}`);
+                        if (!options.onlyFailures) console.info(`  ok ${runLabel}`);
                     } else {
                         console.error(`  fail ${runLabel}`, lastError);
                         failedTests.push({ ...testItem, name: runLabel, error: toError(lastError) });
@@ -318,7 +320,7 @@ export async function startTest(contextName = '<core>', test = true, bench = tru
                         );
                     }
 
-                    if (options.failFast === true && failedTests.length > failureCountBefore) {
+                    if (failedTests.length >= maxFailures) {
                         stopTests = true;
                         break;
                     }

@@ -5,6 +5,15 @@ the existing Web, Deno, Node, and native runtime primitives; it does not embed
 Bun or JavaScriptCore. Upstream `@types/bun` is the typing target, not a claim
 that every declared API exists at runtime.
 
+The CLI loads this implementation lazily from the source cache prepared by
+`cno setup`. Command routing, `bunfig.toml`, environment files, preloads,
+defines, loader mappings and dependency installation belong to the CLI.
+Ordinary cno programs can import `bun` or `bun:sqlite` without opting into Bun
+project configuration. `Bun.version` reports the compatibility target (1.4.4),
+not an installed Bun executable. `cno pack --bun` retains builtin references,
+not Bun sources. Run `cno setup` on the target machine before starting the pack
+with `cno run app.jspack`.
+
 ## Current Surface
 
 | Surface | Status | Notes |
@@ -53,7 +62,8 @@ that every declared API exists at runtime.
 | `Bun.inspect`, `Bun.inspect.custom`, `Bun.inspect.table` | Partial | Primitives, arrays, plain objects, cycles, the custom hook, and table layouts. Special-object and nested table cell formatting inherits the bounded inspector and does not fully match Bun. |
 | `Bun.resolve`, `Bun.resolveSync` | Partial | Cached local/lock/store and builtin resolution through CTS with Bun's export condition scoped to each inspection call; never downloads. |
 | `Bun.escapeHTML` | Supported | Escapes HTML metacharacters after JavaScript string coercion. |
-| Bun package manager/build/test/shell APIs | Unsupported | Outside the current compatibility scope |
+| `bun:test` | Partial | Suites, hooks, parameterized tests, common assertions, mocks and spies on the cno test runner. Tests within a file run serially, including `.concurrent`. Snapshots, fake timers and `mock.module` are unsupported. |
+| Bun package manager/build/shell APIs | Unsupported | `cno bun install` uses CTS for existing manifest dependencies. It does not expose Bun's package manager or lockfile format. `cno bun exec` runs commands but does not provide the JavaScript shell API or a Bun build pipeline. |
 
 Serve handles also expose `requestIP`, `pendingRequests`, and `ref`/`unref`.
 Request addresses expire on completion, disconnect, or WebSocket upgrade;
@@ -72,6 +82,21 @@ empty-file behavior are not fully aligned. `file-mime-data.ts` retains upstream
 `38afee6c84fcf48c0edb2466aa4b27d287a59c30`.
 
 ## Examples
+
+Run `math.spec.ts` with `cno bun test` to enable Bun test discovery and
+`[test]` settings. The Bun test loader can supply common names as lexical
+imports, not globals. Import all helpers explicitly when using `bun:test`
+in the module, as in this example. Explicit imports also work in `cno test`.
+
+```ts
+import { describe, expect, test } from 'bun:test';
+
+describe('arithmetic', () => {
+    test('addition', () => expect(20 + 22).toBe(42));
+});
+```
+
+File and server examples:
 
 ```ts
 import Bun, { file, write } from 'bun';

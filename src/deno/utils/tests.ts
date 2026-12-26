@@ -150,6 +150,9 @@ export interface IFailedTest extends Deno.TestDefinition {
 export interface StartTestOptions {
     filter?: string | RegExp;
     failFast?: boolean;
+    maxFailures?: number;
+    onlyFailures?: boolean;
+    onMatch?: (accepted: boolean) => void;
 }
 
 export const testRegistry: Deno.TestDefinition[] = [];
