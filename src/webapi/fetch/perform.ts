@@ -202,6 +202,23 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
     const requestId = (netHook || interceptHook) ? newRequestId() : '';
     const ts = () => Date.now() / 1000;
     const reqCallFrames = (netHook || interceptHook) ? request.getInitiatorCallFrames() : undefined;
+    let reqStartTime = 0;
+    let networkAnnounced = false;
+    let networkFinished = false;
+    const finishNetworkRequest = (success: boolean, error?: unknown): void => {
+        if (!netHook || !networkAnnounced || networkFinished) return;
+        networkFinished = true;
+        const conn = buildConnectionInfo(curl, reqStartTime, curlTrace);
+        invokeNetworkHookQuietly(() => {
+            netHook.onFinished?.({
+                requestId,
+                success,
+                ...(success ? {} : { errorText: error instanceof Error ? error.message : String(error) }),
+                connection: conn,
+                timestamp: ts(),
+            });
+        });
+    };
 
     const finalHeaders = new Headers(request.headers);
     const extraHdrs = getExtraHTTPHeaders();
@@ -276,6 +293,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
             } else if (!cancel) {
                 removeAbortHandler();
             }
+            finishNetworkRequest(false, err);
             abortCurl();
         };
         if (request.signal.aborted) {
@@ -416,6 +434,7 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         removeAbortHandler();
         pendingBodyChunks.length = 0;
         pendingBodySize = 0;
+        finishNetworkRequest(false, reason);
         abortCurl();
     };
     const throwIfAbortedBeforePerform = () => {
@@ -585,8 +604,9 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
 
     throwIfAbortedBeforePerform();
     cancelInterception = null;
-    const reqStartTime = Date.now() / 1000;  // absolute start for timing delta calc
+    reqStartTime = Date.now() / 1000;  // absolute start for timing delta calc
     if (netHook) {
+        networkAnnounced = true;
         invokeNetworkHookQuietly(() => {
             netHook.onRequest?.({
                 requestId, url: url.href, method: requestMethod,
@@ -610,24 +630,14 @@ async function performCurlFetch(request: Request, url: URL, client?: HttpClient,
         performPromise = curl.perform().then(
             () => {
                 closeBody();
-                if (netHook) {
-                    const conn = buildConnectionInfo(curl, reqStartTime, curlTrace);
-                    invokeNetworkHookQuietly(() => {
-                        netHook.onFinished?.({ requestId, success: true, connection: conn, timestamp: ts() });
-                    });
-                }
+                finishNetworkRequest(true);
             },
             (err: Error) => {
                 const fetchErr = redirectError ?? (isCurlTimeoutError(err) ? timeoutError() : err);
                 upload?.stop(fetchErr);
                 headersDone.reject(fetchErr);
                 errorBody(fetchErr);
-                if (netHook) {
-                    const conn = buildConnectionInfo(curl, reqStartTime, curlTrace);
-                    invokeNetworkHookQuietly(() => {
-                        netHook.onFinished?.({ requestId, success: false, errorText: fetchErr instanceof Error ? fetchErr.message : String(fetchErr), connection: conn, timestamp: ts() });
-                    });
-                }
+                finishNetworkRequest(false, fetchErr);
             }
         ).finally(() => {
             curlRecvPaused = false;
